@@ -45,6 +45,8 @@
 | [N-206 本地草稿](../../adr/0007-n202-query-editor-context.md) | PASS，客户端和冒烟脚本类型检查、8 个文件 lint、Nyala Chromium 251 项。验证默认关闭、分屏、工作区隔离、清空与读写并发、损坏文件、写入失败仍提示保存、已保存的文件不另存草稿 |
 | N-206 草稿开发版 Electron | PASS，隐藏窗口 27/27。临时配置启用后恢复最后一次编辑的中文 SQL，保持修改标记，未绑定且执行次数为零。清空不改正文与已有文件，重载后没有复现 |
 | N-206 异常退出 | PASS，分别启动临时文件夹和空窗口，等待第一版写入后继续编辑，在第二版写入前停止隔离测试进程组。用同一配置重新启动，验证恢复第一版、未绑定且无执行。空窗口再正常退出并重开，仍可继续编辑 |
+| N-206 macOS arm64 `bba3ea96497` | PASS，签名包在原生设置中实测开关，工作区配置不能自行启用。关闭后磁盘草稿已清理，编辑正文仍在。文件夹与空窗口均通过异常退出复测。安装版严格签名校验、隐藏窗口 27/27，未显示或抢焦点。常用配置没有开启草稿，Rust 运行时就绪 |
+| 桌面图标 `0cd553ce039` | PASS，三个平台资源与[原项目](https://github.com/baicie/nyala-studio/tree/62583c2d4ed751d56702649f5e83f289071abae6/src-tauri/icons)对应文件的 Git blob 一致。按安装版 `CFBundleIconFile` 读取 `Nyala Studio.icns`，与原件逐字节相同。NOT RUN，本次未打包 Windows 和 Linux |
 | 首版查询面板变更的 9 个 TypeScript 文件 lint | PASS |
 | 合入本地试用分支的 N-203 草稿文件 lint | FAIL，8 个文件仍有 19 项告警，包含测试分层、类型断言和本地化问题 |
 | [macOS arm64 安装包](../../../scripts/nyala/install-macos.sh) | PASS，Rust release、桌面构建、产品与 RPC 合同检查、类型检查、4 个打包相关 TS 文件 lint、ShellCheck、Node 263 项及 Chromium 58 项 |
