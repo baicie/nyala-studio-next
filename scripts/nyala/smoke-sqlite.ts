@@ -257,6 +257,11 @@ async function selectConnection(page: Page, label: string): Promise<void> {
 	await pick(page, label);
 }
 
+async function checkQueryTabs(page: Page, expected: string[]): Promise<void> {
+	const names = await texts(page, '.part.editor .tabs-container .tab .label-name');
+	check(JSON.stringify(names) === JSON.stringify(expected), `expected tabs ${JSON.stringify(expected)}, got ${JSON.stringify(names)}`);
+}
+
 async function newQuery(page: Page): Promise<string> {
 	const before = new Set((await api<ISmokeContext[]>(page, 'contexts')).map(context => context.queryId));
 	await runCommand(page, 'Nyala: New Query');
@@ -506,6 +511,7 @@ async function main(): Promise<void> {
 		let requestA: string | undefined;
 		await step('A3 bind query A and execute the statement under the cursor', async page => {
 			queryA = await newQuery(page);
+			await checkQueryTabs(page, ['Query 1']);
 			await selectConnection(page, basename(databaseA));
 			await replaceEditorText(page, 'SELECT label FROM source_marker;\nSELECT 42 AS answer;');
 			await page.keyboard.press('ArrowUp');
@@ -569,6 +575,7 @@ async function main(): Promise<void> {
 			await pickTreeAction(page, basename(databaseB), 'New Query');
 			queryB = await until('the new query bound to B', async () => (await api<ISmokeContext[]>(page, 'contexts'))
 				.find(context => context.queryId !== queryA && context.connectionName === basename(databaseB) && context.canExecute)?.queryId);
+			await checkQueryTabs(page, ['Query 1', 'Query 2']);
 			await replaceEditorText(page, 'SELECT label FROM source_marker;');
 			await page.keyboard.press('ArrowUp');
 			const execution = await executeAndWait(page, queryB, undefined, `${modifier}+Enter`);
@@ -617,11 +624,20 @@ async function main(): Promise<void> {
 			const context = await until('the new tab bound to A', async () => (await api<ISmokeContext[]>(page, 'contexts'))
 				.find(candidate => candidate.queryId !== queryA && candidate.queryId !== queryB && candidate.connectionName === basename(databaseA) && candidate.canExecute));
 			check(!(await api<ISmokeExecution | undefined>(page, 'execution', [context.queryId])), 'Generate SELECT executed a statement');
+			await checkQueryTabs(page, ['Query 1', 'Query 2', 'source_marker']);
 			await focusEditor(page);
 			const result = await executeAndWait(page, context.queryId, undefined, `${modifier}+Enter`);
 			check(result.sql === 'SELECT * FROM "source_marker" LIMIT 100;', `sql: ${result.sql}`);
 			await expectResult(page, 'label', 'A');
 			return 'SQL ran only on explicit execution and returned A';
+		});
+
+		await step('Repeated Generate SELECT names each tab without consuming a query number', async page => {
+			await pickTreeAction(page, 'source_marker', 'Generate SELECT');
+			await page.locator('.part.editor .tab.active .label-name').filter({ hasText: /^source_marker \(2\)$/ }).waitFor({ timeout: 5_000 });
+			await newQuery(page);
+			await checkQueryTabs(page, ['Query 1', 'Query 2', 'source_marker', 'source_marker (2)', 'Query 3']);
+			return 'two table tabs and three numbered queries';
 		});
 
 		await step('Disconnect only the right-clicked database', async page => {
@@ -636,6 +652,7 @@ async function main(): Promise<void> {
 
 		await step('A2 Reload restores profiles and the tree reconnects', async page => {
 			await reloadWindow(page);
+			await checkQueryTabs(page, ['Query 1', 'Query 2', 'Query 3', 'Query 4', 'Query 5']);
 			await checkActivityBar(page);
 			const activity = page.locator('.part.activitybar .action-item a.action-label[aria-label^="Nyala Connections"]');
 			if (await activity.getAttribute('aria-selected') !== 'true' && !await page.locator('.nyala-connections-empty').isVisible() && !await page.locator(TREE).isVisible()) {

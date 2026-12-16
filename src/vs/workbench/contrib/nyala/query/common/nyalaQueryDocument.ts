@@ -55,6 +55,7 @@ export class NyalaQueryDocument extends Disposable {
 
 	constructor(
 		readonly queryId: string,
+		readonly name: string,
 		private readonly modelService: IModelService,
 		private readonly languageService: ILanguageService,
 		private readonly contextService: INyalaQueryContextService,

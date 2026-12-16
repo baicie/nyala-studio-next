@@ -47,6 +47,7 @@ QueryEditorInput (queryId) --acquire()--> NyalaQueryDocument (one per query)
 - `authority` 固定为 `local`，`path` 只有 uuid，没有 query、没有 fragment。
 - 需要「哪个数据库」时**不**从 URI 读取：它来自上下文里的 Profile（标题与状态行走 `displayName` 与 `target.path`）。因此窗口标题、序列化布局、崩溃转储里都不会出现路径或凭据。
 - 打开时 `IEditorResolverService` 以 `RegisteredEditorPriority.exclusive` 注册 `nyala-query://local/**`，`createEditorInput` 只从 URI 里取 `queryId`，别的一律不接受。
+- 显示名由窗口内的 `NyalaQueryDocumentService` 在创建共享文档时分配。空白查询使用递增编号，生成 SELECT 时通过编辑器的 `label` 传入表名或视图名。名称冲突时跳过已用编号或追加数字后缀，分屏复用同一名称。显示名与 SQL 均不进入 URI 或序列化布局，重载后恢复的空白查询重新编号。
 
 ### 3. 绑定是显式动作，失效是单向的
 

@@ -84,11 +84,12 @@ export class NyalaQueryEditorInput extends EditorInput {
 
 	constructor(
 		readonly queryId: string,
+		label: string | undefined,
 		@INyalaQueryDocumentService documentService: INyalaQueryDocumentService,
 		@IDialogService private readonly dialogService: IDialogService,
 	) {
 		super();
-		this.document = documentService.get(queryId);
+		this.document = documentService.get(queryId, label);
 		this.resource = this.document.resource;
 		this.reference = this.document.acquire();
 		// Dirty state is a property of the shared text, so every input of the query hears about it.
@@ -99,9 +100,7 @@ export class NyalaQueryEditorInput extends EditorInput {
 	}
 
 	override getName(): string {
-		// The query id is a uuid; the user should not have to read it. The prefix keeps two query
-		// tabs distinguishable while the full id stays the identity.
-		return localize('nyala.query.name', 'Query {0}', this.queryId.slice(0, 8));
+		return this.document.name;
 	}
 
 	override getDescription(verbosity = Verbosity.MEDIUM): string | undefined {

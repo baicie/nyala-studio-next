@@ -38,8 +38,7 @@ import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { INyalaConnectionService, INyalaConnectionState, INyalaRuntimeBridge, INyalaCatalog, INyalaConnectionHandle } from '../../connections/common/nyalaConnectionService.js';
 import { INyalaQueryContextService } from '../../query/common/nyalaQueryContext.js';
 import { NyalaQueryContextService } from '../../query/common/nyalaQueryContextService.js';
-import { NyalaQueryDocumentService } from '../../query/common/nyalaQueryDocumentService.js';
-import { INyalaQueryDocumentService } from '../../query/common/nyalaQueryDocumentService.js';
+import { INyalaQueryDocumentService, NyalaQueryDocumentService } from '../../query/common/nyalaQueryDocumentService.js';
 import { NyalaQueryEditorInput } from '../../query/common/nyalaQueryEditorInput.js';
 import { NyalaQueryEditorPane } from '../../query/browser/nyalaQueryEditorPane.js';
 import { NyalaQueryExecutionService, INyalaQueryExecutionService } from '../../query/common/nyalaQueryExecutionService.js';
@@ -156,7 +155,7 @@ suite('Nyala query execution commands', () => {
 		if (bind) {
 			connections.rows = [connectedRow('p_a', 's_a')];
 		}
-		const input = store.add(instantiationService.createInstance(NyalaQueryEditorInput, queryId));
+		const input = store.add(instantiationService.createInstance(NyalaQueryEditorInput, queryId, undefined));
 		if (bind) {
 			const result = await contextService.bind(input.getContext(), 'p_a');
 			assert.strictEqual(result.ok, true);
@@ -198,7 +197,7 @@ suite('Nyala query execution commands', () => {
 	}
 
 	function executeRequests(): Array<{ sql: string; mode: string }> {
-		return bridge.requests.filter(request => request.command === NyalaRuntimeCommand.QueryExecute).map(request => request.params as any);
+		return bridge.requests.filter(request => request.command === NyalaRuntimeCommand.QueryExecute).map(request => request.params);
 	}
 
 	function answerExecute(executionId = 'ex_1'): void {
@@ -305,7 +304,7 @@ suite('Nyala query execution commands', () => {
 
 		assert.ok(rule, 'the execute command has a default Ctrl+Enter binding');
 		assert.strictEqual(rule!.weight1, KeybindingWeight.WorkbenchContrib);
-		assert.deepStrictEqual(rule!.when?.serialize(), "editorTextFocus && resourceScheme == 'nyala-query'");
+		assert.deepStrictEqual(rule!.when?.serialize(), 'editorTextFocus && resourceScheme == \'nyala-query\'');
 		// Monaco's insert-line action runs at EditorContrib (100); a lower weight here would make
 		// Ctrl+Enter insert a line instead of executing.
 		assert.ok(rule!.weight1 > KeybindingWeight.EditorContrib);

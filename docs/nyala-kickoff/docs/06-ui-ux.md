@@ -27,6 +27,8 @@ Status Bar: Active Profile/DB/Schema · READ ONLY · Query State · Elapsed
 
 ## Query Editor
 
+- 新建查询按窗口编号为 `Query 1`、`Query 2`。从表或视图生成 SELECT 时，标签显示对象名，重名时追加 ` (2)`、` (3)`。此操作不占用普通查询编号。关闭标签、编辑 SQL、切换连接均保留其他标签的名称。
+- 当前版本重载后只恢复空白查询标签，按恢复顺序重新编号。需要保留的 SQL 请先复制到文件中。
 - 顶部环境区：连接名称 + 环境标签 + 数据库 + Schema + 可写状态；运行期间固定此次执行的目标。
 - 执行键：选中 SQL 优先；未选中识别当前 Statement；显式 `Run File/Script` 为另一个入口。
 - 打开文件 `.sql` 时，不应假定文件绑定了某个连接；关联存储于用户工作区安全设置或临时上下文。

@@ -28,7 +28,7 @@ async function openQuery(accessor: ServicesAccessor, profileId: string, objectNa
 	const contexts = accessor.get(INyalaQueryContextService);
 	const notifications = accessor.get(INotificationService);
 	const queryId = generateUuid();
-	const pane = await editors.openEditor({ resource: nyalaQueryResource(queryId), options: { pinned: true } });
+	const pane = await editors.openEditor({ resource: nyalaQueryResource(queryId), label: objectName, options: { pinned: true } });
 	const input = pane?.input;
 	if (!(input instanceof NyalaQueryEditorInput) || input.queryId !== queryId || input.isDisposed()) {
 		return;

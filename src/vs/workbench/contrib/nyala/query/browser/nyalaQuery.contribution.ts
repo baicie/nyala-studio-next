@@ -88,7 +88,7 @@ export class NyalaQueryEditorSerializer implements IEditorSerializer {
 			if (!queryId || !/^[A-Za-z0-9_-]+$/.test(queryId)) {
 				return undefined;
 			}
-			return instantiationService.createInstance(NyalaQueryEditorInput, queryId);
+			return instantiationService.createInstance(NyalaQueryEditorInput, queryId, undefined);
 		} catch {
 			return undefined;
 		}
@@ -151,13 +151,13 @@ class NyalaQueryEditorResolverContribution extends Disposable implements IWorkbe
 				canSupportResource: resource => queryIdOf(resource) !== undefined,
 			},
 			{
-				createEditorInput: ({ resource, options }) => {
+				createEditorInput: ({ resource, options, label }) => {
 					const queryId = queryIdOf(resource);
 					if (!queryId) {
 						throw new Error('A Nyala query URI must carry a query id.');
 					}
 					return {
-						editor: this.instantiationService.createInstance(NyalaQueryEditorInput, queryId),
+						editor: this.instantiationService.createInstance(NyalaQueryEditorInput, queryId, label),
 						options,
 					};
 				},
@@ -185,7 +185,7 @@ registerAction2(class extends Action2 {
 	}
 
 	override async run(accessor: ServicesAccessor): Promise<void> {
-		await accessor.get(IEditorService).openEditor({ resource: nyalaQueryResource(generateUuid()) });
+		await accessor.get(IEditorService).openEditor({ resource: nyalaQueryResource(generateUuid()), options: { pinned: true } });
 	}
 });
 

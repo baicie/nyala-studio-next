@@ -13,7 +13,7 @@ import { Dimension } from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { DeferredPromise } from '../../../../../base/common/async.js';
-import { Emitter } from '../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ILanguageService } from '../../../../../editor/common/languages/language.js';
@@ -21,7 +21,7 @@ import { IModelService } from '../../../../../editor/common/services/model.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { INyalaRuntimeState } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeIpc.js';
 import { ITestInstantiationService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
-import { NyalaQueryEditorSerializer } from '../../query/browser/nyalaQuery.contribution.js';
+import { NYALA_CHANGE_CONNECTION_COMMAND_ID, NYALA_NEW_QUERY_COMMAND_ID, NyalaQueryEditorSerializer } from '../../query/browser/nyalaQuery.contribution.js';
 import { NyalaQueryEditorPane } from '../../query/browser/nyalaQueryEditorPane.js';
 import { INyalaQueryContextService } from '../../query/common/nyalaQueryContext.js';
 import { NyalaQueryContextService } from '../../query/common/nyalaQueryContextService.js';
@@ -31,20 +31,16 @@ import { NYALA_QUERY_SCHEME, nyalaQueryResource, queryIdOf } from '../../query/c
 import { INyalaCatalog, INyalaConnectionHandle, INyalaConnectionService, INyalaConnectionState } from '../../connections/common/nyalaConnectionService.js';
 import { IEditorGroup } from '../../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
-import { EditorInputCapabilities, EditorResourceAccessor } from '../../../../common/editor.js';
+import { EditorExtensions, EditorInputCapabilities, EditorResourceAccessor, IEditorFactoryRegistry } from '../../../../common/editor.js';
 import { ConfirmResult, IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { TestDialogService } from '../../../../../platform/dialogs/test/common/testDialogService.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { MenuId, MenuRegistry, isIMenuItem } from '../../../../../platform/actions/common/actions.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
-import { IEditorFactoryRegistry, EditorExtensions } from '../../../../common/editor.js';
 import { IEditorPaneRegistry } from '../../../../browser/editor.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { Event } from '../../../../../base/common/event.js';
-import { NYALA_CHANGE_CONNECTION_COMMAND_ID, NYALA_NEW_QUERY_COMMAND_ID } from '../../query/browser/nyalaQuery.contribution.js';
-import '../../query/browser/nyalaQuery.contribution.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { TestCodeEditor } from '../../../../../editor/test/browser/testCodeEditor.js';
 import { IEditorOptions as ICodeEditorOptions } from '../../../../../editor/common/config/editorOptions.js';
@@ -169,8 +165,8 @@ suite('Nyala query editor', () => {
 		return instantiationService.invokeFunction(accessor => accessor.get(IModelService));
 	}
 
-	function createInput(queryId = 'q_1'): NyalaQueryEditorInput {
-		return store.add(instantiationService.createInstance(NyalaQueryEditorInput, queryId));
+	function createInput(queryId = 'q_1', label?: string): NyalaQueryEditorInput {
+		return store.add(instantiationService.createInstance(NyalaQueryEditorInput, queryId, label));
 	}
 
 	function createPane(): { pane: TestNyalaQueryEditorPane; container: HTMLElement } {
@@ -190,6 +186,34 @@ suite('Nyala query editor', () => {
 	}
 
 	//#region Identity and URI
+
+	test('table tabs use the object name without exposing it in the resource or layout', () => {
+		const first = createInput('q_a', '客户');
+		const split = createInput('q_a');
+		const second = createInput('q_b', '客户');
+		assert.deepStrictEqual([first.getName(), split.getName(), second.getName()], ['客户', '客户', '客户 (2)']);
+		assert.strictEqual(createInput('q_c').getName(), 'Query 1');
+		assert.strictEqual(first.resource.toString(), nyalaQueryResource('q_a').toString());
+		assert.deepStrictEqual(JSON.parse(new NyalaQueryEditorSerializer().serialize(first)!), { queryId: 'q_a' });
+	});
+
+	test('generated names avoid open table names and suffixes', () => {
+		createInput('q_a', 'Query 1');
+		assert.strictEqual(createInput('q_b').getName(), 'Query 2');
+		createInput('q_c', 'orders (2)');
+		createInput('q_d', 'orders');
+		assert.strictEqual(createInput('q_e', 'orders').getName(), 'orders (3)');
+	});
+
+	test('query numbers belong to the shared document and stay stable when a tab closes', () => {
+		const first = createInput('q_a');
+		const second = createInput('q_b');
+		const split = createInput('q_b');
+		assert.deepStrictEqual([first.getName(), second.getName(), split.getName()], ['Query 1', 'Query 2', 'Query 2']);
+		first.dispose();
+		second.getModel().setValue('SELECT 1;');
+		assert.deepStrictEqual([second.getName(), createInput('q_c').getName()], ['Query 2', 'Query 3']);
+	});
 
 	test('the query URI carries the query id and no path, user, password or token', () => {
 		connections.rows = [connectedRow('p_secret', 's_1', '/home/alice/secret/db.sqlite')];
@@ -798,7 +822,7 @@ suite('Nyala query editor', () => {
 	test('the serializer stores the query id only, never the text, a session, path or credential', () => {
 		connections.rows = [connectedRow('p_a', 's_a', '/home/alice/private.sqlite')];
 		const input = createInput('q_1');
-		input.getModel().setValue("SELECT * FROM customers WHERE token = 'sk-live-secret';");
+		input.getModel().setValue('SELECT * FROM customers WHERE token = \'sk-live-secret\';');
 		contextService.create('q_1');
 		const serializer = new NyalaQueryEditorSerializer();
 
