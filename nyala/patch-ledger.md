@@ -11,6 +11,8 @@
 
 N-204 在 `src/vs/workbench/contrib/output/browser/outputView.ts` 增加视图标题的 `IActionViewItemService` 查询，未注册时回退至原有渲染。两项菜单及启动默认值由 `contrib/nyala/bootstrap/browser/nyalaOutput.ts` 提供。上游 Output 视图支持该扩展点后移除这处补丁。同步时核对 `output.activechannel`、`workbench.output.menu.switchOutput` 和 `workbench.action.showOutputChannels`，复跑 [Output 选择、取消和重载测试](../scripts/nyala/smoke-sqlite.ts)，结果见[测试矩阵](../docs/nyala-kickoff/docs/15-testing-performance.md)。
 
+桌面应用图标直接沿用 [Nyala Studio 原项目的图标](https://github.com/baicie/nyala-studio/tree/62583c2d4ed751d56702649f5e83f289071abae6/src-tauri/icons)。`resources/darwin/code.icns`、`resources/win32/code.ico`、`resources/linux/code.png` 分别对应原项目的 `icon.icns`、`icon.ico`、`icon.png`。同步时保留这三个应用图标，按 Git blob 核对原件，macOS 打包后按 `CFBundleIconFile` 核对安装包内的文件。
+
 ## 计数口径
 
 `nyala/upstream-base.json` 的 `patchCount` 为 `89`，其中 66 个已跟踪的上游文件发生修改，另有 23
