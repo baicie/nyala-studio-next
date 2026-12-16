@@ -384,6 +384,31 @@ suite('Nyala runtime executable', () => {
 		}
 	});
 
+	if (process.platform === 'darwin') {
+		test('a macOS bundle uses only its executable runtime, including with inherited development variables', async () => {
+			const dir = getRandomTestPath(tmpdir(), 'vsctests', 'nyalaPackage');
+			const contents = join(dir, 'Nyala Studio.app', 'Contents');
+			const appRoot = join(contents, 'Resources', 'app');
+			const runtime = join(contents, 'MacOS', 'nyala-runtime');
+			const env = { [NYALA_RUNTIME_PATH_ENV]: process.execPath, VSCODE_DEV: '1' };
+			const resolve = (built: boolean) => findNyalaRuntimeExecutable(appRoot, built, env, process.platform);
+			try {
+				await fs.mkdir(dirname(runtime), { recursive: true });
+				assert.strictEqual(await resolve(true), undefined);
+				await fs.symlink(process.execPath, runtime);
+				assert.strictEqual(await resolve(true), undefined);
+				await fs.unlink(runtime);
+				await fs.writeFile(runtime, '', { mode: 0o644 });
+				assert.strictEqual(await resolve(false), undefined);
+				await fs.chmod(runtime, 0o755);
+				assert.strictEqual(await resolve(true), runtime);
+				assert.strictEqual(await resolve(false), runtime);
+			} finally {
+				await fs.rm(dir, { recursive: true, force: true });
+			}
+		});
+	}
+
 	test('staging reuses an intact copy of the same content and drops copies of other content', async () => {
 		const dir = getRandomTestPath(tmpdir(), 'vsctests', 'nyalaRuntimeStaging');
 		const name = process.platform === 'win32' ? 'nyala-runtime.exe' : 'nyala-runtime';

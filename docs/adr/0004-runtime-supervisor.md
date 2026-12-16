@@ -93,8 +93,8 @@ v1 的 Session 没有窗口或客户端归属字段。[14-storage](../nyala-kick
 ### 8. 二进制定位
 
 - 开发构建（`!isBuilt`）：`NYALA_RUNTIME_PATH` 指定绝对路径且文件存在时使用它；设置了但无效时报“找不到”，不悄悄回退。未设置时取 `<appRoot>/rust/target/{debug,release}/nyala-runtime[.exe]` 中修改时间较新的一个。
-- 打包构建：返回未找到，Supervisor 进入 `failed`（warning 级日志），IDE 照常启动。随安装包分发 Runtime 不在 N-103 范围内（后续项 1）。
-- “开发构建”只由 `isBuilt` 判断，即环境变量 `VSCODE_DEV` 是否设置。同时设置 `VSCODE_DEV` 与 `NYALA_RUNTIME_PATH`，打包应用也会启动任意指定的可执行文件。风险低：能改应用环境变量的人本来就能在该用户下运行代码；如果以后要更严，可在打包构建里完全忽略 `NYALA_RUNTIME_PATH`（与打包分发一起做，后续项 1）。
+- macOS 本地试用包从标准的 `Contents/Resources/app` 布局定位 `Contents/MacOS/nyala-runtime`。正常安装启动时直接执行包内的 release 二进制，仅开发构建需要 staging。缺失、非普通文件、符号链接或没有执行位都视为未找到，Supervisor 报错，不影响 IDE 启动。
+- 先识别 macOS 包布局，再检查开发选项。即使继承了 `VSCODE_DEV`，包内定位也忽略 `NYALA_RUNTIME_PATH`，不会回退到开发版。其他平台的打包定位仍待实现。
 
 **开发态复制后再启动（staging）。** Windows 不允许删除或覆盖正在运行的可执行文件。直接运行 `rust/target/debug/nyala-runtime.exe` 时，IDE 开着 `cargo build` 就会失败（已复现：打开文件写入报 `EBUSY`，`cargo build` 报 `failed to remove file … (os error 5)`；Runtime 退出后同一构建 0.54 s 成功）。因此 `NyalaRuntimeMainHandler` 不直接运行找到的文件（`rust/target` 或 `NYALA_RUNTIME_PATH`），而是先用 `stageNyalaRuntimeExecutable` 复制到 `<userData>/nyala-runtime-staging/<大小>-<SHA-256>[-x]/`（`-x` 只在 POSIX 上、来源带执行位时出现），再运行副本：
 
@@ -134,7 +134,7 @@ v1 的 Session 没有窗口或客户端归属字段。[14-storage](../nyala-kick
 
 ## 后续项
 
-1. **打包分发**：把 Runtime 放进安装包并定位（`isBuilt` 分支），含签名与各平台路径。
+1. **打包分发**。已支持本机 macOS 试用包定位。Windows 分发、正式签名和公证仍待完成。
 2. **合同澄清**：README 未写明 `runtime.restarted` 由谁发出；本实现由客户端 Supervisor 生成，建议在 README §4 写明（v1 冻结，按勘误或 minor 处理）。
 3. **按需启动**：Renderer Bridge 落地后，改为窗口第一次使用 SQL 时再启动 Runtime。
 4. **Renderer Bridge**：按 §9 的边界实现，并补 Reload/关闭时句柄失效的 UI 测试。

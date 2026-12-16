@@ -87,6 +87,10 @@ export class NyalaRuntimeMainHandler extends Disposable implements INyalaRuntime
 		if (!found) {
 			return undefined;
 		}
+		// The signed app runs its embedded binary in place. Only developer builds need a staging copy.
+		if (this.environmentMainService.isBuilt) {
+			return { executable: found, args: [], env: createNyalaRuntimeEnvironment(process.env) };
+		}
 		// Run a copy, so that `cargo build` can replace the original while windows are open.
 		const executable = await this.staging.queue(async () => {
 			try {
