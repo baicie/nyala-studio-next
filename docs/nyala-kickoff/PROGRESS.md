@@ -2,12 +2,12 @@
 
 ## 2026-12-16 · macOS 本地试用
 
-**P2 正在试用 N-206 可选本地草稿。** 本机安装版为 `feat/sqlite-preview` 的 `bba3ea96497`，基于 Code OSS 1.151.0、Electron 和 Rust SQL 运行时。主线状态以 Git 和 PR 为准。
+**P2 正在试用 N-107 / N-205 大结果浏览。** 本机安装版为 `feat/sqlite-preview` 的 `b73b93850d9`，基于 Code OSS 1.151.0、Electron 和 Rust SQL 运行时。主线状态以 Git 和 PR 为准。
 
-- **PASS**　⌘S 保存本地 SQL，⇧⌘S 另存为。退出后按 ⌘O 重开文件，手动选库，再按 ⌘Enter 执行。打开文件不会绑定数据库或执行 SQL。
-- **PASS**　草稿默认关闭。通过 ⌘, 搜索 `nyala.query.restoreDrafts` 主动启用。本机明文保存尚未关联文件的 SQL，异常退出后恢复最后一次成功写入的正文。通过 ⇧⌘P 运行 `Nyala: Clear Local SQL Drafts` 清空当前工作区草稿。详见[试用说明](../adr/0009-sqlite-preview.md)。
-- **PASS**　[验证记录](docs/15-testing-performance.md)包含 Nyala Chromium 251 项、开发版和安装版 SQLite 桌面测试各 27 项，以及临时工作区和空窗口的异常退出复测。安装包已恢复[原项目图标](https://github.com/baicie/nyala-studio/tree/62583c2d4ed751d56702649f5e83f289071abae6/src-tauri/icons)。
-- **待试用确认**　请用日常查询验证保存、重开和草稿清理。每次查询最多取 200 行，每页最多 100 行。下一轮顺序见[路线图](docs/19-roadmap.md)和 [TODO](docs/20-backlog.md#todo)。
+- **PASS**　SQLite 只读查询沿同一游标取数。向下滚动或按 `Next Page` 加载，`Stop Reading` 释放游标并保留当前窗口。可回看最近至多 4,000 行，宽行会受 16 MiB 估算预算限制。游标最长有效期 5 分钟，过期或需要重看更早的数据时手动重跑。见[十万行试用示例](../adr/0009-sqlite-preview.md#试用大结果)。
+- **PASS**　[验证记录](docs/15-testing-performance.md)包含 Rust 180 项、Nyala Chromium 256 项、开发版与签名包各 30 步、安装版 28 步，以及读锁到期释放。签名包在 10 万行 × 20 列和 100 列数据上均核对到最后一格。
+- **PASS**　保留[原项目图标](https://github.com/baicie/nyala-studio/tree/62583c2d4ed751d56702649f5e83f289071abae6/src-tauri/icons)。⌘S 保存 SQL，⇧⌘S 另存为，⌘O 重开后手动选库。可选本地草稿 `nyala.query.restoreDrafts` 默认关闭，恢复后不自动运行。
+- **待试用确认**　核对常用宽表的横向滚动、连续读取、停止与回看范围。后续见[路线图](docs/19-roadmap.md)和 [TODO](docs/20-backlog.md#todo)。
 
 ## 历史移交记录
 
