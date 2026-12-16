@@ -45,7 +45,7 @@
 
 三个 `scripts/nyala/smoke-*.ts` 脚本默认通过 Code OSS 的 `--hidden-window` 与 `--extensionTestsPath` 进入隐藏测试模式。只有显式传入 `--show-window` 才显示测试窗口。测试使用独立目录和测试窗口内的输入事件。隐藏模式使用内存状态，重载覆盖同一进程内的恢复，跨进程持久化需另行验证。
 
-2026-12-16 在 macOS arm64 验证。PASS，Chromium 63 项。PASS，SQLite 16/16，覆盖空白处和连接右键、双库标签隔离、生成 SELECT 后手动执行、断开与重连。PASS，工作台 17/17，运行时 5/5。三个桌面测试进程在 macOS 采样中均未显示普通窗口或成为前台应用。
+2026-12-16 在 macOS arm64 验证。PASS，Chromium 63 项。PASS，SQLite 17/17，覆盖无用户主题配置时加载 Light 2026、空白处和连接右键、双库标签隔离、生成 SELECT 后手动执行、断开与重连。PASS，工作台 17/17，运行时 5/5。三个桌面测试进程在 macOS 采样中均未显示普通窗口或成为前台应用。
 
 ## 同步分支的桌面与 Web 冒烟
 

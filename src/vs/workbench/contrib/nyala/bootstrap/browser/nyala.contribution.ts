@@ -5,6 +5,7 @@
 
 import { Disposable, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { localize, localize2 } from '../../../../../nls.js';
+import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
 import { Action2, MenuId, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
@@ -13,6 +14,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { basename } from '../../../../../base/common/path.js';
 import { INyalaConnectionService } from '../../connections/common/nyalaConnectionService.js';
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
+import { ThemeSettingDefaults, ThemeSettings } from '../../../../services/themes/common/workbenchThemeService.js';
 import { IStatusbarEntry, IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '../../../../services/statusbar/browser/statusbar.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
@@ -25,6 +27,11 @@ import { NYALA_CONNECTIONS_CONTAINER_ID, NyalaActivityBarContribution } from './
 import { NYALA_ADD_SQLITE_CONNECTION_COMMAND_ID, NYALA_CONNECT_COMMAND_ID, NYALA_DISCONNECT_COMMAND_ID, NYALA_REFRESH_CONNECTIONS_COMMAND_ID } from './nyalaConnectionMenu.js';
 import { NYALA_CONNECTIONS_VIEW_ID, NyalaConnectionsView } from './nyalaConnectionsView.js';
 import './../../connections/browser/nyalaConnectionService.contribution.js';
+
+// Set the product default without writing user settings or overriding a chosen theme.
+Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerDefaultConfigurations([{
+	overrides: { [ThemeSettings.COLOR_THEME]: ThemeSettingDefaults.COLOR_THEME_LIGHT }
+}]);
 
 export const NYALA_HELLO_COMMAND_ID = 'nyala.hello';
 export const NYALA_FOCUS_CONNECTIONS_COMMAND_ID = 'nyala.focusConnections';

@@ -53,7 +53,7 @@
 | N-205 | P0 | N-204 | Virtualized Grid + Byte Cache | 100k×20 浏览不全 DOM |
 | N-206 | P0 | N-202 | Draft persistence/restore | 可选、可关闭的草稿持久化（N-202 的布局不写正文）；断电模拟、无自动重放 |
 | N-207 | P0 | N-201..206 | SQLite Desktop E2E | 连接→编辑→执行→结果→重启 |
-| N-208 | P1 | N-203 | Connection UI accessibility | 键盘、屏读、缩放/主题 |
+| N-208 | P1 | N-203 | Connection UI accessibility | [Light 2026 默认主题](06-ui-ux.md)已验证。键盘、屏读、缩放与其他主题仍待全面验证 |
 
 ## P3 · PG & Language
 

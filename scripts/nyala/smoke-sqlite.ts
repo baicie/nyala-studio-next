@@ -431,6 +431,15 @@ async function main(): Promise<void> {
 		({ browser, page } = await connect());
 		await whenRestored(page);
 
+		await step('Light 2026 on a fresh profile', async page => {
+			const workbench = page.locator('.monaco-workbench').first();
+			const theme = await until('the Light 2026 theme', async () => {
+				const classes = await workbench.getAttribute('class');
+				return classes?.split(' ').find(value => value.includes('themes-2026-light-json'));
+			}, 10_000);
+			return theme;
+		});
+
 		await step('Database first, then Explorer and Extensions', async page => {
 			await checkActivityBar(page);
 			await page.locator('.nyala-connections-empty').waitFor({ state: 'visible', timeout: 5_000 });

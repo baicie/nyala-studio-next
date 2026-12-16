@@ -48,7 +48,7 @@ Status Bar: Active Profile/DB/Schema · READ ONLY · Query State · Elapsed
 
 ## UI 设计系统
 
-- 颜色优先 `--vscode-*`，自有色由主题 Token 派生。
+- 默认沿用 Code OSS 内置的 `Light 2026`。用户选择的主题优先，系统配色与高对比度设置继续由工作台处理。颜色优先 `--vscode-*`，自有色由主题 Token 派生。
 - 间距单位建议 4px 基线；密度可设置 compact/comfortable，但 MVP 固定一种。
 - Icon 优先 Codicon，SQL 领域自有 SVG 经过统一尺寸规范；不要混多套不一致的 icon 库。
 - Tree 的 hover、selected、focused、expanded、error 四类状态都需定义。
