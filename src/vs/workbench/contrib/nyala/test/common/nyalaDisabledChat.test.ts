@@ -22,6 +22,12 @@ suite('Nyala disabled Chat', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('hides chat on the first context key binding, before the entitlement service runs', () => {
+		const contextKeyService = store.add(new MockContextKeyService());
+		const key = ChatEntitlementContextKeys.Setup.hidden.bindTo(contextKeyService);
+		assert.strictEqual(key.get(), true);
+	});
+
 	test('keeps chat hidden when the product disables the default chat agent', () => {
 		const productService = new class extends mock<IProductService>() {
 			override readonly defaultChatAgent = { ...product.defaultChatAgent, extensionId: '', chatExtensionId: '' };

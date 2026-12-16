@@ -1,13 +1,14 @@
 {
   "repository": "https://github.com/microsoft/vscode.git",
-  "tag": "1.143.0",
-  "sha": "2d0b7506a36c1d6db9a466440131a8e01eab2289",
-  "previousTag": "1.142.0",
-  "previousSha": "d956e8a6ac5d904486557eea07e1d6bd62a4d36f",
-  "node": "24.18.0",
-  "packageManager": "npm",
+  "tag": "1.151.0",
+  "sha": "b0a88f1ae0e77a6c2f8c67a67ff4f514ab307a97",
+  "previousTag": "1.143.0",
+  "previousSha": "2d0b7506a36c1d6db9a466440131a8e01eab2289",
+  "node": "24.22.3",
+  "packageManager": "pnpm",
   "initializedAt": "2026-10-18",
-  "syncedAt": "2026-10-29",
-  "patchCount": 80,
-  "patchCountBasis": "57 modified upstream-tracked files plus 23 new Nyala source files; documentation, CI workflow, instruction and nyala metadata files are listed separately in patch-ledger.md"
+  "syncedAt": "2026-12-16",
+  "patchCount": 89,
+  "patchCountBasis": "66 modified upstream-tracked files plus 23 new Nyala source files. See patch-ledger.md for exclusions and whitespace-only changes.",
+  "packageManagerVersion": "12.26.0"
 }

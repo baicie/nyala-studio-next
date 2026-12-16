@@ -2,7 +2,7 @@
 
 ## 开发日常
 
-1. `git status` 检查工作树，使用锁定 Node/npm/Rust Toolchain；别把 package manager 从 npm 偷换到 pnpm。
+1. `git status` 检查工作树，使用 `.nvmrc` 和 `package.json` 锁定的版本，Rust 满足 `rust/Cargo.toml` 的最低要求。1.151.0 使用 `pnpm install --frozen-lockfile`。
 2. 从 `nyala/main` 开 `feat/<topic>` 或 `fix/<topic>` 分支，任务关联 Backlog/ADR；分支规则见 [26](26-branching-and-upstream-sync.md)。
 3. 先本地测试最小范围，写一段“学习了什么 IDE 机制”。
 4. 提交/PR 必含对应运行日志；没有执行的检查明确说明 `not run`。

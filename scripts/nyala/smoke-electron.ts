@@ -7,14 +7,14 @@
 // scripts/code.bat (scripts/code.sh elsewhere) with an isolated user data, extensions
 // and logs folder, drives the window over a local CDP port and checks the P0 entry
 // points, including repeated Reload Window. It also checks that the disabled Chat stays
-// hidden, that neither the bundled Copilot Chat nor Microsoft authentication activates, that
+// hidden, that Copilot Chat and authentication extensions stay inactive in this flow, that
 // the Agent Host stays stopped even when asked to restart, and that no non-loopback host
 // shows up in the Chromium NetLog or is named in the logs. Requires
-// `npm install`, `npm run compile` and a downloaded Electron (`npm run electron`).
+// `pnpm install --frozen-lockfile`, `pnpm run compile` and a downloaded Electron (`pnpm run electron`).
 //
 // Usage: node --experimental-strip-types scripts/nyala/smoke-electron.ts [--evidence <dir>] [--reloads <n>] [--port <n>]
 
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { execSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { release, tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
@@ -32,10 +32,9 @@ const port = Number(option('port', '9333'));
 const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
 
 const READY_MESSAGE = 'Nyala Studio Workbench is ready.';
-const PLACEHOLDER = 'Nyala connections will appear here.';
+const CONNECTIONS_EMPTY = 'No connections yet. Run "Nyala: Add SQLite Connection" to open an existing database file.';
 const HELLO = 'Nyala: Hello Workbench';
 const MARKDOWN_HEADING = 'Nyala native smoke';
-const WEBVIEW_IMAGE = ['resources', 'win32', 'code_150x150.png'];
 const STATUS_ITEM = '.part.statusbar [id="workbench.contrib.nyalaStatus"]';
 const ACTIVITY_ITEM = '.part.activitybar .action-item a.action-label[aria-label^="Nyala Connections"]';
 const QUICK_INPUT = '.quick-input-widget .quick-input-box input';
@@ -46,7 +45,7 @@ const TOAST_MESSAGE = '.notifications-toasts .notification-list-item-message';
 const CHAT_VIEW = '.chat-viewpane-container, .chat-viewpane';
 const CHAT_KEYBINDING = process.platform === 'darwin' ? 'Meta+Control+I' : 'Control+Alt+I';
 const CHAT_PROMPTS = ['Build with Agent', 'Set BYOK utility models'];
-const BLOCKED_EXTENSIONS = ['GitHub.copilot-chat', 'vscode.microsoft-authentication'];
+const BLOCKED_EXTENSIONS = ['GitHub.copilot-chat', 'vscode.microsoft-authentication', 'vscode.github-authentication'];
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 const NETLOG = 'netlog.json';
 // Log text that names a host with no request behind it: the Node inspector banner of language
@@ -98,7 +97,7 @@ async function step(name: string, fn: (page: Page) => Promise<string>): Promise<
 		await page.keyboard.press('Escape').catch(() => undefined);
 	}
 	const file = `${String(results.length).padStart(2, '0')}-${name.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}.png`;
-	await page.screenshot({ path: join(evidenceDir, 'screenshots', file) }).catch(() => undefined);
+	await page.screenshot({ path: join(evidenceDir, 'screenshots', file), timeout: 10_000 }).catch(() => undefined);
 }
 
 function texts(page: Page, selector: string): Promise<string[]> {
@@ -119,7 +118,7 @@ async function openQuickInput(page: Page, value: string): Promise<void> {
 			}
 		}
 	}
-	await input.fill(value);
+	await input.fill(value, { timeout: 10_000 });
 }
 
 /** Focuses the quick input row whose label is exactly `label` and accepts it. */
@@ -202,6 +201,7 @@ function launch(): ChildProcess {
 		`--remote-debugging-port=${port}`,
 		`--log-net-log=${join(evidenceDir, NETLOG)}`,
 		'--disable-gpu',
+		'--use-inmemory-secretstorage',
 		'--skip-welcome',
 		'--skip-release-notes',
 		'--disable-telemetry',
@@ -250,15 +250,18 @@ async function reloadWindow(page: Page): Promise<void> {
 }
 
 async function connectionsView(page: Page): Promise<string> {
-	await runCommand(page, 'View: Show Nyala Connections');
-	const placeholders = await until('the Connections placeholder', async () => {
-		const found = await texts(page, '.nyala-connections-placeholder');
-		return found.length ? found : undefined;
-	});
-	check(placeholders.length === 1 && placeholders[0] === PLACEHOLDER, `placeholders: ${JSON.stringify(placeholders)}`);
-	const activityItems = await page.locator(ACTIVITY_ITEM).count();
+	const item = page.locator(ACTIVITY_ITEM);
+	await item.waitFor({ state: 'visible', timeout: 10_000 });
+	if (!await page.locator('.nyala-connections-empty').isVisible()) {
+		await item.click({ timeout: 10_000 });
+	}
+	const empty = page.locator('.nyala-connections-empty');
+	await empty.waitFor({ state: 'visible', timeout: 10_000 });
+	const message = await empty.textContent();
+	check(message === CONNECTIONS_EMPTY, `unexpected empty state: ${message}`);
+	const activityItems = await item.count();
 	check(activityItems === 1, `activity bar entries: ${activityItems}`);
-	return `placeholder '${PLACEHOLDER}', 1 activity bar entry`;
+	return `empty state '${CONNECTIONS_EMPTY}', 1 activity bar entry`;
 }
 
 async function chatSurfaces(page: Page): Promise<string[]> {
@@ -269,6 +272,8 @@ async function chatSurfaces(page: Page): Promise<string[]> {
 
 /** Checks that no Chat view or Chat prompt is in the window, also after the Chat keybinding. */
 async function chatHidden(page: Page): Promise<string> {
+	const failures = logLines('renderer.log', /ChatViewPane#applyModel failed/);
+	check(failures.length === 0, failures.join('\n'));
 	const before = await chatSurfaces(page);
 	check(before.length === 0, `before ${CHAT_KEYBINDING}: ${before.join(', ')}`);
 	await page.keyboard.press(CHAT_KEYBINDING);
@@ -286,7 +291,12 @@ async function closeWindow(page: Page, launcher: ChildProcess): Promise<boolean>
 	}
 	const exited = new Promise<boolean>(resolve => launcher.once('exit', () => resolve(true)));
 	try {
-		await runCommand(page, 'Close Window');
+		if (process.platform === 'darwin') {
+			// Closing the last window leaves the application running on macOS.
+			await page.keyboard.press('Meta+q');
+		} else {
+			await runCommand(page, 'Close Window');
+		}
 	} catch {
 		return false;
 	}
@@ -362,24 +372,19 @@ async function main(): Promise<void> {
 			const groups = await until('two editor groups', async () => (await page.locator('.part.editor .editor-group-container').count()) === 2 ? 2 : undefined);
 			return `${groups} editor groups`;
 		});
-		await step('minimal Webview (image preview)', async page => {
-			// The built-in image preview is a custom editor webview that needs no language server.
-			await openQuickInput(page, join(root, ...WEBVIEW_IMAGE));
-			await pick(page, WEBVIEW_IMAGE[WEBVIEW_IMAGE.length - 1]);
+		await step('Markdown preview Webview', async page => {
+			// Image preview is now a native editor. Verify the Markdown extension renders our document in a webview.
+			await runCommand(page, 'Markdown: Open Preview');
 			await page.locator('iframe.webview.ready').first().waitFor({ state: 'attached', timeout: 60_000 });
-			const size = await until('the image rendered in a webview frame', async () => {
+			await until('the Markdown heading in the preview frame', async () => {
 				for (const frame of page.frames()) {
-					const loaded = await frame.evaluate(() => {
-						const image = document.querySelector('img');
-						return document.body?.classList.contains('ready') && image ? `${image.naturalWidth}x${image.naturalHeight}` : undefined;
-					}).catch(() => undefined);
-					if (loaded) {
-						return loaded;
+					if (frame !== page.mainFrame() && await frame.getByRole('heading', { name: MARKDOWN_HEADING, exact: true }).first().isVisible().catch(() => false)) {
+						return true;
 					}
 				}
-				return undefined;
-			}, 60_000);
-			return `iframe.webview.ready attached; ${WEBVIEW_IMAGE.join('/')} rendered at ${size}`;
+				return false;
+			}, 30_000);
+			return `iframe.webview.ready rendered '${MARKDOWN_HEADING}'`;
 		});
 		await step('Extension Host activation', async () => {
 			const started = await until('local extension host start', async () => logLines('renderer.log', /Started local extension host with pid/)[0], 30_000);
@@ -408,7 +413,7 @@ async function main(): Promise<void> {
 			});
 		}
 
-		await step('Copilot Chat and Microsoft authentication stay inactive', async () => {
+		await step('Copilot Chat and authentication extensions stay inactive', async () => {
 			const pattern = new RegExp(`_doActivateExtension (${BLOCKED_EXTENSIONS.map(id => id.replace(/[.-]/g, '\\$&')).join('|')})\\b`, 'i');
 			const activations = [...new Set(logLines('exthost.log', pattern).map(line => line.replace(/^.*_doActivateExtension /, '')))];
 			check(activations.length === 0, `activated: ${activations.join('; ')}`);
@@ -463,13 +468,14 @@ async function main(): Promise<void> {
 }
 
 const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).stdout.trim();
-const npmVersion = spawnSync('npm', ['--version'], { cwd: root, encoding: 'utf8', shell: process.platform === 'win32' }).stdout.trim();
+// pnpm can be a shell shim without a shebang on POSIX, or a .cmd shim on Windows.
+const pnpmVersion = execSync('pnpm --version', { cwd: root, encoding: 'utf8' }).trim();
 const electronVersionFile = join(root, '.build', 'electron', 'version');
 const environment = {
 	commit: head,
 	platform: `${process.platform} ${release()} ${process.arch}`,
 	node: process.version,
-	npm: npmVersion,
+	pnpm: pnpmVersion,
 	electron: existsSync(electronVersionFile) ? readFileSync(electronVersionFile, 'utf8').trim() : 'missing',
 	evidence: evidenceDir,
 };

@@ -90,7 +90,10 @@ for (const entry of productJson.builtInExtensions ?? []) {
 assert.ok(skipBuiltinExtensions.has('github.copilot-chat'), 'product.json skipBuiltinExtensions must list GitHub.copilot-chat');
 
 assert.match(upstreamBase.sha, /^[a-f0-9]{40}$/, 'upstream baseline SHA must be complete');
-assert.equal(upstreamBase.packageManager, 'npm');
+assert.equal(upstreamBase.packageManager, 'pnpm');
+assert.match(upstreamBase.packageManagerVersion, /^\d+\.\d+\.\d+$/);
+assert.equal(packageJson.packageManager, `${upstreamBase.packageManager}@${upstreamBase.packageManagerVersion}`, 'package manager must match the upstream baseline');
+assert.ok(existsSync('pnpm-lock.yaml') && !existsSync('package-lock.json'), 'the root must use the upstream pnpm lockfile');
 assert.equal(upstreamBase.node, nodeVersion, 'upstream baseline Node version must match .nvmrc');
 
 console.log('Nyala product baseline is valid.');

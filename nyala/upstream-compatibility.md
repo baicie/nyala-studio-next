@@ -1,7 +1,234 @@
-# Nyala P0 Upstream Compatibility Report
+# Nyala · Code OSS 同步兼容性报告
+
+## 2026-12-16 · 1.143.0 → 1.151.0
+
+`sync/code-oss-1.151.0` 从 `nyala/main` 直接合入 [Code OSS 1.151.0](https://github.com/microsoft/vscode/releases/tag/1.151.0)，保留两个父提交。版本依据见[上游发布说明](https://code.visualstudio.com/updates/v1_151)。SQLite 闭环期间主线仍按[同步流程](../docs/nyala-kickoff/docs/26-branching-and-upstream-sync.md)冻结，以下结论仅针对本地同步分支。
+
+| 项目 | 同步前 | 同步后 |
+|---|---|---|
+| Code OSS / Extension API | `1.143.0` | `1.151.0` |
+| 上游提交 | `2d0b7506a36c1d6db9a466440131a8e01eab2289` | `b0a88f1ae0e77a6c2f8c67a67ff4f514ab307a97` |
+| Node / Electron | 24.18.0 / 43.7.7 | 24.22.3 / 43.8.13 |
+| 包管理器 | npm 11.16.0 | pnpm 12.26.0 |
+| 产品版本 / 补丁数 | 0.0.1-dev.0 / 80 | 0.0.1-dev.0 / 89 |
+
+首父及回滚点为 `4769913eab4b47b9a392e271c56c4db56722c00b`。合入前可直接继续使用原主线。合入后若需回退，在新分支用 `git revert -m 1 <同步合并提交>` 并走评审，按旧基线重装依赖。未修改 Rust、SQL 协议或用户数据。
+
+### 工具链与服务边界
+
+- 在 `experiment/pnpm-1.151.0` 的干净标签上执行 `pnpm install --lockfile-only --ignore-scripts --frozen-lockfile`，未改动锁文件。同步分支设置 `PNPM_CONFIG_FROZEN_LOCKFILE=true` 后完整安装。根、build 和 remote 的 pnpm 锁文件与标签一致。匿名下载限流时使用校验过 SHA-256 的上游 ripgrep 和内置扩展缓存。
+- CI 读取 `.nvmrc` 与根 `packageManager`，使用上游固定版本的 setup-pnpm。产品及协议检查只用 Node。单测安装根包与 `test/unit`，通过 `pnpm run test-node` 加载新的 TypeScript 入口。规范检查还需安装两个本地 oxlint 插件的依赖，含 `extensions/copilot` 的 `picomatch`。安装开发依赖不启用产品中的 Copilot。
+- 保留 Nyala 品牌、数据目录、扩展版本和内置扩展扫描约束。产品未配置 Marketplace、设置同步、更新、遥测或默认聊天服务。下载的内置扩展为 js-debug-companion 1.1.3、js-debug 1.151.0 和 vscode-js-profile-table 1.0.11，继续跳过 GitHub.copilot-chat。
+- 空配置下从首次绑定即隐藏 Chat，听写不预热认证。新 Agent Host 启动路径继续在创建进程前检查产品配置。重载和主动重启均未启动 Agent Host，未激活 GitHub 或 Microsoft 认证。日志仍有 Agent Host 拒绝启动与远程隧道未配置的记录。此场景下 NetLog 未发现非回环 HTTP(S) 或 WS(S) 请求。详见 [ADR 0005](../docs/adr/0005-disabled-chat-runtime-egress.md)。
+
+### 冲突与复核清单
+
+两个上游标签相差 5,547 个提交、11,962 个文件。`git merge --no-ff --no-commit refs/tags/1.151.0` 产生 133 个冲突，含 120 个内容冲突、3 个双方新增、10 个修改与删除冲突。初步解决为北京时间 12:30:37 至 12:33:31，共 2 分 54 秒，不含安装、后续审阅和回归。
+
+112 个冲突在首父与旧标签间无产品差异，取新标签内容或删除。额外复核自动合并的 `copilot_shim/src/app.rs`，同样还原为新标签。其余 21 个冲突的处理见下表。工作流文件均在 `.github/workflows/`。
+
+| 文件 | 处理 |
+|---|---|
+| `.github/dependabot.yml` | 以根工作区更新 Markdown 编辑器，保留每周检查、限流和 Actions 分组。 |
+| `codeql.yml`、`component-fixtures.yml`、`pr.yml` | 跟进上游任务和固定版本，保留 Nyala 分支过滤与 CodeQL 公共 runner。 |
+| `pr-linux-test.yml`、`pr-win32-test.yml` | 采用上游可复用任务。 |
+| `monaco-editor.yml`、`pr-node-modules.yml`、`telemetry.yml` | 继承上游删除。 |
+| `AGENTS.md`、`eslint.config.js` | 保留 Nyala 工程约束和贡献规则，合入 CancellationToken 约束及 sessions 导入规则。 |
+| `package.json`、`extensions/copilot/package.json` | 保留产品版本、名称、作者、四条校验与生成命令及 Copilot 的开发版引擎约束。其余采用上游。 |
+| `extensions/markdown-language-features/package.json` | 由上游版本替代旧依赖补丁。 |
+| `package-lock.json`、`extensions/copilot/package-lock.json`、`extensions/markdown-language-features/package-lock.json` | 继承删除，使用上游 pnpm 锁文件。 |
+| `resources/linux/debian/templates.template`、`resources/linux/rpm/code.spec.template`、`resources/linux/snap/snapcraft.yaml` | 不注册 Microsoft apt 源，保留产品标识和 Snap 联系地址。 |
+| `src/vs/platform/agentHost/electron-main/electronAgentHostStarter.ts` | 保留产品级启动检查，采用上游窗口会话和生命周期管理。 |
+
+<details>
+<summary>112 个按目标标签处理的冲突文件</summary>
+
+```text
+.github/skills/policy-and-managed-settings/github-managed-settings.md
+.github/skills/policy-and-managed-settings/sdk-runtime-policy.md
+.github/skills/policy-and-managed-settings/vscode-policy.md
+.npmrc
+build/azure-pipelines/product-build-template.yml
+build/azure-pipelines/product-build.yml
+build/azure-pipelines/product-sanity-tests.yml
+build/lib/policies/policyData.jsonc
+build/lib/test/dictationRuntime.test.ts
+copilot_shim/Cargo.lock
+copilot_shim/Cargo.toml
+remote/web/package-lock.json
+remote/web/package.json
+src/vs/base/common/codiconsLibrary.ts
+src/vs/platform/agentHost/AGENTS.md
+src/vs/platform/agentHost/browser/agentHostProtocolClient.ts
+src/vs/platform/agentHost/common/agent.ts
+src/vs/platform/agentHost/common/agentHostExtensionProtocol.ts
+src/vs/platform/agentHost/common/agentHostPolicySupport.ts
+src/vs/platform/agentHost/common/agentHostStarter.config.contribution.ts
+src/vs/platform/agentHost/common/agentService.ts
+src/vs/platform/agentHost/common/sandboxConfigSchema.ts
+src/vs/platform/agentHost/electron-browser/localAgentHostService.ts
+src/vs/platform/agentHost/node/agentHostAutomationService.ts
+src/vs/platform/agentHost/node/agentHostBootstrap.ts
+src/vs/platform/agentHost/node/agentHostManagementService.ts
+src/vs/platform/agentHost/node/agentHostServices.ts
+src/vs/platform/agentHost/node/agentHostSessionPrewarmer.ts
+src/vs/platform/agentHost/node/agentHostSystemWakeService.ts
+src/vs/platform/agentHost/node/agentService.ts
+src/vs/platform/agentHost/node/chatContributions/queueDrain/queueDrainContribution.ts
+src/vs/platform/agentHost/node/copilot/copilotAgent.ts
+src/vs/platform/agentHost/node/copilot/copilotAgentSession.ts
+src/vs/platform/agentHost/node/copilot/copilotAttachmentUtils.ts
+src/vs/platform/agentHost/node/copilot/customizations/copilotCustomizationInstallations.ts
+src/vs/platform/agentHost/node/copilot/mapSessionEvents.ts
+src/vs/platform/agentHost/node/copilot/sandboxConfigForSdk.ts
+src/vs/platform/agentHost/node/protocolServerHandler.ts
+src/vs/platform/agentHost/node/sessionDiffAggregator.ts
+src/vs/platform/agentHost/node/worktreeDiskUsage.ts
+src/vs/platform/agentHost/test/common/agentService.test.ts
+src/vs/platform/agentHost/test/electron-browser/agentHostProtocolClient.test.ts
+src/vs/platform/agentHost/test/node/agentHostAutomationService.test.ts
+src/vs/platform/agentHost/test/node/agentService.test.ts
+src/vs/platform/agentHost/test/node/agentServiceTestUtils.ts
+src/vs/platform/agentHost/test/node/chatContributions.test.ts
+src/vs/platform/agentHost/test/node/copilotAgent.test.ts
+src/vs/platform/agentHost/test/node/copilotAgentSession.test.ts
+src/vs/platform/agentHost/test/node/copilotCustomizationInstallations.test.ts
+src/vs/platform/agentHost/test/node/copilotSessionLauncher.test.ts
+src/vs/platform/agentHost/test/node/mapSessionEvents.test.ts
+src/vs/platform/agentHost/test/node/mockAgent.ts
+src/vs/platform/agentHost/test/node/protocolServerHandler.test.ts
+src/vs/platform/agentHost/test/node/sandboxConfigForSdk.test.ts
+src/vs/platform/agentHost/test/node/worktreeDiskUsage.test.ts
+src/vs/platform/mcp/test/common/mcpGalleryService.test.ts
+src/vs/platform/policy/common/copilotManagedSettings.ts
+src/vs/platform/policy/test/common/copilotManagedSettings.test.ts
+src/vs/platform/sandbox/common/settings.ts
+src/vs/sessions/AI_CUSTOMIZATIONS.md
+src/vs/sessions/AUTOMATIONS.md
+src/vs/sessions/contrib/github/test/browser/pullRequestIconStatus.test.ts
+src/vs/sessions/contrib/providers/agentHost/test/browser/agentHost/agentHostSessionConfigPicker.test.ts
+src/vs/sessions/contrib/providers/remoteAgentHost/test/browser/remoteAgentHostSessionsProvider.test.ts
+src/vs/workbench/contrib/chat/browser/actions/chatAccessibilityHelp.ts
+src/vs/workbench/contrib/chat/browser/actions/chatContinueInAction.ts
+src/vs/workbench/contrib/chat/browser/agentSessions/agentHost/agentHostModePickerPresentation.ts
+src/vs/workbench/contrib/chat/browser/agentSessions/agentHost/agentHostSandboxNotification.ts
+src/vs/workbench/contrib/chat/browser/agentSessions/agentHost/agentHostSessionInputPills.ts
+src/vs/workbench/contrib/chat/browser/agentSessions/agentHost/agentHostUntitledProvisionalSessionService.ts
+src/vs/workbench/contrib/chat/browser/agentSessions/agentHost/stateToProgressAdapter.ts
+src/vs/workbench/contrib/chat/browser/agentSessions/sessionTypeAvailability.ts
+src/vs/workbench/contrib/chat/browser/chat.shared.contribution.ts
+src/vs/workbench/contrib/chat/browser/widget/chatContentParts/chatChangesSummaryPart.ts
+src/vs/workbench/contrib/chat/browser/widget/chatContentParts/toolInvocationParts/chatModifiedFilesConfirmationSubPart.ts
+src/vs/workbench/contrib/chat/browser/widget/chatWidget.ts
+src/vs/workbench/contrib/chat/browser/widget/input/chatInputPart.ts
+src/vs/workbench/contrib/chat/browser/widget/input/chatSessionWorkingSet.ts
+src/vs/workbench/contrib/chat/browser/widget/input/modelPicker/modelPickerTabbedWidget.ts
+src/vs/workbench/contrib/chat/browser/widget/input/modelPicker/modelPickerWidget.ts
+src/vs/workbench/contrib/chat/browser/widget/input/sessionTargetPickerActionItem.ts
+src/vs/workbench/contrib/chat/test/browser/accessibility/chatAccessibilityHelp.test.ts
+src/vs/workbench/contrib/chat/test/browser/agentHost/agentHostSessionInputPills.test.ts
+src/vs/workbench/contrib/chat/test/browser/agentSessions/agentHostChatInputPicker.test.ts
+src/vs/workbench/contrib/chat/test/browser/agentSessions/agentHostModePickerPresentation.test.ts
+src/vs/workbench/contrib/chat/test/browser/agentSessions/agentHostSandboxNotification.test.ts
+src/vs/workbench/contrib/chat/test/browser/agentSessions/agentHostUntitledProvisionalSessionService.test.ts
+src/vs/workbench/contrib/chat/test/browser/agentSessions/sessionTypeAvailability.test.ts
+src/vs/workbench/contrib/chat/test/browser/agentSessions/stateToProgressAdapter.test.ts
+src/vs/workbench/contrib/chat/test/browser/chatContinueInCopilotAction.test.ts
+src/vs/workbench/contrib/chat/test/browser/widget/chatContentParts/chatChangesSummaryPart.test.ts
+src/vs/workbench/contrib/chat/test/browser/widget/chatListRenderer.test.ts
+src/vs/workbench/contrib/chat/test/browser/widget/chatWidget.test.ts
+src/vs/workbench/contrib/chat/test/browser/widget/input/chatInputPart.test.ts
+src/vs/workbench/contrib/chat/test/browser/widget/input/chatSessionWorkingSet.test.ts
+src/vs/workbench/contrib/chat/test/browser/widget/input/modelPicker/modelPickerActionItem.test.ts
+src/vs/workbench/contrib/chat/test/browser/widget/input/modelPicker/modelPickerTabbedWidget.test.ts
+src/vs/workbench/contrib/chat/test/browser/widget/input/sessionTargetPickerActionItem.test.ts
+src/vs/workbench/contrib/chat/test/browser/widgetHosts/viewPane/chatViewPane.test.ts
+src/vs/workbench/contrib/preferences/browser/settingsTreeModels.ts
+src/vs/workbench/contrib/sessions/browser/github/pullRequestIconStatus.ts
+src/vs/workbench/contrib/sessions/common/github/types.ts
+src/vs/workbench/contrib/sessions/providers/agentHost/browser/baseAgentHostSessionsProvider.ts
+src/vs/workbench/contrib/sessions/providers/agentHost/test/browser/agentHostModePicker.test.ts
+src/vs/workbench/contrib/sessions/providers/copilotChatSessions/test/browser/permissionPicker.test.ts
+src/vs/workbench/contrib/terminalContrib/chatAgentTools/common/sandboxSettingsReader.ts
+src/vs/workbench/contrib/terminalContrib/chatAgentTools/test/browser/agentHostSandboxForwarder.test.ts
+src/vs/workbench/contrib/terminalContrib/chatAgentTools/test/common/terminalChatAgentToolsConfiguration.test.ts
+src/vs/workbench/services/policies/common/accountPolicyService.ts
+src/vs/workbench/services/policies/test/browser/accountPolicyService.test.ts
+test/sanity/README.md
+test/sanity/src/generateCopilotShimFixtures.ts
+```
+
+</details>
+
+<details>
+<summary>补丁数变化及仅含空白差异的文件</summary>
+
+相对原有补丁，以下 11 个路径由标签接管或删除。
+
+```text
+.github/workflows/css-order-scan.yml
+.github/workflows/monaco-editor.yml
+.github/workflows/pr-darwin-test.yml
+.github/workflows/pr-linux-test.yml
+.github/workflows/pr-node-modules.yml
+.github/workflows/pr-win32-test.yml
+.github/workflows/telemetry.yml
+extensions/copilot/package-lock.json
+extensions/markdown-language-features/package-lock.json
+extensions/markdown-language-features/package.json
+package-lock.json
+```
+
+新增的 5 个功能性差异见[补丁台账](patch-ledger.md)。另有 15 个上游文件仅清理本次 `git diff --check` 报告的空白，使用 `git diff -w --ignore-blank-lines 1.151.0` 限定以下路径核实。与冲突清单重合的文件是 `src/vs/platform/agentHost/AGENTS.md`。
+
+```text
+.github/workflows/shared/issue-triage/area-label-examples.md
+build/azure-pipelines/product-build-ado-ci.yml
+extensions/copilot/src/extension/chatSessions/common/copilotCLIToolInvocations.ts
+src/vs/platform/agentHost/AGENTS.md
+src/vs/sessions/contrib/chat/test/browser/activeSessionChatRevealer.test.ts
+src/vs/sessions/contrib/mobile/browser/mobileImageViewer.ts
+src/vs/sessions/contrib/sessions/browser/views/automationsAccessibility.ts
+src/vs/workbench/contrib/canvases/browser/canvasIcons.ts
+src/vs/workbench/contrib/chat/browser/promptSyntax/hookUtils.ts
+src/vs/workbench/contrib/chatWindow/browser/chatWindowService.ts
+src/vs/workbench/contrib/editTelemetry/browser/settingIds.ts
+src/vs/workbench/contrib/sessions/browser/agentFeedback/agentFeedbackWorkbenchComments.ts
+src/vs/workbench/contrib/sessions/browser/views/sessionsList.ts
+src/vs/workbench/contrib/sessions/test/browser/views/sessionsListModel.test.ts
+src/vs/workbench/test/browser/parts/titlebar/commandCenterLabel.test.ts
+```
+
+</details>
+
+### macOS arm64 验证
+
+在 macOS 15.7.7 本地运行。冒烟测试使用隔离目录、内存凭据、开发版 Electron 与 Chromium。测试针对合并后的工作树，提交前冒烟脚本记录的 HEAD 是首父。
+
+| 结果 | 命令或场景 | 证据 |
+|---|---|---|
+| PASS | `pnpm install --frozen-lockfile`、`node build/npm/electronTypes.ts`、`pnpm run electron`、`node build/lib/preLaunch.ts` | 原生依赖、Electron 43.8.13 和三个内置扩展就绪。 |
+| PASS | `node --experimental-strip-types` 运行 `scripts/nyala/` 下的 `validate-product.ts`、`validate-rpc-contract.ts`、`generate-rpc-contract.ts --check` | 产品、15 个协议方法、两份生成声明一致。 |
+| PASS | `pnpm run compile`、`pnpm run typecheck-client --singleThreaded --incremental --tsBuildInfoFile ./src/tsconfig.typecheck.tsbuildinfo`、`pnpm run build-fast --client-only` | 完整编译、客户端类型检查、快速构建通过。 |
+| PASS | `pnpm run gulp hygiene`、`pnpm run oxlint` 定向 8 个文件、`tsc --noEmit` 检查两个冒烟脚本、Ruby YAML 解析、`bash -n` | 全仓规范检查 16,266 个文件。 |
+| PASS | `NYALA_RUNTIME_REQUIRED=1 pnpm run test-node` 使用 nyala-ci 的 10 个文件，另跑 `--runGlob 'vs/platform/extensionManagement/**/*.test.js'` | 分别通过 152 和 225 项，范围有重叠。 |
+| PASS | `node test/unit/browser/index.js --browser chromium --reporter spec` | Nyala 三个套件 48 项，听写和 Chat 权限两个套件 44 项。 |
+| PASS | `node --experimental-strip-types scripts/nyala/smoke-electron.ts` | 17/17，含连接侧栏、Markdown Webview、两次重载、认证和外连检查。 |
+| PASS | `node --experimental-strip-types scripts/nyala/smoke-runtime.ts` | 5/5，含真实进程握手、崩溃重启、窗口重载和退出清理。 |
+| PASS | `pnpm run gulp node`，再运行 `pnpm run smoketest --web --browser chromium --headless --skip-stable-build --test-repo <临时目录> --fail-zero -g 'Preferences turns off editor line numbers\|Settings editor shows a modified indicator'` | 两项设置交互通过。 |
+| PASS | 在 `rust/` 运行 `cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo build --workspace --locked` | 未改 Rust 源码。 |
+| FAIL | 首次 `cargo test --workspace --locked -j 3` | `a_cancel_reaches_a_running_statement_through_the_request_loop` 返回 failed，预期 cancelled。保留为间歇性风险。 |
+| PASS | `cargo test --workspace --locked -j 2 -- --test-threads=1`，再用 `-j 2` 正常并行重跑 | 两次均通过 177 项。另用 `--lib server::tests::a_cancel_reaches_a_running_statement_through_the_request_loop -- --exact` 连跑 10 次均通过。 |
+| PASS | 两个干净目录按 `.github/workflows/nyala-ci.yml` 分别安装测试和客户端依赖 | 通过冻结安装、快速构建、Node 152 项、Chromium 48 项、客户端类型检查、定向 oxlint 和全仓 hygiene（16,262 个文件）。 |
+| NOT RUN | Windows / Linux 原生回归、打包签名、远程 CI | 仅有本地 macOS 环境，未推送。 |
+| NOT RUN | 全量上游单测、真实凭据和主动登录 | 本轮覆盖同步相关套件，使用隔离凭据。 |
+
+---
+
+## 历史基线 · 1.142.0 与 1.143.0
 
 更新时间：2026-11-01。报告覆盖 macOS（`1.142.0`）与 Windows 11（`1.143.0`）原生开发环境。初始化基线为 Code OSS `1.142.0` /
-`d956e8a6ac5d904486557eea07e1d6bd62a4d36f`，当前同步基线为 `1.143.0` /
+`d956e8a6ac5d904486557eea07e1d6bd62a4d36f`，当时同步基线为 `1.143.0` /
 `2d0b7506a36c1d6db9a466440131a8e01eab2289`，开发版本为 `0.0.1-dev.0`；报告给扩展的 Extension API 版本为 `1.143.0`
 （`product.json` 的 `extensionApiVersion`，见 [ADR 0003](../docs/adr/0003-extension-api-version.md)）。
 

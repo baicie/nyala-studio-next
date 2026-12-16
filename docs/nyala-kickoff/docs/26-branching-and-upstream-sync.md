@@ -75,12 +75,13 @@ git merge --no-ff <new-tag>
 冲突解决后按顺序验证：
 
 ```bash
-export PATH="$HOME/.nvm/versions/node/v24.18.0/bin:$PATH"
-npm install
-npm run compile
-npm run typecheck-client
-npm run build-fast -- --client-only
-npm run gulp hygiene
+nvm use
+export PNPM_CONFIG_FROZEN_LOCKFILE=true
+pnpm install --frozen-lockfile
+pnpm run compile
+pnpm run typecheck-client
+pnpm run build-fast --client-only
+pnpm run gulp hygiene
 git diff --check
 ```
 
@@ -90,7 +91,7 @@ git diff --check
 
 - 旧 Tag/SHA 和新 Tag/SHA；
 - 冲突文件、解决方式和手工耗时；
-- Node/npm/Electron 版本变化；
+- Node/包管理器/Electron 版本变化；
 - 外部服务和内置扩展审计结果；
 - 实际执行的命令、平台和结果；
 - 回滚点和未覆盖的平台/场景。
@@ -141,4 +142,4 @@ git cherry-pick <upstream-commit>
 - 不在 `nyala/main` 上执行大规模 merge、rebase 或 `git reset --hard`。
 - 不用复制文件或手工打补丁替代完整 Tag 合并。
 - 不把未经验证的同步分支标为可发布版本。
-- 不因为同步方便就把 npm 改成 pnpm；当前 Code OSS 构建链固定使用 npm，工具链迁移必须另开实验分支和兼容性报告。
+- 跟随目标标签锁定的包管理器和锁文件。工具链迁移必须另开实验分支并提交兼容性报告。1.151.0 使用 pnpm，版本见根目录 `package.json` 与 `nyala/upstream-base.json`，验证记录见[同步报告](../../../nyala/upstream-compatibility.md)。

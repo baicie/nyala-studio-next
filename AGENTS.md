@@ -2,6 +2,8 @@
 
 These instructions apply to the entire Nyala Studio repository. The repository is a Code OSS product fork, so retain the upstream engineering conventions in [`.github/copilot-instructions.md`](.github/copilot-instructions.md) and apply the Nyala constraints below.
 
+Prefer `CancellationToken`/`CancellationTokenSource` internally and adapt `AbortSignal` only at native or third-party API boundaries; see the [cancellation guidance](.github/copilot-instructions.md#cancellation).
+
 ## Project sources of truth
 
 - Read [`docs/nyala-kickoff/START-HERE.md`](docs/nyala-kickoff/START-HERE.md) before making cross-cutting changes.

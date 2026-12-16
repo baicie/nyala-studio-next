@@ -2,7 +2,7 @@
 
 ## 基线
 
-- 跟随 `nyala/upstream-base.json` 和 `.nvmrc`，**不要为了便利擅自换成 pnpm/yarn/bun**，现阶段使用 Code OSS 的 npm 构建链。
+- 跟随 `nyala/upstream-base.json`、`.nvmrc` 和 `package.json` 锁定的工具链。1.151.0 使用 pnpm，切换工具链前按[同步流程](../nyala-kickoff/docs/26-branching-and-upstream-sync.md)独立验证。
 - 读取实际 `package.json` scripts 与 `.github/copilot-instructions.md`；先看现有 watcher/task 输出，避免反复启动大规模 watch/build。
 - CLI、UI、Rust 项目路径与上游 Version 均需动态核验，不能把本包的快照当成永远正确。
 

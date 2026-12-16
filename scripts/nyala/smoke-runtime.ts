@@ -14,7 +14,7 @@
 // 4. Reload Window replaces the runtime with a new generation and the old process exits by itself;
 // 5. after the application quits, no nyala-runtime process it started is left.
 //
-// Requires `npm install`, `npm run compile`, a downloaded Electron (`npm run electron`) and
+// Requires `pnpm install --frozen-lockfile`, `pnpm run compile`, a downloaded Electron (`pnpm run electron`) and
 // `cargo build` in rust/.
 //
 // Usage: node --experimental-strip-types scripts/nyala/smoke-runtime.ts [--evidence <dir>] [--port <n>]
@@ -22,7 +22,7 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { release, tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright-core';
 
 const root = resolve(import.meta.dirname, '..', '..');
@@ -149,6 +149,16 @@ function runtimeProcesses(): IProcessEntry[] {
 		const parsed: IProcessEntry | IProcessEntry[] = JSON.parse(output);
 		return Array.isArray(parsed) ? parsed : [parsed];
 	}
+	if (process.platform === 'darwin') {
+		// Darwin ps truncates comm unless it is the last column. Keep paths with spaces intact.
+		const output = spawnSync('ps', ['-axww', '-o', 'pid=,ppid=,comm='], { encoding: 'utf8' }).stdout;
+		return output.split('\n').flatMap(line => {
+			const match = /^\s*(\d+)\s+(\d+)\s+(.+)$/.exec(line);
+			return match && basename(match[3]) === RUNTIME_NAME
+				? [{ pid: Number(match[1]), parentPid: Number(match[2]), name: RUNTIME_NAME, path: match[3] }]
+				: [];
+		});
+	}
 	const output = spawnSync('ps', ['-eo', 'pid=,ppid=,comm=,args='], { encoding: 'utf8' }).stdout;
 	return output.split('\n').map(line => line.trim().split(/\s+/)).filter(columns => columns[2] === RUNTIME_NAME)
 		.map(columns => ({ pid: Number(columns[0]), parentPid: Number(columns[1]), name: columns[2], path: columns[3] }));
@@ -176,6 +186,7 @@ function launch(): ChildProcess {
 		`--logsPath=${join(evidenceDir, 'logs')}`,
 		`--remote-debugging-port=${port}`,
 		'--disable-gpu',
+		'--use-inmemory-secretstorage',
 		'--skip-welcome',
 		'--skip-release-notes',
 		'--disable-telemetry',
@@ -325,7 +336,12 @@ async function main(): Promise<void> {
 		});
 
 		await step('quitting leaves no runtime process', async () => {
-			await runCommand(page, 'Close Window');
+			if (process.platform === 'darwin') {
+				// Closing the last window leaves the application running on macOS.
+				await page.keyboard.press('Meta+q');
+			} else {
+				await runCommand(page, 'Close Window');
+			}
 			const exited = await waitForExit(launcher, 60_000);
 			check(exited, 'the application did not exit within 60 s');
 			const leftovers = await until('runtime processes to exit', () => {

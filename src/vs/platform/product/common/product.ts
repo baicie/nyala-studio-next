@@ -61,7 +61,7 @@ else if (globalThis._VSCODE_PRODUCT_JSON && globalThis._VSCODE_PACKAGE_JSON) {
 	}
 
 	if (!product.copilotVersions) {
-		const sdk = getDependencyVersion(packageConfiguration, '@github/copilot-sdk');
+		const sdk = getDependencyVersion(packageConfiguration, '@microsoft/copilot-sdk');
 		if (packageConfiguration.copilotRuntimeVersion && sdk) {
 			Object.assign(product, { copilotVersions: { runtime: packageConfiguration.copilotRuntimeVersion, sdk } });
 		}
@@ -79,7 +79,7 @@ else {
 	if (Object.keys(product).length === 0) {
 		Object.assign(product, {
 			version: '0.0.1-dev.0',
-			extensionApiVersion: '1.143.0',
+			extensionApiVersion: '1.151.0',
 			nameShort: 'Nyala Studio Dev',
 			nameLong: 'Nyala Studio Dev',
 			applicationName: 'nyala-studio',
