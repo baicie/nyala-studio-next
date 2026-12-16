@@ -17,7 +17,7 @@
 .nyala-results-toolbar {
 	display: flex;
 	align-items: center;
-	gap: 12px;
+	gap: 8px;
 	min-height: 24px;
 	margin-bottom: 6px;
 	color: var(--vscode-descriptionForeground);
@@ -32,6 +32,7 @@
 
 .nyala-results-status {
 	margin-right: auto;
+	white-space: nowrap;
 }
 
 .nyala-results-toolbar .monaco-button {
@@ -69,8 +70,7 @@
 .nyala-results-table {
 	border-collapse: collapse;
 	min-width: 100%;
-	font-family: var(--vscode-editor-font-family);
-	font-size: var(--vscode-editor-font-size);
+	font: inherit;
 	white-space: pre;
 }
 
@@ -80,7 +80,7 @@
 	z-index: 1;
 	padding: 4px 12px;
 	text-align: left;
-	font-weight: 600;
+	font-weight: var(--vscode-fontWeight-semiBold);
 	border-right: 1px solid var(--vscode-editorWidget-border);
 	background: var(--vscode-editorWidget-background);
 	border-bottom: 1px solid var(--vscode-editorWidget-border);

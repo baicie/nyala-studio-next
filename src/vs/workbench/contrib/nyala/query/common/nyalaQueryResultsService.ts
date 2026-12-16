@@ -43,7 +43,7 @@ export interface INyalaResultColumn {
 
 export interface INyalaQueryResultsState {
 	readonly queryId: string | undefined;
-	readonly title: string;
+	readonly elapsedMs: number | undefined;
 	readonly connectionName: string | undefined;
 	readonly phase: NyalaResultsPhase;
 	readonly columns: readonly INyalaResultColumn[];
@@ -75,7 +75,7 @@ const MAX_QUERY_ENTRIES = 2;
 
 interface IQueryEntry {
 	readonly queryId: string;
-	title: string;
+	elapsedMs: number | undefined;
 	connectionName: string | undefined;
 	requestId: string;
 	executionId: string | undefined;
@@ -104,7 +104,6 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 
 	private readonly entries = new Map<string, IQueryEntry>();
 	private activeQueryId: string | undefined;
-	private activeTitle: string | undefined;
 	private activeConnectionName: string | undefined;
 	private lastRuntimeGeneration: number;
 	private lastRuntimeStatus: string;
@@ -130,11 +129,11 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 	get active(): INyalaQueryResultsState {
 		const queryId = this.activeQueryId;
 		if (!queryId) {
-			return emptyState(undefined, localize('nyala.results.title.empty', 'Results'), undefined);
+			return emptyState(undefined, undefined);
 		}
 		const entry = this.entries.get(queryId);
 		if (!entry) {
-			return emptyState(queryId, this.activeTitle ?? queryTitle(queryId), this.activeConnectionName);
+			return emptyState(queryId, this.activeConnectionName);
 		}
 		return stateOf(entry);
 	}
@@ -152,7 +151,6 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 			return;
 		}
 		this.activeQueryId = input.queryId;
-		this.activeTitle = input.getName();
 		this.syncActiveConnection();
 		// The view may have been created after the query finished.
 		const current = this.executionService.getExecution(input.queryId);
@@ -180,7 +178,7 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 			this.makeRoom();
 			entry = {
 				queryId,
-				title: queryTitle(queryId),
+				elapsedMs: record.elapsedMs,
 				connectionName: record.snapshot.profileName,
 				requestId: record.requestId,
 				executionId: record.executionId,
@@ -207,6 +205,7 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 		entry.state = record.state;
 		entry.resultCount = record.resultIds.length;
 		entry.connectionName = record.snapshot.profileName;
+		entry.elapsedMs = record.elapsedMs;
 		if (!entry.resultId) {
 			entry.message = errorOf(record);
 			entry.phase = phaseForState(record.state);
@@ -337,7 +336,6 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 		this.entries.delete(queryId);
 		if (this.activeQueryId === queryId) {
 			this.activeQueryId = undefined;
-			this.activeTitle = undefined;
 			this.activeConnectionName = undefined;
 		}
 		this._onDidChange.fire();
@@ -404,7 +402,7 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 function stateOf(entry: IQueryEntry): INyalaQueryResultsState {
 	return {
 		queryId: entry.queryId,
-		title: entry.title,
+		elapsedMs: entry.elapsedMs,
 		connectionName: entry.connectionName,
 		phase: entry.phase,
 		columns: entry.columns,
@@ -419,10 +417,10 @@ function stateOf(entry: IQueryEntry): INyalaQueryResultsState {
 	};
 }
 
-function emptyState(queryId: string | undefined, title: string, connectionName: string | undefined): INyalaQueryResultsState {
+function emptyState(queryId: string | undefined, connectionName: string | undefined): INyalaQueryResultsState {
 	return {
 		queryId,
-		title,
+		elapsedMs: undefined,
 		connectionName,
 		phase: 'empty',
 		columns: [],
@@ -435,10 +433,6 @@ function emptyState(queryId: string | undefined, title: string, connectionName: 
 		resultIndex: undefined,
 		resultCount: undefined,
 	};
-}
-
-function queryTitle(queryId: string): string {
-	return localize('nyala.results.queryName', 'Query {0}', queryId.slice(0, 8));
 }
 
 function phaseForState(state: NyalaExecutionState): NyalaResultsPhase {

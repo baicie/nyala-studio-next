@@ -85,6 +85,8 @@ export interface INyalaExecutionRecord {
 	metadataSettled?: boolean;
 	/** Why the result metadata could not be recovered; `undefined` when it was. */
 	metadataUnavailable?: string;
+	/** Time reported by the runtime for this execution, excluding subsequent page reads. */
+	elapsedMs?: number;
 	endedAt?: number;
 }
 
@@ -241,6 +243,7 @@ function commit(record: INyalaExecutionRecord, change: INyalaStateChange, now: n
 		}
 	}
 	if (isTerminalState(change.state)) {
+		record.elapsedMs = change.elapsedMs;
 		record.endedAt = now;
 	}
 }

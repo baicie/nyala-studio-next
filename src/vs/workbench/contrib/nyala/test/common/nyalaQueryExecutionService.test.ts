@@ -19,8 +19,7 @@ import {
 	NyalaRuntimeCommand,
 } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeIpc.js';
 import { INyalaRuntimeErrorObject } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeContract.generated.js';
-import { INyalaCatalog, INyalaConnectionHandle, INyalaConnectionService, INyalaConnectionState } from '../../connections/common/nyalaConnectionService.js';
-import { INyalaRuntimeBridge } from '../../connections/common/nyalaConnectionService.js';
+import { INyalaCatalog, INyalaConnectionHandle, INyalaConnectionService, INyalaConnectionState, INyalaRuntimeBridge } from '../../connections/common/nyalaConnectionService.js';
 import { NyalaQueryContextService } from '../../query/common/nyalaQueryContextService.js';
 import { NyalaQueryExecutionService } from '../../query/common/nyalaQueryExecutionService.js';
 
@@ -366,8 +365,10 @@ suite('Nyala query execution service', () => {
 		bridge.queryChanges.fire(stateEvent('ex_1', 'streaming', 3, { resultIds: ['rs_1'] }));
 		bridge.queryChanges.fire(stateEvent('ex_1', 'streaming', 3, { resultIds: ['rs_1'] }));
 		bridge.queryChanges.fire(stateEvent('ex_1', 'running', 2));
-		bridge.queryChanges.fire(stateEvent('ex_1', 'completed', 4, { resultIds: ['rs_2'] }));
+		bridge.queryChanges.fire(stateEvent('ex_1', 'completed', 4, { resultIds: ['rs_2'], elapsedMs: 0 }));
+		bridge.queryChanges.fire(stateEvent('ex_1', 'completed', 5, { elapsedMs: 98 }));
 
+		assert.strictEqual(service.getExecution('q_1')?.elapsedMs, 0);
 		assert.deepStrictEqual({
 			state: service.getExecution('q_1')?.state,
 			sequence: service.getExecution('q_1')?.sequence,
@@ -385,9 +386,10 @@ suite('Nyala query execution service', () => {
 		bridge.queryChanges.fire(stateEvent('ex_1', 'streaming', 7));
 		await bridge.flush();
 
-		calibrations[0].answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'completed', sequence: 6, resultIds: ['rs_1'] } });
+		calibrations[0].answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'completed', sequence: 6, resultIds: ['rs_1'], elapsedMs: 12 } });
 		await bridge.flush();
 
+		assert.strictEqual(service.getExecution('q_1')?.elapsedMs, 12);
 		assert.deepStrictEqual({
 			calibrations: calibrations.length,
 			state: service.getExecution('q_1')?.state,
@@ -1249,18 +1251,20 @@ suite('Nyala query execution service', () => {
 	test('a successful calibration settles the metadata exactly once', async () => {
 		await terminalWithMetadataCalibration();
 
-		bridge.pending(NyalaRuntimeCommand.QueryGetState)[0].answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'completed', sequence: 3, resultIds: ['rs_1'] } });
+		bridge.pending(NyalaRuntimeCommand.QueryGetState)[0].answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'completed', sequence: 3, resultIds: ['rs_1'], elapsedMs: 27 } });
 		await bridge.flush();
 		// A later notification must not start a second calibration for the same run.
 		bridge.queryChanges.fire(stateEvent('ex_1', 'completed', 4, { resultIds: ['rs_1'] }));
 		await bridge.flush();
 
 		assert.deepStrictEqual({
+			elapsedMs: service.getExecution('q_1')?.elapsedMs,
 			settled: service.getExecution('q_1')?.metadataSettled,
 			unavailable: service.getExecution('q_1')?.metadataUnavailable,
 			results: service.getExecution('q_1')?.resultIds,
 			calibrations: bridge.pending(NyalaRuntimeCommand.QueryGetState).length,
 		}, {
+			elapsedMs: 27,
 			settled: true,
 			unavailable: undefined,
 			results: ['rs_1'],

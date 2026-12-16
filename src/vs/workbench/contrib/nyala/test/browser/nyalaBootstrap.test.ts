@@ -33,6 +33,7 @@ import { connectionMenuActions } from '../../bootstrap/browser/nyalaConnectionMe
 import { NYALA_CONNECTIONS_VIEW_ID, NyalaConnectionsView } from '../../bootstrap/browser/nyalaConnectionsView.js';
 import { INyalaCatalog, INyalaConnectionHandle, INyalaConnectionService, INyalaConnectionState, NyalaConnectionStatus } from '../../connections/common/nyalaConnectionService.js';
 import { INyalaConnectionNode, NyalaConnectionNodeKind, NyalaConnectionsDataSource } from '../../connections/browser/nyalaConnectionsTree.js';
+import { NYALA_RESULTS_CONTAINER_ID, NyalaPanelDefaultsContribution } from '../../query/browser/nyalaResults.contribution.js';
 import { INyalaMetadataDescribeResult, INyalaMetadataListObjectsResult } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeContract.generated.js';
 import { INyalaRuntimeState } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeIpc.js';
 
@@ -219,6 +220,43 @@ async function whenRows(container: HTMLElement, expected: number): Promise<void>
 		disposables.dispose();
 	}
 }
+
+suite('Nyala panel defaults', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	const key = 'workbench.panel.pinnedPanels';
+	const original = ['workbench.panel.markers', 'workbench.panel.output', 'workbench.panel.repl', 'terminal', 'workbench.panel.testResults', NYALA_RESULTS_CONTAINER_ID, '~remote.forwardedPortsContainer']
+		.map((id, order) => ({ id, order, pinned: true, visible: false }));
+	const expected = [NYALA_RESULTS_CONTAINER_ID, 'workbench.panel.output'];
+
+	test('pins SQL Results first and Output second while keeping other panels available', () => {
+		const storage = store.add(new InMemoryStorageService());
+		new NyalaPanelDefaultsContribution(storage);
+		const panels = getPinnedViewContainers(storage, key);
+		assert.deepStrictEqual(panels.filter(item => item.pinned).map(item => item.id), expected);
+		assert.ok(original.every(item => panels.some(panel => panel.id === item.id)));
+	});
+
+	test('migrates the previous panel order once and keeps extension panels and later choices', () => {
+		const storage = store.add(new InMemoryStorageService());
+		const extra = { id: 'extension.logs', pinned: true };
+		storage.store(key, JSON.stringify([...original, extra]), StorageScope.PROFILE, StorageTarget.USER);
+		new NyalaPanelDefaultsContribution(storage);
+		assert.deepStrictEqual(getPinnedViewContainers(storage, key).filter(item => item.pinned).map(item => item.id), [...expected, extra.id]);
+		storage.store(key, JSON.stringify(original), StorageScope.PROFILE, StorageTarget.USER);
+		new NyalaPanelDefaultsContribution(storage);
+		assert.strictEqual(storage.get(key, StorageScope.PROFILE), JSON.stringify(original));
+	});
+
+	test('keeps customized profiles and workspace-specific panels', () => {
+		const storage = store.add(new InMemoryStorageService());
+		const custom = JSON.stringify([...original].reverse());
+		storage.store(key, custom, StorageScope.PROFILE, StorageTarget.USER);
+		storage.store(key, '[]', StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		new NyalaPanelDefaultsContribution(storage);
+		assert.strictEqual(storage.get(key, StorageScope.PROFILE), custom);
+		assert.deepStrictEqual(getPinnedViewContainers(storage, key), []);
+	});
+});
 
 suite('Nyala activity bar', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();

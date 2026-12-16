@@ -293,6 +293,16 @@ async function expectResult(page: Page, name: string, value: string): Promise<vo
 		(await texts(page, '.nyala-results-column'))[0] === name && (await texts(page, '.nyala-results-cell'))[0] === value, 12_000);
 }
 
+async function checkResultsPanel(page: Page, database: string, rows: string): Promise<string> {
+	const tabs = await texts(page, '.part.panel > .title .composite-bar .action-label:visible');
+	const source = await page.locator('.nyala-results-source').innerText();
+	const status = await page.locator('.nyala-results-status').innerText();
+	const summary = `${source} ${status}`;
+	check(tabs.join('|') === 'SQL Results|Output', `panel tabs: ${JSON.stringify(tabs)}, summary: ${summary}`);
+	check(source === database && status.startsWith(`· ${rows} · `) && / · \d+ ms$/.test(status), `unexpected result summary: ${summary}`);
+	return status.split(' · ').at(-1)!;
+}
+
 async function checkActivityBar(page: Page): Promise<void> {
 	const bar = page.locator('.part.activitybar');
 	const items = bar.locator(':scope > .content > .composite-bar .action-item a.action-label:visible');
@@ -505,6 +515,7 @@ async function main(): Promise<void> {
 			check(execution.mode === 'statement', `mode: ${execution.mode}`);
 			check(execution.profileName === basename(databaseA), `profile: ${execution.profileName}`);
 			await expectResult(page, 'label', 'A');
+			await checkResultsPanel(page, basename(databaseA), '1 row');
 			const contexts = await api<ISmokeContext[]>(page, 'contexts');
 			check(contexts.some(context => context.queryId === queryA && context.connectionName === basename(databaseA) && context.canExecute), `contexts: ${JSON.stringify(contexts)}`);
 			return `${execution.mode} '${execution.sql}' -> A from ${execution.profileName}`;
@@ -576,8 +587,10 @@ async function main(): Promise<void> {
 			const before = await api<ISmokeExecution>(page, 'execution', [queryB]);
 			const execution = await executeAndWait(page, queryB, before.requestId, `${modifier}+Enter`);
 			await expectResult(page, 'x', '1');
+			const duration = await checkResultsPanel(page, basename(databaseB), 'Rows 1–100');
 			await page.getByRole('button', { name: 'Next Page', exact: true }).click({ timeout: 8_000 });
 			await expectResult(page, 'x', '101');
+			check(await checkResultsPanel(page, basename(databaseB), 'Rows 101–105') === duration, 'paging changed the execution duration');
 			const rows = await texts(page, '.nyala-results-cell');
 			check(rows.length === 5 && rows.at(-1) === '105', 'expected rows 101 to 105');
 			check((await api<ISmokeExecution>(page, 'execution', [queryB])).requestId === execution.requestId, 'paging re-executed the query');

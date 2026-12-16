@@ -7,7 +7,7 @@ Title Bar: Product · Workspace/Connection Quick Picker
 Activity Bar: Connections | Explorer | Extensions
 Side Bar: Profile Groups > Connection > Catalog/Schema > Tables/Views > Columns/Indexes
 Editor Area: Query Tab / SQL file / Table Detail / Explain Compare
-Bottom Panel: Results / Messages / Query Plan / Problems / Output
+Bottom Panel: SQL Results | Output
 Secondary Side Bar: Inspector / Agent (按需)
 Status Bar: Active Profile/DB/Schema · READ ONLY · Query State · Elapsed
 ```
@@ -35,6 +35,8 @@ Status Bar: Active Profile/DB/Schema · READ ONLY · Query State · Elapsed
 
 ## Results
 
+- 底部面板默认只固定 `SQL Results` 和 `Output`，前者排第一。用户可通过原生右键菜单恢复其他面板。升级保留手动调整的顺序和窗口布局。
+- SQLite 试用版的结果标题显示执行时的连接名、返回行数和本次执行耗时，例如 `Shop.sqlite · 7 rows · 12 ms`。分页时显示当前行范围，运行时未提供耗时则省略该项。
 - 一次执行可能有多个 ResultSet，按执行 ID/Result ID 组织；Result Header 显示 row count known/unknown、affected rows、duration、truncated。
 - 固定结果（Pinned）需要显式可用容量、磁盘/内存策略；普通结果可 LRU 释放。
 - 类型展示：NULL 与空字符串视觉区分；DECIMAL/BigInt 不丢精度；时间展示时区；BLOB 不默认直接渲染。

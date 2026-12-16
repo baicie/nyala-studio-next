@@ -196,11 +196,13 @@ suite('Nyala query results service', () => {
 		editorService.setActive(input('q_1'));
 		const model = createModel();
 
-		executionService.fire(execution('q_1', 'rq_1', ['rs_1']));
+		executionService.fire({ ...execution('q_1', 'rq_1', ['rs_1']), elapsedMs: 12 });
 		await flush();
+		assert.strictEqual(model.active.elapsedMs, 12);
 		const first = executionService.leases[0];
 		executionService.fire(execution('q_1', 'rq_2', ['rs_2']));
 		await flush();
+		assert.strictEqual(model.active.elapsedMs, undefined);
 		assert.strictEqual(first.isDisposed, true);
 		assert.strictEqual(executionService.leases.length, 2);
 

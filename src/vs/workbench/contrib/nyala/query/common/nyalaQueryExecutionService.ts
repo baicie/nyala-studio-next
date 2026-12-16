@@ -32,7 +32,7 @@ import {
 	INyalaRuntimeState,
 	NyalaRuntimeCommand,
 } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeIpc.js';
-import { INyalaResultFetchPageResult, INyalaRuntimeErrorObject } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeContract.generated.js';
+import { INyalaQueryGetStateResult, INyalaResultFetchPageResult, INyalaRuntimeErrorObject } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeContract.generated.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
 import { INyalaConnectionService, INyalaRuntimeBridge } from '../../connections/common/nyalaConnectionService.js';
 import { INyalaQueryContextService } from './nyalaQueryContext.js';
@@ -293,7 +293,7 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 			const error: INyalaRuntimeErrorObject = { code: -32012, message: 'The Nyala runtime is not available', data: { kind: 'RUNTIME_LOST', retryable: true, safeDetail: 'the runtime or the binding changed before the query was sent' } };
 			markNotSent(record, error, Date.now());
 			this._onDidChangeExecution.fire(record);
-			return { ok: false, message: localize('nyala.query.execute.restarted', 'The runtime or the connection changed before the query could start.') };
+			return { ok: false, message: localize('nyala.query.execute.targetChanged', 'The runtime or the connection changed before the query could start.') };
 		}
 
 		let answer;
@@ -592,13 +592,7 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 	}
 
 	private applyEvent(record: INyalaExecutionRecord, event: INyalaQueryStateChangedEvent): void {
-		const update = applyStateChange(record, {
-			state: event.state,
-			sequence: event.sequence,
-			runtimeGeneration: event.runtimeGeneration,
-			resultIds: event.resultIds,
-			error: event.error,
-		}, Date.now());
+		const update = applyStateChange(record, event, Date.now());
 		if (update.kind === 'gap') {
 			void this.calibrate(record).catch(() => undefined);
 			return;
@@ -622,7 +616,7 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 		this.calibrating.add(executionId);
 		const epochBefore = record.stateEpoch;
 		try {
-			const answer = await this.bridge.call<{ executionId: string; state: NyalaExecutionState; sequence: number; resultIds?: readonly string[]; error?: INyalaRuntimeErrorObject | null }>(NyalaRuntimeCommand.QueryGetState, { executionId });
+			const answer = await this.bridge.call<INyalaQueryGetStateResult>(NyalaRuntimeCommand.QueryGetState, { executionId });
 			if (!answer.ok) {
 				return;
 			}
@@ -632,10 +626,8 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 				return;
 			}
 			const update = applyCalibration(record, {
-				state: answer.result.state,
-				sequence: answer.result.sequence,
+				...answer.result,
 				runtimeGeneration: answer.runtimeGeneration,
-				resultIds: answer.result.resultIds,
 				error: answer.result.error ?? undefined,
 			}, epochBefore, Date.now());
 			if (update.kind === 'applied') {
@@ -665,7 +657,7 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 		// would make a lost or rejected calibration look like a settled one and hide the gap.
 		let answer;
 		try {
-			answer = await this.bridge.call<{ executionId: string; state: NyalaExecutionState; sequence: number; resultIds?: readonly string[]; error?: INyalaRuntimeErrorObject | null }>(NyalaRuntimeCommand.QueryGetState, { executionId });
+			answer = await this.bridge.call<INyalaQueryGetStateResult>(NyalaRuntimeCommand.QueryGetState, { executionId });
 		} catch (error) {
 			record.metadataUnavailable = 'the runtime could not be reached';
 			this._onDidChangeExecution.fire(record);
@@ -683,6 +675,7 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 			this._onDidChangeExecution.fire(record);
 			return;
 		}
+		record.elapsedMs ??= answer.result.elapsedMs;
 		if (answer.result.error && !record.error) {
 			record.error = answer.result.error;
 		}

@@ -62,8 +62,8 @@ export class NyalaResultsView extends ViewPane {
 			return;
 		}
 		const state = this.resultsService.active;
-		const title = state.connectionName ? `${state.title} — ${state.connectionName}` : state.title;
-		this.updateTitle(localize('nyala.results.title', 'Results — {0}', title));
+		const title = state.connectionName || localize('nyala.results.name', 'Results');
+		this.updateTitle(state.connectionName ? localize('nyala.results.title', 'Results — {0}', state.connectionName) : title);
 		this.controls.clear();
 		clearNode(root);
 
@@ -78,7 +78,10 @@ export class NyalaResultsView extends ViewPane {
 		source.title = title;
 		const status = append(toolbar, $('span.nyala-results-status'));
 		status.setAttribute('role', 'status');
-		status.textContent = statusText(state);
+		const summary = statusText(state);
+		status.textContent = state.phase === 'ready' && state.elapsedMs !== undefined
+			? localize('nyala.results.timedSummary', '· {0} · {1} ms', summary, state.elapsedMs)
+			: localize('nyala.results.summary', '· {0}', summary);
 		if (state.message) {
 			append(root, $('p.nyala-results-message')).textContent = state.message;
 		}
