@@ -1316,6 +1316,15 @@ mod tests {
 		assert!(notifications(&page).is_empty(), "no execution was started");
 	}
 
+	// A fast worker can report `running` in the execute reply itself. Waiting for another
+	// report in that case would block until FOREVER times out, before we can send the cancel.
+	fn wait_until_running(server: &mut Server, mut reply: Reply) {
+		if notifications(&reply).is_empty() {
+			reply = server.wait_report();
+		}
+		assert_eq!(states(&reply), ["running"]);
+	}
+
 	#[test]
 	fn a_cancel_reaches_a_running_statement_through_the_request_loop() {
 		let dir = TempDir::new("server-cancel");
@@ -1330,10 +1339,7 @@ mod tests {
 			.as_str()
 			.unwrap()
 			.to_owned();
-		// The worker reports `running` while the statement steps; the cancel can only arrive after
-		// that, because the request loop is free while the statement runs.
-		let running = server.wait_report();
-		assert_eq!(states(&running), ["running"]);
+		wait_until_running(&mut server, reply);
 
 		let cancel = answered(
 			&mut server,
@@ -1510,7 +1516,7 @@ mod tests {
 			.as_str()
 			.unwrap()
 			.to_owned();
-		server.wait_report();
+		wait_until_running(&mut server, reply);
 
 		// The metadata call waits behind the statement on the session's one connection. The request
 		// loop stays free while it waits, which is what lets the cancel reach the statement at all.

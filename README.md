@@ -6,11 +6,12 @@ The project design, architecture boundaries, ADRs, and P0 acceptance criteria ar
 
 Branching and Code OSS synchronization follow [`docs/nyala-kickoff/docs/26-branching-and-upstream-sync.md`](docs/nyala-kickoff/docs/26-branching-and-upstream-sync.md). The stable product branch is `nyala/main`; use `feat/*`, `fix/*`, `sync/code-oss-*`, `security/backport-*`, and `release/*` for short-lived work. The repository does not use `codex/*` branches.
 
-Development uses Node.js `24.18.0` and npm:
+Use the Node.js version in [`.nvmrc`](.nvmrc) and the pnpm version pinned in [`package.json`](package.json).
 
 ```bash
-npm install
-npm run watch
+nvm use
+pnpm install --frozen-lockfile
+pnpm run watch
 ./scripts/code.sh
 ```
 
@@ -18,7 +19,7 @@ Nyala retains the upstream MIT license and attribution. External services and di
 
 ## Upstream Code OSS
 
-Nyala Studio is developed from the open-source [Code OSS](https://github.com/microsoft/vscode) `1.142.0` baseline. Upstream source, issue, and contribution guidance remain useful when working on shared Workbench code; Nyala-specific scope and acceptance criteria are maintained in [`docs/nyala-kickoff/`](docs/nyala-kickoff/).
+Nyala Studio tracks stable releases of [Code OSS](https://github.com/microsoft/vscode). Upstream source, issue, and contribution guidance remain useful when working on shared Workbench code; Nyala-specific scope and acceptance criteria are maintained in [`docs/nyala-kickoff/`](docs/nyala-kickoff/).
 
 The upstream Code OSS source and the Nyala changes in this repository are available under the MIT license. Microsoft copyright and third-party notices are retained where required by the upstream license.
 

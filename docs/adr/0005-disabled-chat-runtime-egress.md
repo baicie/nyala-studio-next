@@ -23,6 +23,14 @@ PR #26 关闭了运行时 Chat 与 Microsoft 认证之后，Windows 原生冒烟
 4. `src/mainImpl.ts` 在 `app` 的 `ready` 之前注册 `app.on('session-created', session => session.setSpellCheckerLanguages([]))`。`session-created` 与 `Session` 构造函数在同一个任务中同步触发，而下载要等词典文件定位任务的回调；清空偏好触发 `LoadDictionaries` 重建词典列表，挂起的回调随旧词典对象作废。default session 与之后的 partition（含集成浏览器）都经过这里。
 5. `npm run nyala:validate-product` 断言上面三处门控仍在源码中，上游同步若丢掉其中一处，Product baseline 检查失败。
 
+### 1.151.0 同步演练补充（2026-12-16）
+
+本次同步保留在 macOS 原生窗口演练中发现的两处启动修复。产品未配置默认聊天代理时，`chatSetupHidden` 首次绑定和重置应从隐藏状态开始。否则账户策略生效前会短暂创建聊天视图，并在视图销毁后报 `ChatViewPane#applyModel` 错误。听写服务的 `_refreshGitHubSession` 也应在同一产品条件下直接返回。即使是静默读取会话，也会触发 GitHub 认证扩展。
+
+沿用 `hasDefaultChatAgent`。显式使用 GitHub 的功能仍可按需激活认证。设置了默认代理的产品保留上游行为。该补充只限制听写的会话刷新，不提供通用网络隔离。若上游已经避免短暂创建视图和无条件刷新，可以在下述验证通过后删除这两处差异。
+
+`nyalaDisabledChat.test.ts` 覆盖初次绑定和策略切换。`smoke-electron.ts` 从空白配置打开连接侧栏、编辑 Markdown、渲染预览并重载两次，检查聊天视图错误和认证扩展激活日志。测试使用内存凭据，系统钥匙串和主动登录另行验证。
+
 ## 影响范围
 
 - **Agent Host。** `agentHostEnabled` 上下文键为 false；编辑器窗口的 Restart/Debug/Profile Local Agent Host 命令不可用；Chat 的 Agent Host contribution（`agentHostChatContribution.ts`）进入未启用分支，清空 Agent、历史与模型提供者注册；远程窗口的 `EditorRemoteAgentHostServiceClient` 不启动 Agent Host（Nyala 未验证远程窗口）。这与用户设置 `chat.disableAIFeatures: true` 时的状态相同。配置了默认 Chat Agent 的产品（上游 VS Code）行为不变。Agents 窗口注册的是同一个服务，因此同样关闭，但 Agents 窗口本身未验证；Profile 命令在 Agents 窗口的前置条件不读该上下文键。Web 版 `WebAgentHostEnablementService` 未改，Nyala 当前不发 Web。
@@ -62,7 +70,7 @@ Agent Host：
 
 ## 迁移与退出
 
-- 无用户数据迁移。完整回滚：删除 `src/vs/base/common/product.ts` 的 `hasDefaultChatAgent`；`chatEntitlementService.ts` 删掉该 import，第 456 行恢复为内联的 `!productService.defaultChatAgent?.extensionId || !productService.defaultChatAgent.chatExtensionId` 判断；`agentHostEnablementService.ts` 删掉 `hasDefaultChatAgent` 与 `IProductService` 两个 import、构造函数里的 `@IProductService productService` 参数，`super` 的第一个实参改回 `!isWeb`；`electronAgentHostStarter.ts` 删掉同样两个 import、构造函数里的 `@IProductService private readonly _productService` 参数与 `start()` 开头的判断；`src/mainImpl.ts` 删掉 `session-created` 一行；`scripts/nyala/validate-product.ts` 删掉三条门控断言。恢复后与新 ADR 一起撤销本文件。
+- 无用户数据迁移。原始决策的回滚：删除 `src/vs/base/common/product.ts` 的 `hasDefaultChatAgent`；`chatEntitlementService.ts` 删掉该 import，第 456 行恢复为内联的 `!productService.defaultChatAgent?.extensionId || !productService.defaultChatAgent.chatExtensionId` 判断；`agentHostEnablementService.ts` 删掉 `hasDefaultChatAgent` 与 `IProductService` 两个 import、构造函数里的 `@IProductService productService` 参数，`super` 的第一个实参改回 `!isWeb`；`electronAgentHostStarter.ts` 删掉同样两个 import、构造函数里的 `@IProductService private readonly _productService` 参数与 `start()` 开头的判断；`src/mainImpl.ts` 删掉 `session-created` 一行；`scripts/nyala/validate-product.ts` 删掉三条门控断言。恢复后与新 ADR 一起撤销本文件。
 - 若 Nyala 将来提供自己的默认 Chat Agent 或 Agent 运行时（`docs/nyala-kickoff/docs/27-agent-platform.md` 起的设计），需要用新 ADR 重新决定 Agent Host 的启用条件，而不是直接删除本补丁。
 - 若需要拼写检查，应随产品打包词典或把 `setSpellCheckerDictionaryDownloadURL` 指向 Nyala 控制的地址，并更新本 ADR。
 

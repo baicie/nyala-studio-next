@@ -30,19 +30,18 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
-          cache: npm
 
       - name: Validate product metadata
-        run: npm run nyala:validate-product
+        run: node --experimental-strip-types scripts/nyala/validate-product.ts
 
       - name: Validate RPC contract
-        run: npm run nyala:validate-rpc
+        run: node --experimental-strip-types scripts/nyala/validate-rpc-contract.ts
 
       # N-110: the TS and Rust declarations are generated from nyala/rpc/v1/. A contract change
       # without regenerating them fails here, before any client or runtime code can use it. The
-      # generator uses node: built-ins only, so this job needs no npm ci.
+      # generator uses node: built-ins only, so this job needs no dependency install.
       - name: Check generated RPC declarations
-        run: npm run nyala:check-rpc-generated
+        run: node --experimental-strip-types scripts/nyala/generate-rpc-contract.ts --check
 
   client:
     name: Client typecheck and hygiene
@@ -55,10 +54,12 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
-          cache: npm
 
+      - uses: ./.github/actions/setup-pnpm
+
+      # oxlint loads both local plugins, including the one under extensions/copilot.
       - name: Install dependencies
-        run: npm ci --ignore-scripts --no-audit --no-fund
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter . --filter ./.eslint-plugin-local --filter ./extensions/copilot
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
@@ -67,16 +68,16 @@ jobs:
         run: node build/npm/electronTypes.ts
 
       - name: Typecheck client
-        run: npm run typecheck-client
+        run: pnpm run typecheck-client
 
       # The root install skips postinstall, which normally installs build/ dependencies
       # (e.g. gulp-merge-json) that the gulpfiles import when gulp loads.
       - name: Install build dependencies
-        run: npm ci --ignore-scripts --no-audit --no-fund
+        run: pnpm install --frozen-lockfile --ignore-scripts
         working-directory: build
 
       - name: Hygiene
-        run: npm run gulp hygiene
+        run: pnpm run gulp hygiene
 
       - name: Check diff
         run: git diff --check
@@ -92,10 +93,11 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
-          cache: npm
+
+      - uses: ./.github/actions/setup-pnpm
 
       - name: Install dependencies
-        run: npm ci --ignore-scripts --no-audit --no-fund
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter . --filter ./test/unit
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
@@ -105,12 +107,12 @@ jobs:
 
       # build-fast.ts imports esbuild from build/node_modules, which the root install skips.
       - name: Install build dependencies
-        run: npm ci --ignore-scripts --no-audit --no-fund
+        run: pnpm install --frozen-lockfile --ignore-scripts
         working-directory: build
 
       # The node test runner loads compiled tests from out/, so transpile the client first.
       - name: Build client (transpile)
-        run: npm run build-fast -- --client-only
+        run: pnpm run build-fast --client-only
 
       # The supervisor integration suite runs against the real runtime binary in rust/target/debug.
       # Uses the stable toolchain that rustup preinstalls on the runner.
@@ -127,7 +129,7 @@ jobs:
         env:
           NYALA_RUNTIME_REQUIRED: '1'
         run: >
-          node test/unit/node/index.js
+          pnpm run test-node
           --run src/vs/platform/extensionManagement/test/node/extensionsScannerService.test.ts
           --run src/vs/workbench/contrib/nyala/test/common/nyalaDisabledChat.test.ts
           --run src/vs/platform/nyalaRuntime/test/node/nyalaRuntimeProtocol.test.ts
@@ -172,8 +174,8 @@ jobs:
 
   full-tests:
     name: Full test suites (manual)
-    # Mirrors the upstream Code OSS Linux test job (`npm run test-node`,
-    # `npm run test-browser-no-install -- --browser chromium`) which upstream runs on self-hosted
+    # Mirrors the upstream Code OSS Linux test job (`pnpm run test-node`,
+    # `pnpm run test-browser-no-install --browser chromium`) which upstream runs on self-hosted
     # 1ES pools this fork does not have. It also covers the Nyala workbench bootstrap test, which
     # lives under test/browser and therefore cannot run in the node runner. Manual only: a Chromium
     # download plus the full suites would add well over ten minutes to every PR.
@@ -191,10 +193,11 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
-          cache: npm
+
+      - uses: ./.github/actions/setup-pnpm
 
       - name: Install dependencies
-        run: npm ci --ignore-scripts --no-audit --no-fund
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter . --filter ./test/unit
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
 
@@ -202,25 +205,25 @@ jobs:
         run: node build/npm/electronTypes.ts
 
       - name: Install build dependencies
-        run: npm ci --ignore-scripts --no-audit --no-fund
+        run: pnpm install --frozen-lockfile --ignore-scripts
         working-directory: build
 
       # Browser suites load compiled modules from out/. Use the transpile-only build: a full
-      # `npm run compile` also typechecks extension media with tsgo, which needs per-extension
+      # `pnpm run compile` also typechecks extension media with tsgo, which needs per-extension
       # dependency installs this workflow does not do.
       - name: Build client (transpile)
-        run: npm run build-fast -- --client-only
+        run: pnpm run build-fast --client-only
 
       - name: Install Playwright Chromium
-        run: npx playwright install --with-deps chromium
+        run: pnpm exec playwright install --with-deps chromium
 
-      # Upstream runs `npm run test-node` here (pr-linux-test.yml:315), but this fork cannot: two
+      # Upstream runs `pnpm run test-node` here (pr-linux-test.yml:315), but this fork cannot: two
       # dispatches (45 min and 120 min) never finished, and at 120 min the runner was still
       # emitting a 30-second timeout per test (indices 2107-2111 at 30 s intervals). Scope the node
       # run to the extension-management suite, which is the area the Nyala patches touch.
       - name: Node unit tests (extension management)
         run: >
-          node test/unit/node/index.js
+          pnpm run test-node
           --runGlob "vs/platform/extensionManagement/**/*.test.js"
 
       # Same command as upstream (pr-linux-test.yml:320). It runs (~10 min) but this fork has a
@@ -229,13 +232,13 @@ jobs:
       # product.json. Kept non-blocking so new regressions are visible against that baseline.
       - name: Browser unit tests (full suite)
         continue-on-error: true
-        run: npm run test-browser-no-install -- --browser chromium
+        run: pnpm run test-browser-no-install --browser chromium
 
       - name: Browser tests (Nyala workbench)
         run: >
           node test/unit/browser/index.js
           --browser chromium
           --reporter spec
+          --run src/vs/workbench/contrib/nyala/test/browser/nyalaAgentHostEnablement.test.ts
           --run src/vs/workbench/contrib/nyala/test/browser/nyalaBootstrap.test.ts
           --run src/vs/workbench/contrib/nyala/test/browser/nyalaQueryEditor.test.ts
-

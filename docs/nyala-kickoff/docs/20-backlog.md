@@ -76,6 +76,8 @@
 | N-405 | P1 | N-404 | Windows/macOS native packaging | CI artifact + smoke |
 | N-406 | P1 | N-405 | Upstream bump rehearsal | 冲突/工时/回归报告 |
 
+> 2026-12-16 已在 `sync/code-oss-1.151.0` 从 1.143.0 直接同步并验证 pnpm，见[同步报告](../../../nyala/upstream-compatibility.md)。尚未完成 N-405 的双平台打包，N-406 保持开放。
+
 ## 延迟/实验（明确不纳入 MVP）
 
 `N-X01` Tauri Workbench Launch PoC；`N-X02` Node Extension Host in Tauri；`N-X03` 包瘦身实验；`N-X04` SQL Performance Lab；`N-X05` Safe SQL Agent/MCP；`N-X06` Driver SPI。

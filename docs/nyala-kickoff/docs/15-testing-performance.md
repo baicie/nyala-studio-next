@@ -24,6 +24,17 @@
 | EXPLAIN | 后续 | 必需 | 必需 |
 | 多结果集 | 后续 | 协议明确 | 驱动明确 |
 
+## 同步分支的桌面与 Web 冒烟
+
+| 用例 | 预期 |
+|---|---|
+| 无默认聊天代理的空白窗口 | 首次绑定即隐藏，重载两次仍无 ChatViewPane 错误。空白工作区不会因听写预热而激活 GitHub 认证。Microsoft 认证、Copilot Chat 和 Agent Host 保持未激活。 |
+| 扩展与 Webview | 连接侧栏仅一个入口，显示无连接时的提示。内置 Markdown 扩展能在 Webview 里渲染当前文档标题。 |
+| macOS Runtime | 可识别包含路径的进程名，验证握手、崩溃重启、重载、退出后无遗留进程。 |
+| Chromium Web | 首选项实时生效，修改设置后显示已修改标记。 |
+
+详见 [ADR 0005](../../adr/0005-disabled-chat-runtime-egress.md) 和[同步报告](../../../nyala/upstream-compatibility.md)。
+
 ## 性能维度
 
 - 启动：Process Launch → Window Visible → Workbench Ready → First SQL Editor Interactive 分别打点。
