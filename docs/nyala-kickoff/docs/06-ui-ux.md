@@ -31,7 +31,8 @@ Status Bar: Active Profile/DB/Schema · READ ONLY · Query State · Elapsed
 - ⌘S 首次保存为本地 `.sql` 文件，后续写回原文件。⇧⌘S 另存为。写入成功后分屏同步文件名和修改标记。取消或失败仍可继续编辑。关闭有修改的标签或退出时可保存、放弃或取消。
 - 顶部环境区：连接名称 + 环境标签 + 数据库 + Schema + 可写状态；运行期间固定此次执行的目标。
 - 执行键：选中 SQL 优先；未选中识别当前 Statement；显式 `Run File/Script` 为另一个入口。
-- 重载后未关联文件的查询只恢复空白标签。用 ⌘O 重开已保存的 `.sql` 文件，选择连接后再手动执行。未保存的文本暂不支持自动恢复。
+- 默认重载后未关联文件的查询只恢复空白标签。在原生设置勾选 `nyala.query.restoreDrafts` 可按工作区以明文保留未存为文件的查询。恢复的标签带有未保存标记，必须重新选库才能执行。用 ⌘O 重开已保存的 `.sql` 文件。
+- 通过命令面板运行 `Nyala: Clear Local SQL Drafts`，确认后删除当前工作区草稿，保留打开的正文。清空后若没有再次编辑，退出时仍会提示保存修改。
 - 编辑器状态 `unbound/ready/running/cancel-requested/error/closed`，与执行任务终态分别维护。
 - 查询错误对应行/列与错误区间（后端若没有精确区间，不伪造高亮范围）。
 

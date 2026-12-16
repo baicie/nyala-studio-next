@@ -18,10 +18,11 @@
 
 ## Draft 恢复
 
-- 内容变更写 DraftStore（防抖）；存 SchemaVersion / QueryId / DocumentVersion。
-- 重启时恢复编辑器 Tab 与内容，但**不自动重放 SQL**、不恢复在执行中的 Transaction 为可操作状态。
-- 若曾处于执行状态，显示 `Interrupted`/`Unknown` 历史信息；需要用户重新执行。
-- 对 `.sql` 文件采用原生 VS Code 文件保存语义，不另外制造可能冲突的 autosave 逻辑。
+- 机器级设置 `nyala.query.restoreDrafts` 默认关闭。主动开启后，未关联文件的非空查询保存在本机 `User/workspaceStorage/<workspaceId>/nyala-query-drafts/<queryId>.json`。每个文档一份，分屏共享。正文为明文，SQL 中的敏感字面量也会保留。
+- 文件仅含 `schemaVersion: 1`、`queryId`、`documentVersion` 和 `text`。停止输入 750 毫秒后写入，本机磁盘使用原子替换。退出前等候待写内容。异常退出只能恢复最后一次写入成功的版本。
+- 恢复时校验文件名、查询 ID、格式及版本，跳过符号链接，遇到损坏或未知版本时提示并保留原文件。只恢复正文，不记录绑定、结果或事务，不会自动连接或执行。空窗口的原生备份只含[窗口标记](../../adr/0007-n202-query-editor-context.md)。
+- 保存为文件、清空正文或关闭最后一个引用后删除对应草稿。命令 `Nyala: Clear Local SQL Drafts` 取消定时写入，等正在写入的操作结束后清除当前工作区目录。再次编辑才会生成新草稿。关闭设置清除打开的工作区草稿，其他工作区可单独清空。
+- 已关联 `.sql` 文件的修改仍由显式保存流程处理。查询历史中的 `Interrupted`/`Unknown` 状态留到历史功能实现。
 
 ## History
 

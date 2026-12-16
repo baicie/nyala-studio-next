@@ -119,7 +119,7 @@ export class NyalaQueryEditorInput extends EditorInput {
 		return this.document.context;
 	}
 
-	/** Replaces the whole text, e.g. when a draft is restored into a reopened tab. */
+	/** Replaces the whole text with a clean baseline, e.g. a generated SELECT. */
 	setText(text: string): void {
 		this.document.setText(text);
 	}

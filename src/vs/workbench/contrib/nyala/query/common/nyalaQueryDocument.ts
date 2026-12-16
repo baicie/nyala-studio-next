@@ -109,6 +109,10 @@ export class NyalaQueryDocument extends Disposable {
 		return this.savedVersionId;
 	}
 
+	get hasText(): boolean {
+		return !!this.text && !this.text.isDisposed() && this.text.getValueLength() > 0;
+	}
+
 	/** Whether the text differs from the last saved state; also shared by every input. */
 	get isDirty(): boolean {
 		return !!this.text && !this.text.isDisposed() && this.savedVersionId !== undefined && this.savedVersionId !== this.text.getAlternativeVersionId();
@@ -126,7 +130,7 @@ export class NyalaQueryDocument extends Disposable {
 		this._onDidChangeText.fire();
 	}
 
-	/** Replaces the text and treats it as saved (a restored draft is not a user edit). */
+	/** Set the clean baseline for a file or generated query. Recovered drafts stay dirty. */
 	setText(text: string, file = this.savedFile): void {
 		const model = this.getModel();
 		model.setValue(text);

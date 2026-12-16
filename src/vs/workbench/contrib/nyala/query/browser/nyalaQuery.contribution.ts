@@ -8,9 +8,8 @@
 // and the two commands a user needs to reach the tab. Everything here uses the workbench's own
 // registries; there is no second tab system and no replacement for `IEditorService`.
 //
-// A restored tab comes back with its query id only — no text and no session. A reload always
-// lands on an empty, unbound tab: the binding is an explicit user action (`Nyala: Change Query
-// Connection`), and the SQL body is never written to the layout (ADR 0007, section 6).
+// The layout restores just the query id. Opt-in draft recovery is separate and never binds a
+// session or writes SQL into the layout (ADR 0007, section 6).
 
 import { Disposable, DisposableMap, DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
@@ -44,6 +43,7 @@ import { NyalaQueryEditorInput } from '../common/nyalaQueryEditorInput.js';
 import { NYALA_QUERY_SCHEME, nyalaQueryResource, queryIdOf } from '../common/nyalaQueryResource.js';
 import { NyalaQueryEditorPane } from './nyalaQueryEditorPane.js';
 // The execution commands register themselves; this import keeps them in the same contribution.
+import './nyalaQueryDrafts.contribution.js';
 import './nyalaQueryExecution.contribution.js';
 import './nyalaQuerySmoke.contribution.js';
 import './nyalaResults.contribution.js';

@@ -11,6 +11,7 @@
 import assert from 'assert';
 import { Dimension } from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
+import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../../base/common/errors.js';
 import { DeferredPromise } from '../../../../../base/common/async.js';
@@ -19,16 +20,21 @@ import { DisposableStore, toDisposable } from '../../../../../base/common/lifecy
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ILanguageService } from '../../../../../editor/common/languages/language.js';
 import { IModelService } from '../../../../../editor/common/services/model.js';
+import { IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
+import { IFileService } from '../../../../../platform/files/common/files.js';
+import { createInMemoryFileService } from '../../../../../platform/files/test/common/inMemoryFileService.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { INyalaRuntimeState } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeIpc.js';
 import { ITestInstantiationService, TestBeforeShutdownEvent, TestLifecycleService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { ILifecycleService } from '../../../../services/lifecycle/common/lifecycle.js';
+import { IWorkingCopyBackupService } from '../../../../services/workingCopy/common/workingCopyBackup.js';
 import { NYALA_CHANGE_CONNECTION_COMMAND_ID, NYALA_NEW_QUERY_COMMAND_ID, NyalaQueryEditorSerializer } from '../../query/browser/nyalaQuery.contribution.js';
 import { NyalaQueryEditorPane } from '../../query/browser/nyalaQueryEditorPane.js';
 import { INyalaQueryContextService } from '../../query/common/nyalaQueryContext.js';
 import { NyalaQueryContextService } from '../../query/common/nyalaQueryContextService.js';
 import { NyalaQueryEditorInput } from '../../query/common/nyalaQueryEditorInput.js';
 import { INyalaQueryDocumentService, NyalaQueryDocumentService } from '../../query/common/nyalaQueryDocumentService.js';
+import { NyalaQueryDrafts } from '../../query/common/nyalaQueryDrafts.js';
 import { NYALA_QUERY_SCHEME, nyalaQueryResource, queryIdOf } from '../../query/common/nyalaQueryResource.js';
 import { INyalaCatalog, INyalaConnectionHandle, INyalaConnectionService, INyalaConnectionState } from '../../connections/common/nyalaConnectionService.js';
 import { IEditorGroup } from '../../../../services/editor/common/editorGroupsService.js';
@@ -1072,6 +1078,223 @@ suite('Nyala query editor', () => {
 		files.write = async resource => createFileStat(resource);
 		assert.strictEqual(await shutdown(), false);
 		assert.strictEqual(split.isDirty(), false);
+	});
+
+	function createDrafts(root: URI, disk: IFileService): NyalaQueryDrafts {
+		return store.add(new NyalaQueryDrafts(root, disk, instantiationService.invokeFunction(accessor => accessor.get(INotificationService))));
+	}
+
+	test('local drafts start off, contain only versioned SQL and restore once without a binding', async () => {
+		const disk = createInMemoryFileService(store, 'file');
+		const root = URI.file('/workspace-a/drafts');
+		const drafts = createDrafts(root, disk);
+		connections.rows = [connectedRow('profile-a', 'session-a')];
+		const first = createInput('query_1');
+		const split = createInput('query_1');
+		await contextService.bind(first.getContext(), 'profile-a');
+		store.add(drafts.track(first.document));
+		first.getModel().setValue('SELECT \'草稿\';');
+		await drafts.flush();
+		assert.strictEqual(await disk.exists(root), false);
+		await drafts.setEnabled(true);
+		split.getModel().setValue('SELECT 42;');
+		await drafts.flush();
+		const resource = URI.joinPath(root, 'query_1.json');
+		const content = (await disk.readFile(resource)).value.toString();
+		assert.deepStrictEqual(JSON.parse(content), {
+			schemaVersion: 1, queryId: 'query_1', documentVersion: first.getModel().getVersionId(), text: 'SELECT 42;'
+		});
+		assert.ok(drafts.isBackedUp(first.document));
+		assert.deepStrictEqual(JSON.parse(new NyalaQueryEditorSerializer().serialize(first)!), { queryId: 'query_1' });
+		await drafts.shutdown();
+		first.dispose();
+		split.dispose();
+
+		const next = createDrafts(root, disk);
+		let restored: NyalaQueryEditorInput | undefined;
+		const open = async (id: string) => {
+			if (documentService.peek(id)) {
+				return documentService.peek(id);
+			}
+			restored = createInput(id);
+			store.add(next.track(restored.document));
+			return restored.document;
+		};
+		await next.restore(open);
+		assert.strictEqual(restored, undefined);
+		await next.setEnabled(true);
+		await next.restore(open);
+		const doc = documentService.peek('query_1');
+		assert.ok(doc);
+		assert.deepStrictEqual([doc.getModel().getValue(), doc.isDirty, doc.context.isBound, doc.file], ['SELECT 42;', true, false, undefined]);
+		assert.ok(next.isBackedUp(doc));
+		doc.getModel().setValue('SELECT 43;');
+		await next.restore(open);
+		assert.strictEqual(doc.getModel().getValue(), 'SELECT 43;');
+	});
+
+	test('clear cancels pending writes, keeps the current buffer and affects only the current workspace', async () => {
+		const disk = createInMemoryFileService(store, 'file');
+		const a = URI.file('/workspace-a/drafts');
+		const b = URI.file('/workspace-b/drafts');
+		const drafts = createDrafts(a, disk);
+		const input = createInput();
+		store.add(drafts.track(input.document));
+		await drafts.setEnabled(true);
+		input.getModel().setValue('SELECT 1;');
+		await drafts.flush();
+		await disk.writeFile(URI.joinPath(b, 'other.json'), VSBuffer.fromString('other workspace'));
+		input.getModel().setValue('SELECT 2;');
+		await drafts.clear();
+		await drafts.flush();
+		assert.strictEqual(await disk.exists(a), false);
+		assert.strictEqual((await disk.readFile(URI.joinPath(b, 'other.json'))).value.toString(), 'other workspace');
+		assert.ok(!drafts.isBackedUp(input.document));
+		assert.strictEqual(input.getModel().getValue(), 'SELECT 2;');
+		input.getModel().setValue('SELECT 3;');
+		await drafts.flush();
+		assert.ok(drafts.isBackedUp(input.document));
+		await drafts.setEnabled(false);
+		input.getModel().setValue('SELECT 4;');
+		await drafts.flush();
+		assert.strictEqual(await disk.exists(a), false);
+	});
+
+	test('an explicit save, discard or close retires a draft without persisting file edits', async () => {
+		const disk = createInMemoryFileService(store, 'file');
+		const root = URI.file('/workspace-a/drafts');
+		const drafts = createDrafts(root, disk);
+		await drafts.setEnabled(true);
+		const input = createInput('draft');
+		store.add(drafts.track(input.document));
+		const resource = URI.joinPath(root, 'draft.json');
+		input.getModel().setValue('SELECT 2;');
+		await drafts.flush();
+		assert.ok(await disk.exists(resource));
+		await input.revert(1);
+		await drafts.flush();
+		assert.ok(!await disk.exists(resource));
+		input.getModel().setValue('SELECT 3;');
+		await drafts.flush();
+		dialogs.showSaveDialog = async () => URI.file('/tmp/query.sql');
+		files.write = async resource => createFileStat(resource);
+		await input.save(1);
+		input.getModel().setValue('SELECT 4;');
+		await drafts.flush();
+		assert.ok(!await disk.exists(resource));
+		const closed = createInput('gone');
+		store.add(drafts.track(closed.document));
+		closed.getModel().setValue('SELECT 5;');
+		await drafts.flush();
+		closed.dispose();
+		await drafts.flush();
+		assert.ok(!await disk.exists(URI.joinPath(root, 'gone.json')));
+	});
+
+	test('only the current successfully written version can bypass the shutdown prompt', async () => {
+		const lifecycle = instantiationService.invokeFunction(accessor => accessor.get(ILifecycleService));
+		assert.ok(lifecycle instanceof TestLifecycleService);
+		const scheme = instantiationService.invokeFunction(accessor => accessor.get(IEnvironmentService).workspaceStorageHome.scheme);
+		const disk = createInMemoryFileService(store, scheme);
+		instantiationService.stub(IFileService, disk);
+		documentService.dispose();
+		documentService = store.add(instantiationService.createInstance(NyalaQueryDocumentService));
+		instantiationService.stub(INyalaQueryDocumentService, documentService);
+		const shutdown = async () => {
+			const event = new TestBeforeShutdownEvent();
+			lifecycle.fireBeforeShutdown(event);
+			return event.value;
+		};
+		dialogs.showSaveConfirm = async () => ConfirmResult.CANCEL;
+		const input = createInput();
+		await documentService.drafts.setEnabled(true);
+		input.getModel().setValue('SELECT 1;');
+		assert.strictEqual(await shutdown(), false);
+		assert.ok(documentService.drafts.isBackedUp(input.document));
+		const warnings: string[] = [];
+		instantiationService.invokeFunction(accessor => accessor.get(INotificationService)).warn = message => warnings.push(String(message));
+		disk.writeFile = async () => { throw new Error('no space left'); };
+		input.getModel().setValue('SELECT 2;');
+		assert.strictEqual(await shutdown(), true);
+		assert.ok(!documentService.drafts.isBackedUp(input.document));
+		assert.strictEqual(warnings.length, 1);
+		await documentService.drafts.clear();
+		assert.strictEqual(await shutdown(), true);
+		assert.strictEqual(input.getModel().getValue(), 'SELECT 2;');
+	});
+
+	test('empty windows retain a content-free marker until the last draft is retired', async () => {
+		const disk = createInMemoryFileService(store, 'file');
+		const notifications = instantiationService.invokeFunction(accessor => accessor.get(INotificationService));
+		const backups = instantiationService.invokeFunction(accessor => accessor.get(IWorkingCopyBackupService));
+		const drafts = store.add(new NyalaQueryDrafts(URI.file('/empty/drafts'), disk, notifications, backups));
+		const first = createInput('one');
+		const second = createInput('two');
+		store.add(drafts.track(first.document));
+		store.add(drafts.track(second.document));
+		await drafts.setEnabled(true);
+		first.getModel().setValue('SELECT 1;');
+		second.getModel().setValue('SELECT 2;');
+		await drafts.flush();
+		first.dispose();
+		await drafts.flush();
+		const markers = await backups.getBackups();
+		assert.deepStrictEqual(markers.map(marker => marker.resource.toString()), ['nyala-drafts:/window']);
+		await backups.discardBackups();
+		await drafts.shutdown();
+		assert.strictEqual((await backups.getBackups()).length, 1);
+		await drafts.clear();
+		assert.strictEqual((await backups.getBackups()).length, 0);
+	});
+
+	test('malformed drafts and a late restore after clear do not open or overwrite a query', async () => {
+		const disk = createInMemoryFileService(store, 'file');
+		const root = URI.file('/workspace/drafts');
+		const drafts = createDrafts(root, disk);
+		await drafts.setEnabled(true);
+		const valid = { schemaVersion: 1, queryId: 'good', documentVersion: 2, text: 'SELECT 1;' };
+		await disk.writeFile(URI.joinPath(root, 'broken.json'), VSBuffer.fromString('{'));
+		await disk.writeFile(URI.joinPath(root, 'other.json'), VSBuffer.fromString(JSON.stringify(valid)));
+		await disk.writeFile(URI.joinPath(root, 'future.json'), VSBuffer.fromString(JSON.stringify({ ...valid, queryId: 'future', schemaVersion: 2 })));
+		const opened: string[] = [];
+		await drafts.restore(async id => { opened.push(id); return undefined; });
+		assert.strictEqual(opened.length, 0);
+		await disk.writeFile(URI.joinPath(root, 'good.json'), VSBuffer.fromString(JSON.stringify(valid)));
+		const input = createInput('good');
+		store.add(drafts.track(input.document));
+		await drafts.restore(async id => {
+			opened.push(id);
+			await drafts.clear();
+			return input.document;
+		});
+		assert.deepStrictEqual(opened, ['good']);
+		assert.strictEqual(input.getModel().getValue(), '');
+		assert.ok(!input.isDirty());
+	});
+
+	test('clear waits for an in-flight write and cannot be undone by its completion', async () => {
+		const disk = createInMemoryFileService(store, 'file');
+		const root = URI.file('/workspace/drafts');
+		const drafts = createDrafts(root, disk);
+		const input = createInput();
+		store.add(drafts.track(input.document));
+		await drafts.setEnabled(true);
+		const started = new DeferredPromise<void>();
+		const resume = new DeferredPromise<void>();
+		const write = disk.writeFile.bind(disk);
+		disk.writeFile = async (...args) => {
+			await started.complete();
+			await resume.p;
+			return write(...args);
+		};
+		input.getModel().setValue('SELECT 1;');
+		const flush = drafts.flush();
+		await started.p;
+		const clear = drafts.clear();
+		await resume.complete();
+		await Promise.all([flush, clear]);
+		assert.ok(!drafts.isBackedUp(input.document));
+		assert.ok(!await disk.exists(root));
 	});
 
 	test('a corrupt serialized tab is refused instead of restoring something unexpected', () => {

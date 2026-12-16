@@ -432,7 +432,8 @@ async function closeWindow(page: Page, launcher: ChildProcess): Promise<boolean>
 			await runCommand(page, 'Close Window');
 		}
 	} catch {
-		return false;
+		// The CDP connection may close before the quit key-up reaches the renderer.
+		// Only the launcher's exit establishes that shutdown finished.
 	}
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const timedOut = new Promise<boolean>(resolve => timer = setTimeout(() => resolve(false), 30_000));
@@ -809,6 +810,47 @@ async function main(): Promise<void> {
 			await until('saved file and closed tab', async () => readFileSync(sqlPath, 'utf8') === edit &&
 				!(await texts(page, '.part.editor .tab .label-name')).includes(basename(sqlPath)), 6_000);
 			return 'Cancel kept the tab dirty and the file intact, Save wrote and closed it';
+		});
+
+		const draftFiles = () => readdirSync(user, { recursive: true, encoding: 'utf8' })
+			.filter(path => path.includes('nyala-query-drafts') && path.endsWith('.json')).map(path => join(user, path));
+		const draftText = 'SELECT \'草稿\' AS note;';
+		const editorLines = page.locator('.part.editor .monaco-editor:visible .view-line');
+		const visibleSql = async () => (await editorLines.allTextContents()).join('\n').replaceAll('\u00a0', ' ');
+		await step('N-206 opt in, flush on reload and restore unbound without running SQL', async page => {
+			const queryId = await newQuery(page);
+			await selectConnection(page, basename(databaseA));
+			await replaceEditorText(page, 'SELECT 123;');
+			check(!draftFiles().length, 'drafts were enabled on a fresh profile');
+			const settings = join(user, 'settings.json');
+			writeFileSync(settings, JSON.stringify({ ...JSON.parse(readFileSync(settings, 'utf8')), 'nyala.query.restoreDrafts': true }));
+			await until('a local draft for the existing editor', async () => draftFiles().some(path =>
+				basename(path) === queryId + '.json' && JSON.parse(readFileSync(path, 'utf8')).text === 'SELECT 123;'), 12_000);
+			await replaceEditorText(page, draftText);
+			await reloadWindow(page);
+			await until('restored draft text', async () => await visibleSql() === draftText, 10_000);
+			const restored = (await api<ISmokeContext[]>(page, 'contexts')).find(c => c.queryId === queryId);
+			check(restored && !restored.canExecute && !restored.profileId, 'restored a connection with the draft');
+			check(!(await api<ISmokeExecution[]>(page, 'executions')).length, 'draft restoration executed SQL');
+			check(await page.locator('.part.editor .tab.active.dirty').isVisible(), 'recovered text must remain unsaved');
+			await page.screenshot({ path: join(evidenceDir, 'screenshots', 'draft-restored.png'), scale: 'css', animations: 'disabled' });
+			return 'disabled by default, latest SQL restored dirty with no binding or executions';
+		});
+
+		await step('N-206 clear drafts without changing the editor or saved files', async page => {
+			await runCommand(page, 'Nyala: Clear Local SQL Drafts');
+			const buttons = page.locator('.monaco-dialog-box .monaco-button');
+			await buttons.filter({ hasText: /^Clear Drafts$/ }).click({ timeout: 5_000 });
+			await until('the draft files to be cleared', async () => !draftFiles().length, 5_000);
+			check(await visibleSql() === draftText && readFileSync(sqlPath, 'utf8') === 'SELECT 77;', 'clear changed the buffer or a saved file');
+			await focusEditor(page);
+			await page.keyboard.press(`${modifier}+w`);
+			await buttons.filter({ hasText: /^Don.t Save$/ }).click({ timeout: 5_000 });
+			await checkQueryTabs(page, ['Query 1', 'Query 2']);
+			await reloadWindow(page);
+			await checkQueryTabs(page, ['Query 1', 'Query 2']);
+			check(!draftFiles().length && !(await visibleSql()).includes('草稿'), 'cleared draft returned');
+			return 'the editor kept its text, saved SQL was untouched and the discarded draft stayed gone';
 		});
 	} finally {
 		const closed = page && results.at(-1)?.result !== 'FAIL' ? await closeWindow(page, launcher) : false;
