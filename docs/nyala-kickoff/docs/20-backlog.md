@@ -73,7 +73,7 @@
 | N-402 | P0 | N-108 | Transaction ownership & uncertain state | COMMIT 断线测试 |
 | N-403 | P0 | N-206 | Query History/privacy settings | 删除与不保存模式测试 |
 | N-404 | P0 | N-004,N-207 | Installer/Update/signing audit | 单平台完整 Install/Uninstall |
-| N-405 | P1 | N-404 | Windows/macOS native packaging | CI artifact + smoke |
+| N-405 | P1 | N-404 | Windows/macOS native packaging | [macOS arm64 本地试用](../../adr/0009-sqlite-preview.md)包含 Rust release 引擎、签名检查和安装后查询冒烟。Windows、双平台 CI 产物与正式签名仍待交付 |
 | N-406 | P1 | N-405 | Upstream bump rehearsal | 冲突/工时/回归报告 |
 
 > 2026-12-16 已在 `sync/code-oss-1.151.0` 从 1.143.0 直接同步并验证 pnpm，见[同步报告](../../../nyala/upstream-compatibility.md)。尚未完成 N-405 的双平台打包，N-406 保持开放。

@@ -33,9 +33,12 @@
 | Rust debug 构建、客户端增量构建及类型检查、冒烟脚本类型检查 | PASS |
 | Nyala 单元与集成测试 | PASS，Node 262 项，Chromium 58 项 |
 | [Electron 实库冒烟](../../../scripts/nyala/smoke-sqlite.ts) | PASS，11/11。双库绑定互不干扰，选区、当前语句、脚本与无效选区，100 + 5 行同次执行翻页，取消后重查 NULL 和 int64，重载重连，日志无 Nyala 错误 |
-| 本轮变更的 9 个 TypeScript 文件 lint | PASS |
+| 首版查询面板变更的 9 个 TypeScript 文件 lint | PASS |
 | 合入本地试用分支的 N-203 草稿文件 lint | FAIL，8 个文件仍有 19 项告警，包含测试分层、类型断言和本地化问题 |
-| 其他平台、发行包、远端 CI | NOT RUN，本次只在本机开发构建上试用 |
+| [macOS arm64 安装包](../../../scripts/nyala/install-macos.sh) | PASS，Rust release、桌面构建、产品与 RPC 合同检查、类型检查、4 个打包相关 TS 文件 lint、ShellCheck、Node 263 项及 Chromium 58 项 |
+| 安装后启动 | PASS，本地临时签名通过严格校验。从 `/Applications/Nyala Studio.app` 启动后实库冒烟 11/11，退出测试实例后以普通配置启动，包内运行时握手成功。日志仍有已禁用的 Agent Host 连接报错 |
+| 升级和失败恢复 | PASS，在临时目录模拟首次安装失败、升级失败、升级成功三种情况。实际安装为首次安装 |
+| 其他平台、开发者签名与公证、对外分发、远端 CI | NOT RUN，本次仅为本机试用 |
 
 ## 同步分支的桌面与 Web 冒烟
 

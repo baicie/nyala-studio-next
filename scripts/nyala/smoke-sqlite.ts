@@ -9,7 +9,7 @@
 // through the smoke-only hook. Values are verified in the rendered table,
 // without an extra cursor read or a second execution path.
 //
-// Usage: node --experimental-strip-types scripts/nyala/smoke-sqlite.ts [--evidence <dir>] [--port <n>]
+// Usage: node --experimental-strip-types scripts/nyala/smoke-sqlite.ts [--app <Nyala Studio.app>] [--evidence <dir>] [--port <n>]
 
 import { execSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -26,6 +26,7 @@ const option = (name: string, fallback: string) => {
 };
 const evidenceDir = resolve(option('evidence', join(tmpdir(), `nyala-sqlite-smoke-${Date.now()}`)));
 const port = Number(option('port', '9334'));
+const app = option('app', '');
 const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
 const CONNECTIONS_EMPTY = 'No connections yet. Run "Nyala: Add SQLite Connection" to open an existing database file.';
 const QUICK_INPUT = '.quick-input-widget .quick-input-box input';
@@ -315,6 +316,17 @@ function launch(): ChildProcess {
 		'--disable-workspace-trust',
 	];
 	const output = openSync(join(evidenceDir, 'launcher.log'), 'w');
+	if (app) {
+		const executable = resolve(app, 'Contents', 'MacOS', 'Nyala Studio');
+		check(process.platform === 'darwin' && existsSync(executable), `Expected a macOS Nyala Studio app at ${app}`);
+		const env = { ...process.env };
+		delete env.VSCODE_DEV;
+		delete env.VSCODE_PORTABLE;
+		delete env.VSCODE_APPDATA;
+		delete env.ELECTRON_RUN_AS_NODE;
+		delete env.NYALA_RUNTIME_PATH;
+		return spawn(executable, electronArgs, { cwd: evidenceDir, env, stdio: ['ignore', output, output], detached: true });
+	}
 	if (process.platform === 'win32') {
 		check(electronArgs.every(arg => !/[\s"]/.test(arg)), `cmd.exe arguments must not contain spaces or quotes: ${evidenceDir}`);
 		const command = [join('scripts', 'code.bat'), ...electronArgs].join(' ');
@@ -561,6 +573,7 @@ const pnpmVersion = execSync('pnpm --version', { cwd: root, encoding: 'utf8' }).
 const electronVersionFile = join(root, '.build', 'electron', 'version');
 const environment = {
 	commit: head,
+	app: app || undefined,
 	platform: `${process.platform} ${release()} ${process.arch}`,
 	node: process.version,
 	pnpm: pnpmVersion,
