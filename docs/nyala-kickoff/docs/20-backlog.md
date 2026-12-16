@@ -1,5 +1,42 @@
 # 20 · 可直接建 Issue 的任务 Backlog
 
+## TODO
+
+2026-12-16 · [开发路线图](19-roadmap.md) · [本机试用进度](../PROGRESS.md) · [试用和安装方法](../../adr/0009-sqlite-preview.md)
+
+### 当前轮 · SQLite 只读试用
+
+- [x] 在 macOS arm64 安装 `73f1f0ccd0a`。双库查询、翻页、取消、标签命名和重载已通过[本地验证](15-testing-performance.md)。
+- [ ] 用日常 SQL 试用，记录连接目标、结果显示和取消操作中的问题。先修影响使用的缺陷，待使用者确认本轮结束。
+
+### 下一版建议 · N-206 手动保存 SQL
+
+依赖 N-202 查询文档。第一轮只做显式文件保存，沿用 [Code OSS 文件保存流程](14-storage.md)。独立的草稿存储留到下一轮。
+
+- [ ] **保存新查询。** 在 `Query 1` 和由表名生成的查询中按 ⌘S，均可选择 `.sql` 文件。核对文件正文与编辑器完全一致，写入成功才显示文件名并清除未保存标记。
+- [ ] **处理取消和失败。** 取消选址、拒绝覆盖、目标不可写时，保留原标签、SQL、连接和修改状态。写入失败可重试。
+- [ ] **验证重开与继续编辑。** 再次保存更新原文件。退出、升级后重新打开，正文一致，重新选库后能手动执行。打开文件本身触发零次查询。
+- [ ] **补回归测试。** 覆盖中文文件名、分屏共享文档、保存期间继续输入和双库标签隔离。确认查询标签的布局数据仍不写入 SQL 正文、连接凭据或会话信息。
+- [ ] **交付试用。** 更新 [N-202 保存约定](../../adr/0007-n202-query-editor-context.md) 和[测试矩阵](15-testing-performance.md)。通过类型检查、查询编辑器测试和隐藏窗口桌面测试后，打包安装，在安装版重复保存与重开步骤，等待试用反馈。
+
+优先检查 [NyalaQueryEditorInput](../../../src/vs/workbench/contrib/nyala/query/common/nyalaQueryEditorInput.ts) 的保存与关闭流程、[共享文档](../../../src/vs/workbench/contrib/nyala/query/common/nyalaQueryDocument.ts) 的版本标记，以及[编辑器测试](../../../src/vs/workbench/contrib/nyala/test/browser/nyalaQueryEditor.test.ts)和[桌面测试](../../../scripts/nyala/smoke-sqlite.ts)。
+
+### 随后 · P2 剩余工作
+
+- [ ] **N-206 本地草稿。** 默认关闭，允许主动开启和清空。按工作区隔离，异常退出后恢复最近一次成功写入的正文。验证恢复不自动绑定、不执行 SQL，清空后不复现。
+- [ ] **N-107 流式读取。** 用 Rust 游标按页取数。验证取消、超时和关闭时释放资源，补齐超限结果的事务语义测试。
+- [ ] **N-205 虚拟表格。** 接入流式读取和有上限的缓存。用 10 万行 × 20 列验证连续滚动，记录 Rust 与渲染进程的内存峰值。
+- [ ] **N-207 / N-208 整体验收。** 在真实桌面端完成连接、编辑、执行、翻页、取消、重启恢复和重新选库。覆盖键盘、读屏、缩放及明暗主题。
+
+### 后续阶段 · 分轮验收
+
+- [ ] **P3** 在扩展侧栏管理 PostgreSQL 连接器。先验证认证、元数据和跨库隔离，再交付 SQL 补全、执行计划和流式导出。
+- [ ] **P4** 接入 MySQL 预览，演练事务提交时断线，验证查询历史隐私选项和单平台升级回滚。
+- [ ] **P5 可选** 用真实慢 SQL 复查索引建议的依据。由 Codex 调用 Nyala 的本地 MCP 工具，验证越权请求被拒绝，生成草稿不执行。
+- [ ] **P6** 完成 macOS、Windows 安装升级回滚、上游同步回归、安全与许可审查、签名和发行文档。此项不依赖 P5。
+
+## 任务编号与依赖
+
 **字段**：`ID / Priority / Dependency / Deliverable / Acceptance / Learning`。P0–P2 应优先完成；每项都要求测试证据，不允许仅创建文件就关闭。
 
 > **v1.1 修订（2026-10-29）**：N-001～N-406 的编号、优先级、依赖与范围保持不变。新增 `N-R*`（基线收尾与 CI）和 `N-A*`（Agent 研究轨道，不属于 SQL MVP，细化原 `N-X05`）。阶段与进入条件见 [19](19-roadmap.md)。
@@ -51,7 +88,7 @@
 | N-203 | P0 | N-202 | Commands & Keybindings | **实现完成（Draft PR #51）**：选区/当前语句/全文三种模式；`Ctrl/Cmd+Enter` 选区优先否则当前语句，`Shift+Ctrl/Cmd+Enter` 全文；多语句选区明确拒绝并指向 Execute Script；SQL-aware 分割含 SQLite Trigger；执行快照在第一个 `await` 前冻结；`canExecute()` 门禁；按 `ExecutionId` 取消/校准，取消回复不覆盖权威状态；结果租约与每窗口上限；Main 进程白名单、参数与回复校验，`sent`/`answered` 区分未执行与未知；见 [ADR 0008](../../adr/0008-n203-query-execution.md) 与 [实施拆分](32-n203-execution-plan.md) |
 | N-204 | P0 | N-107 | Basic Result Panel | [SQLite 只读试用](../../adr/0009-sqlite-preview.md)默认固定 SQL Results 和 Output。结果标题已显示连接名、行数或分页范围、运行时耗时。待使用者确认，N-107 的完整流式读取仍待交付 |
 | N-205 | P0 | N-204 | Virtualized Grid + Byte Cache | 100k×20 浏览不全 DOM |
-| N-206 | P0 | N-202 | Draft persistence/restore | 可选、可关闭的草稿持久化（N-202 的布局不写正文）；断电模拟、无自动重放 |
+| N-206 | P0 | N-202 | SQL 文件保存与可选草稿 | [分两轮验收](#todo)。显式保存、失败保留修改、重开后手动选库。草稿默认关闭，可恢复和清空，无自动重放 |
 | N-207 | P0 | N-201..206 | SQLite Desktop E2E | 连接→编辑→执行→结果→重启 |
 | N-208 | P1 | N-203 | Connection UI accessibility | [Light 2026 默认主题](06-ui-ux.md)已验证。键盘、屏读、缩放与其他主题仍待全面验证 |
 
@@ -93,7 +130,9 @@ v1.1 起，`N-X05` 细化为下方 `N-A*` 研究轨道。
 | N-R03 | P1 | N-R02 | 复核已停用上游 workflow 的恢复路径 | 普通 PR、上游同步 PR、Release、安全扫描的场景矩阵 |
 | N-R04 | P1 | 治理 v1.0 | 维护 `PROGRESS.md` 状态快照 | 反映主线 HEAD 与已合并 PR，不重复登记已存在的 CI 校验 |
 
-## Agent 研究轨道（v1.1 新增，非 SQL MVP）
+## Agent 研究轨道（v1.1 历史提案）
+
+早期任务保留供追溯。现行 [P5 计划](19-roadmap.md#数据库-ai-的边界) 由 Codex 调用 Nyala，旧表中的 Codex 运行时管理和独立任务视图不列入当前 TODO。
 
 ADR-0006 继续有效。A0 只做设计与 Fake 测试；A1 起必须等对应的 Runtime/Query Authority 任务完成。见 [27](27-agent-platform.md)～[30](30-agent-security-evaluation.md)。
 

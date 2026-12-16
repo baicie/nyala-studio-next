@@ -1,9 +1,21 @@
 # Nyala Studio · 项目进度快照
 
+## 2026-12-16 · macOS 本地试用
+
+**P2 正在试用，下一版建议先做 SQL 文件保存。** 当前安装版来自 `feat/sqlite-preview` 的 `73f1f0ccd0a`，基于 Code OSS 1.151.0、Electron 和 Rust SQL 运行时。此处记录本机进度，主线状态以 Git 和 PR 为准。
+
+- **PASS**　SQLite 只读连接、右键生成 SELECT、独立查询标签、结果分页和取消已在本机可用。[验证记录](docs/15-testing-performance.md)包含 238 项 Chromium 测试和 18 项 SQLite 桌面测试。
+- **待试用确认**　查询标签当前仅保留在内存中，重启会恢复空白标签。每次查询最多取 200 行，每页最多 100 行。详见[试用说明](../adr/0009-sqlite-preview.md)。
+- **NOT RUN**　N-206 的文件保存和可选草稿仍在计划中，尚无对应交付版本可验收。具体顺序见[路线图](docs/19-roadmap.md)，按 [TODO](docs/20-backlog.md#todo) 跟进。
+
+## 历史移交记录
+
+以下记录保留当时的主线状态、PR 和复现步骤，试用版的后续工作以上方 TODO 为准。
+
 > 快照时间：2026-11-03（`nyala/main` `4532c084134`；原快照 2026-11-03 的 `db514f8837e`，更早为 `b9f00ff4326`、`4b5c38345b8`）· 基线 Code OSS `1.143.0`（`2d0b7506a36c1d6db9a466440131a8e01eab2289`，2026-10-29 由 `1.142.0` 同步）· 开发版本 `0.0.1-dev.0`
 > 用途：跨机器移交与断点续做。**状态权威顺序：Git 分支与 PR ＞ 本文档 ＞ 会话记忆**；阶段验收仍以 [19-roadmap.md](docs/19-roadmap.md) 为准。
 
-## 一句话状态
+## 2026-11-03 主线状态
 
 P0 Bootstrap 已完成（macOS 原生启动 + 产品身份 + Hello Workbench + 质量门禁记录），已同步到 Code OSS `1.143.0`（保留上游完整历史），P1 协议的 v1.0 可执行合同已冻结；截至 2026-11-02，PR #8、#11、#13–#43 与 dependabot PR #19/#20 已全部合入 `nyala/main`。**Rust SQL Runtime 的 N-101/N-102（stdio 分帧 + hello/health + 结构化错误，PR #25）、N-104 SQLite Profile/Session（PR #33，squash `195475b84b3`）、N-103 Electron Main Supervisor（PR #35，squash `24c3cc7aa23`）均已合入**；N-105（metadata）、N-106（查询执行 + 结果句柄）与 N-109（只读强制）已随 PR #37（squash `b9f00ff4326`）合入，四项必需检查 PASS。N-107 的核心（句柄、前向分页含帧上限、TTL、release）随该分支落地；N-108 复查发现的「单行超过一帧」缺口已由 PR #43（squash `db514f8837e`）修复——执行在安装句柄时报 `RESOURCE_LIMIT`，不再先 `completed` 再让每页失败。**N-107 仍待办**：流式游标（大结果仍整段驻留内存）与被拒绝结果（超 `maxInitialRows` 的 `INSERT … RETURNING`）收不回已写数据。N-108（跨线程真实取消、`cancel_requested` 与 `cancelled` 分离、`unknown`）已随 PR #41（squash `e90619d396b`）合入，四项必需检查 PASS；N-110（TS/Rust 生成合同）已随 PR #39（squash `113a170be69`）合入：TS 与 Rust 声明由 `scripts/nyala/generate-rpc-contract.ts` 从 `nyala/rpc/v1/` 生成，CI `Product baseline` 运行 `nyala:check-rpc-generated` 检出漂移，Rust 的 kind/code/retryable 直接取生成表（合同增删 kind 未重新生成即编译失败）。不能把连接、metadata 与查询执行视为 Workbench 结果网格或 P1 阶段验收完成。合同 v1.0 有一处勘误：`failure.id` 允许 `null`（PR #27）。Windows 11 `1.143.0` 原生冒烟与 Reload/Dispose 单元测试已合入（PR #23）；内置语言功能激活修复（PR #24，ADR 0003）后为 **PASS 12/12**。运行时 Chat 视图、内置 `GitHub.copilot-chat` 与 Microsoft 认证已关闭（PR #26），两条出站路径已随 PR #34（squash `2b73f20285c`）合入主线，Windows 原生冒烟 **PASS 17/17**。CI 已能真实执行，`nyala/main` 的分支保护要求 4 个 checks。
 
@@ -157,7 +169,7 @@ P0 Bootstrap 已完成（macOS 原生启动 + 产品身份 + Hello Workbench + �
 
 ### P2.5 · N-203 Query Execution（`feat/n203-query-execution`，Draft PR #51）
 
-- 设计：新增 [ADR 0008](../../adr/0008-n203-query-execution.md)（执行快照、ExecutionId 身份、状态推进、取消语义、结果租约与上限、Ctrl/Cmd+Enter 与 Monaco 的冲突取舍、Main 进程校验、与 N-204 的最小接口）与 [实施拆分与验收矩阵](docs/32-n203-execution-plan.md)（S1–S6，A1–A28）。审查后按 D1–D4 修订：执行结束不等于结果释放、未知结果诚实报告、取消/校准的身份与版本规则、选区多语句明确拒绝。
+- 设计：新增 [ADR 0008](../adr/0008-n203-query-execution.md)（执行快照、ExecutionId 身份、状态推进、取消语义、结果租约与上限、Ctrl/Cmd+Enter 与 Monaco 的冲突取舍、Main 进程校验、与 N-204 的最小接口）与 [实施拆分与验收矩阵](docs/32-n203-execution-plan.md)（S1–S6，A1–A28）。审查后按 D1–D4 修订：执行结束不等于结果释放、未知结果诚实报告、取消/校准的身份与版本规则、选区多语句明确拒绝。
 - 实现：
   - `query/common/nyalaSqlStatements.ts`：SQL-aware 分割，识别字符串/标识符/注释与 SQLite Trigger 的 `BEGIN … END`（含 `CASE … END`）；无法可靠识别时返回失败而不是猜一个片段。
   - `query/common/nyalaQueryExecution.ts`：不可变快照、状态机、终态冻结、sequence/代际过滤、取消回复不覆盖权威状态、`unknown`/`notSent` 语义。
@@ -223,7 +235,7 @@ P0 Bootstrap 已完成（macOS 原生启动 + 产品身份 + Hello Workbench + �
 - 只读治理审查结论：#25 与 #23/#24/#26 均 PASS-WITH-RISK；必须解决项为「CI 无单测门禁」（见缺口 7）、`extensionsScannerService.ts` 与 `chatEntitlementService.ts` 两处超出 1–3 行且未记录否决替代方案的理由；`validate-product` 覆盖缺口见缺口 8。审查曾提出「PR #26 描述缺第 7 个上游文件」，经复核为误判未采纳。
 - 合并后校验：`npm run nyala:validate-rpc`（exit 0，36 definitions）、`npm run nyala:validate-product`（`Nyala product baseline is valid.`）在 `nyala/main` 上均通过。
 - 分支保护已开启（2026-10-30）：`nyala/main` 要求四个 checks 通过、禁止 force-push 与删除分支，不要求人工 approve；关闭命令见上节。CI 门禁新增 `Unit tests (node)`，实测 `38 passing`（`extensionsScannerService.test.ts`）。
-## 未完成 / 已知缺口
+## 2026-11-03 已知缺口
 
 1. ~~**CI 仍然跑不出结果（GitHub 账单阻断 + workflow 缺 build/ 依赖）**~~：账单阻断已随仓库转为公开解除；`Hygiene` 因 `nyala-ci.yml` 未安装 `build/` 依赖而失败的缺陷已由 **PR #22** 修复并合入（`b48a859214a`）。
 2. ~~**开发版本号与内置语言服务不兼容**~~：已在 `fix/extension-api-version`（`6d35da69627`，已随 PR #24 合入 `nyala/main`）修复。css/html/json/markdown 四个语言功能修复前都因 `vscode-languageclient` 的 semver 检查激活失败；修复后全部激活，Windows 原生冒烟 PASS 12/12。剩余缺口：第三方 VSIX 的 `engines.vscode` 校验仍按 `0.0.1-dev.0`（见 [ADR 0003](../../docs/adr/0003-extension-api-version.md)）；`patchCount` 已于 2026-11-01 由 46 改为 50（见 patch ledger）。
@@ -267,7 +279,7 @@ gh api -X DELETE repos/baicie/nyala-studio-next/branches/nyala/main/protection
 2. 功能 PR 用 Squash；同步类 PR（`sync/code-oss-<tag>`）必须保留上游 Tag 祖先，用 Merge Commit。
 3. PR 模板中写明 PASS / FAIL / BLOCKED / NOT RUN，并给出 `git diff --check` 与按改动类型选择的最小验证。
 
-## 下一步（建议顺序）
+## 2026-11-03 建议顺序（历史）
 
 1. ~~合并 PR #8~~ 已完成（2026-10-29）；产品约束、产品校验脚本与 CI 已在 `nyala/main`。
 2. ~~解决 CI 账单~~ 已解除（2026-10-30 仓库转为公开）；`nyala:validate-rpc` 早已在 `nyala-ci.yml` 中，Hygiene 依赖缺口由 PR #22 修复。
