@@ -50,7 +50,8 @@ QueryEditorInput (queryId) --acquire()--> NyalaQueryDocument (one per query)
 
 ### 3. 绑定是显式动作，失效是单向的
 
-- 唯一的绑定入口是 `Nyala: Change Query Connection`（`nyala.query.changeConnection`），它对**当前激活标签页**操作，先 `quickInput.pick` 选 Profile，再 `INyalaQueryContextService.bind(context, profileId)`。
+- 修改当前标签页的目标时，用 `Nyala: Change Query Connection` 选中 Profile，再调用 `INyalaQueryContextService.bind(context, profileId)`。工具栏和命令面板的空白查询仍从未绑定状态开始。
+- 从连接树右键选 `New Query` 或 `Generate SELECT` 时，用户已指定行所属的 Profile。新标签页打开后，核对返回的 Input 与新生成的 queryId，只绑定这个 Input。已有标签页保持原绑定。生成 SELECT 只填充编辑器，对象名按 SQLite 的双引号规则转义，执行仍需用户明确触发。
 - `bind` 若目标 Profile 已有会话就采用它，没有就先 `connect`；`await` 之后重新读取该行，用**读到的** handle 整体绑定，避免把 `await` 之前的旧字段带进来。
 - 变更是单向的：`NyalaQueryContextService` 订阅 `onDidChangeConnections` 与 `onDidChangeRuntime`，只要出现以下任一情况就 `unbind`，绝不自动改绑：
   - runtime 换代（`generation` 变化）→ `runtime-restarted`；
@@ -118,7 +119,7 @@ N-202 的查询标签页是**仅存在于当前窗口的 scratch buffer**。本 
 ## 后果与限制
 
 - 正面：两个标签页的执行目标在类型上就是两个对象；URI 无敏感信息；runtime 换代与连接断开都会让标签页显式变为未绑定；编辑器是原生标签页，Split、分组、恢复、关闭确认都走工作台既有行为。
-- 负面：新建标签页默认未绑定，用户必须多一步选择连接；`Change Query Connection` 每次都是显式操作；`Ctrl+S` 会以明确的通知失败，因为 N-202 还没有文件后端。
+- 通过工具栏或命令面板新建的空白标签页仍需选择连接。`Change Query Connection` 每次都是显式操作；`Ctrl+S` 会以明确的通知失败，因为 N-202 还没有文件后端。
 - 已知缺口：没有「保存为 `.sql` 文件并保持绑定」的 Save As 流，也没有草稿持久化——关闭或重载窗口后文本即丢失（N-206）；没有执行命令（N-203）。
 
 ## 验证

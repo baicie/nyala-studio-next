@@ -213,6 +213,24 @@ async function connectionRow(page: Page, label: string) {
 	return rows.nth(index);
 }
 
+async function openTreeMenu(page: Page, label: string) {
+	const target = label ? (await connectionRow(page, label)).locator('.label-name') : page.locator('.nyala-connections-empty');
+	await target.click({ button: 'right' });
+	const actions = page.locator('.context-view .monaco-menu .action-label:not(.separator):visible');
+	await actions.first().waitFor({ state: 'visible', timeout: 4_000 });
+	return actions;
+}
+
+async function pickTreeAction(page: Page, label: string, action: string): Promise<void> {
+	const actions = await openTreeMenu(page, label);
+	const names = await actions.allTextContents();
+	const index = names.indexOf(action);
+	check(index !== -1, `missing ${action} for ${label}: ${JSON.stringify(names)}`);
+	// Workbench menus deliberately ignore mouse-up during the first 100 ms to prevent accidental selection.
+	await actions.nth(index).click({ delay: 160 });
+	await actions.first().waitFor({ state: 'hidden', timeout: 4_000 });
+}
+
 async function expandConnectionTree(page: Page, database: string): Promise<string> {
 	const profile = await connectionRow(page, database);
 	if (await profile.getAttribute('aria-expanded') !== 'true') {
@@ -406,7 +424,7 @@ async function main(): Promise<void> {
 
 	const user = join(evidenceDir, 'user-data', 'User');
 	mkdirSync(user, { recursive: true });
-	writeFileSync(join(user, 'settings.json'), JSON.stringify({ 'files.simpleDialog.enable': true, 'workbench.secondarySideBar.defaultVisibility': 'hidden', 'chat.disableAIFeatures': true }));
+	writeFileSync(join(user, 'settings.json'), JSON.stringify({ 'files.simpleDialog.enable': true, 'window.menuStyle': 'custom', 'workbench.secondarySideBar.defaultVisibility': 'hidden', 'chat.disableAIFeatures': true }));
 	const launcher = launch();
 	let browser: Browser | undefined;
 	try {
@@ -434,6 +452,14 @@ async function main(): Promise<void> {
 			return `empty prompt plus one Connections entry and one tree`;
 		});
 
+		await step('Empty area offers Add SQLite Connection', async page => {
+			const actions = await openTreeMenu(page, '');
+			const labels = await actions.allTextContents();
+			check(labels.includes('Add SQLite Connection...'), JSON.stringify(labels));
+			await page.keyboard.press('Escape');
+			return labels.join(', ');
+		});
+
 		await step('A2 add and expand two SQLite databases', async page => {
 			await addConnection(page, databaseA);
 			await addConnection(page, databaseB);
@@ -443,6 +469,15 @@ async function main(): Promise<void> {
 			const tree = await expandConnectionTree(page, basename(databaseA));
 			check((await api<ISmokeConnection[]>(page, 'connections')).every(connection => connection.tables.includes('source_marker')), 'both catalogs should contain source_marker');
 			return `${connections.map(connection => connection.displayName).join(', ')}; ${tree}`;
+		});
+
+		await step('Database context menu targets the clicked connection', async page => {
+			const actions = await openTreeMenu(page, basename(databaseA));
+			const labels = await actions.allTextContents();
+			check(['New Query', 'Refresh', 'Disconnect', 'Copy Path'].every(label => labels.includes(label)), JSON.stringify(labels));
+			await page.screenshot({ path: join(evidenceDir, 'screenshots', 'connection-menu.png'), scale: 'css', animations: 'disabled' });
+			await page.keyboard.press('Escape');
+			return labels.join(', ');
 		});
 
 		let queryA = '';
@@ -508,8 +543,9 @@ async function main(): Promise<void> {
 
 		let queryB = '';
 		await step('A3 second query binds B and leaves query A bound to A', async page => {
-			queryB = await newQuery(page);
-			await selectConnection(page, basename(databaseB));
+			await pickTreeAction(page, basename(databaseB), 'New Query');
+			queryB = await until('the new query bound to B', async () => (await api<ISmokeContext[]>(page, 'contexts'))
+				.find(context => context.queryId !== queryA && context.connectionName === basename(databaseB) && context.canExecute)?.queryId);
 			await replaceEditorText(page, 'SELECT label FROM source_marker;');
 			await page.keyboard.press('ArrowUp');
 			const execution = await executeAndWait(page, queryB, undefined, `${modifier}+Enter`);
@@ -551,6 +587,28 @@ async function main(): Promise<void> {
 			return 'cancelled and reran with NULL and lossless int64';
 		});
 
+		await step('Table menu generates SELECT for A without running SQL', async page => {
+			await pickTreeAction(page, 'source_marker', 'Generate SELECT');
+			const context = await until('the new tab bound to A', async () => (await api<ISmokeContext[]>(page, 'contexts'))
+				.find(candidate => candidate.queryId !== queryA && candidate.queryId !== queryB && candidate.connectionName === basename(databaseA) && candidate.canExecute));
+			check(!(await api<ISmokeExecution | undefined>(page, 'execution', [context.queryId])), 'Generate SELECT executed a statement');
+			await focusEditor(page);
+			const result = await executeAndWait(page, context.queryId, undefined, `${modifier}+Enter`);
+			check(result.sql === 'SELECT * FROM "source_marker" LIMIT 100;', `sql: ${result.sql}`);
+			await expectResult(page, 'label', 'A');
+			return 'SQL ran only on explicit execution and returned A';
+		});
+
+		await step('Disconnect only the right-clicked database', async page => {
+			await pickTreeAction(page, basename(databaseA), 'Disconnect');
+			await until('A disconnected and B connected', async () => {
+				const connections = await api<ISmokeConnection[]>(page, 'connections');
+				return connections.some(item => item.displayName === basename(databaseA) && item.status === 'disconnected') &&
+					connections.some(item => item.displayName === basename(databaseB) && item.status === 'connected');
+			});
+			return 'A disconnected, B connected';
+		});
+
 		await step('A2 Reload restores profiles and the tree reconnects', async page => {
 			await reloadWindow(page);
 			await checkActivityBar(page);
@@ -558,8 +616,7 @@ async function main(): Promise<void> {
 			if (await activity.getAttribute('aria-selected') !== 'true' && !await page.locator('.nyala-connections-empty').isVisible() && !await page.locator(TREE).isVisible()) {
 				await activity.click();
 			}
-			const profile = await connectionRow(page, basename(databaseA));
-			await profile.locator('.label-name').click();
+			await pickTreeAction(page, basename(databaseA), 'Connect');
 			await until(`'${basename(databaseA)}' to reconnect`, async () => (await api<ISmokeConnection[]>(page, 'connections')).some(connection => connection.displayName === basename(databaseA) && connection.status === 'connected'), 30_000);
 			const tree = await expandConnectionTree(page, basename(databaseA));
 			return `reloaded profile reconnected; ${tree}`;

@@ -5,14 +5,14 @@
 ## 在本机试用
 
 1. 从「应用程序」打开 **Nyala Studio**。安装版默认使用 `~/Library/Application Support/.nyala-studio/`。本机示例库 `Shop.sqlite` 和 `Example.sql` 保留在 `~/Library/Application Support/Nyala Studio SQLite Preview/` 下，那里也保留了[开发版启动脚本](../../scripts/nyala/start-sqlite-preview.command)使用的独立配置。
-2. 在左侧数据库视图展开连接。也可以点 **+** 选择自己的 SQLite 文件。点 **New Query**，在编辑器右上角的 **Change Connection** 选择目标库。重连后请重新确认查询绑定。
+2. 在左侧数据库视图右键连接，选 **New Query** 新建绑定该库的标签页。在表或视图上选 **Generate SELECT** 可生成一条最多读取 100 行的语句。也可以右键空白处添加 SQLite 文件。通过工具栏打开空白查询后，用 **Change Connection** 选择目标库。
 3. 在示例库执行 `SELECT * FROM order_details ORDER BY id DESC LIMIT 128;`。按 **⌘Enter** 运行光标所在语句或选中的单条语句，按 **⇧⌘Enter** 运行整个脚本。用 **Next Page** 看剩余 28 行，用 **Next Result** 切换到脚本的下一组结果。执行中可点 **Cancel Query**。
 4. **查询标签暂不保存 SQL 正文。** 关闭或重载前请把要保留的 SQL 另存到普通文件。试用时重点观察连接目标是否明确、结果能否看清、取消后能否继续查。遇到异常请记下操作、预期和实际表现，分享前去掉敏感信息。
 
 ## 每轮交付
 
 - 在这台 Apple Silicon Mac 上，每轮试用版开发和验证完成后，使用仓库指定的 Node.js、pnpm 及 Rust 工具链，在已安装依赖的工作树中运行 [`scripts/nyala/install-macos.sh`](../../scripts/nyala/install-macos.sh)。先保存好要保留的 SQL，退出旧版。安装脚本会拒绝替换仍在使用的应用。
-- 脚本构建桌面端及 Rust release 引擎，生成本地临时签名的 `Nyala Studio.app`，安装到 `/Applications`。签名仅供本机试用。安装后以独立数据目录执行 [SQLite 桌面冒烟](../../scripts/nyala/smoke-sqlite.ts)，失败时恢复之前的 App，通过后打开常用配置。升级只替换应用程序包。
+- 脚本构建桌面端及 Rust release 引擎，生成本地临时签名的 `Nyala Studio.app`，安装到 `/Applications`。签名仅供本机试用。安装后以独立数据目录执行 [SQLite 桌面冒烟](../../scripts/nyala/smoke-sqlite.ts)，失败时恢复之前的 App，通过后在后台打开常用配置。升级只替换应用程序包。
 - 使用一段时间后，由使用者确认是否进入下一轮。Windows、正式开发者签名、公证和对外分发另行跟踪。
 
 ## 范围和资源所有权

@@ -190,8 +190,8 @@ registerAction2(class extends Action2 {
 });
 
 /**
- * Binds the active query tab to a connection the user picks. This is the only way a tab acquires
- * an execution target, and it acts on the active tab alone.
+ * Binds the active query tab to a connection the user picks. Unlike opening a query from the
+ * Connections tree, this changes an existing tab.
  */
 registerAction2(class extends Action2 {
 

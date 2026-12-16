@@ -3,7 +3,10 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { append, $ } from '../../../../../base/browser/dom.js';
+import { addDisposableListener, append, $, EventType, getWindow } from '../../../../../base/browser/dom.js';
+import { StandardMouseEvent } from '../../../../../base/browser/mouseEvent.js';
+import { ITreeContextMenuEvent } from '../../../../../base/browser/ui/tree/tree.js';
+import { connectionMenuActions } from './nyalaConnectionMenu.js';
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -70,6 +73,21 @@ export class NyalaConnectionsView extends ViewPane {
 				openOnSingleClick: true,
 			},
 		));
+		this._register(this.tree.onContextMenu(event => {
+			event.browserEvent.preventDefault();
+			event.browserEvent.stopPropagation();
+			if (event.element) {
+				this.tree?.setFocus([event.element]);
+				this.tree?.setSelection([event.element]);
+			}
+			this.showConnectionMenu(event.element, event.anchor);
+		}));
+		// The empty-state message and the space around the tree are outside its list.
+		this._register(addDisposableListener(container, EventType.CONTEXT_MENU, event => {
+			event.preventDefault();
+			event.stopPropagation();
+			this.showConnectionMenu(null, new StandardMouseEvent(getWindow(container), event));
+		}));
 		void this.tree.setInput(this.connectionService);
 		this.dataSource.attach(this.connectionService);
 		this.dataSource.setOnDidChange(() => this.tree?.rerender());
@@ -109,6 +127,18 @@ export class NyalaConnectionsView extends ViewPane {
 		} else if (state.status !== 'connecting' && state.status !== 'testing') {
 			await this.connectionService.connect(element.profileId);
 		}
+	}
+
+	private showConnectionMenu(row: INyalaConnectionNode | null, anchor: ITreeContextMenuEvent<INyalaConnectionNode>['anchor']): void {
+		this.contextMenuService.showContextMenu({
+			getAnchor: () => anchor,
+			getActions: () => this.instantiationService.invokeFunction(connectionMenuActions, row),
+			onHide: cancelled => {
+				if (cancelled) {
+					this.tree?.domFocus();
+				}
+			}
+		});
 	}
 
 	/** Re-reads the rows; the input object keeps its identity, so this is a model refresh. */

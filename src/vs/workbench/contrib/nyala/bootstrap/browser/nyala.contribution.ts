@@ -22,15 +22,13 @@ import { registerIcon } from '../../../../../platform/theme/common/iconRegistry.
 import { Extensions as ViewExtensions, IViewContainersRegistry, IViewsRegistry, ViewContainerLocation } from '../../../../common/views.js';
 import { ViewPaneContainer } from '../../../../browser/parts/views/viewPaneContainer.js';
 import { NYALA_CONNECTIONS_CONTAINER_ID, NyalaActivityBarContribution } from './nyalaActivityBar.js';
+import { NYALA_ADD_SQLITE_CONNECTION_COMMAND_ID, NYALA_CONNECT_COMMAND_ID, NYALA_DISCONNECT_COMMAND_ID, NYALA_REFRESH_CONNECTIONS_COMMAND_ID } from './nyalaConnectionMenu.js';
 import { NYALA_CONNECTIONS_VIEW_ID, NyalaConnectionsView } from './nyalaConnectionsView.js';
 import './../../connections/browser/nyalaConnectionService.contribution.js';
 
 export const NYALA_HELLO_COMMAND_ID = 'nyala.hello';
 export const NYALA_FOCUS_CONNECTIONS_COMMAND_ID = 'nyala.focusConnections';
-export const NYALA_ADD_SQLITE_CONNECTION_COMMAND_ID = 'nyala.connection.add';
-export const NYALA_CONNECT_COMMAND_ID = 'nyala.connection.connect';
-export const NYALA_DISCONNECT_COMMAND_ID = 'nyala.connection.disconnect';
-export const NYALA_REFRESH_CONNECTIONS_COMMAND_ID = 'nyala.connection.refresh';
+export { NYALA_ADD_SQLITE_CONNECTION_COMMAND_ID, NYALA_CONNECT_COMMAND_ID, NYALA_DISCONNECT_COMMAND_ID, NYALA_REFRESH_CONNECTIONS_COMMAND_ID };
 
 registerAction2(class extends Action2 {
 

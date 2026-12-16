@@ -13,6 +13,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { Action2, isIMenuItem, MenuId, MenuRegistry, registerAction2 } from '../../../../../platform/actions/common/actions.js';
+import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { INotificationService, NotificationMessage } from '../../../../../platform/notification/common/notification.js';
 import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
@@ -27,6 +28,7 @@ import { IStatusbarEntry, IStatusbarEntryAccessor, IStatusbarService, StatusbarA
 import { ITestInstantiationService, TestLifecycleService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { NYALA_ADD_SQLITE_CONNECTION_COMMAND_ID, NYALA_HELLO_COMMAND_ID, NyalaStatusContribution, addProfileForUri } from '../../bootstrap/browser/nyala.contribution.js';
 import { applyNyalaActivityBarDefaults, NYALA_CONNECTIONS_CONTAINER_ID } from '../../bootstrap/browser/nyalaActivityBar.js';
+import { connectionMenuActions } from '../../bootstrap/browser/nyalaConnectionMenu.js';
 import { NYALA_CONNECTIONS_VIEW_ID, NyalaConnectionsView } from '../../bootstrap/browser/nyalaConnectionsView.js';
 import { INyalaCatalog, INyalaConnectionHandle, INyalaConnectionService, INyalaConnectionState, NyalaConnectionStatus } from '../../connections/common/nyalaConnectionService.js';
 import { INyalaConnectionNode, NyalaConnectionNodeKind, NyalaConnectionsDataSource } from '../../connections/browser/nyalaConnectionsTree.js';
@@ -554,6 +556,44 @@ suite('Nyala bootstrap contribution', () => {
 
 		assert.deepStrictEqual(renderedRows(container), [{ name: 'demo.sqlite', description: '/tmp/demo.sqlite' }]);
 		assert.strictEqual((container.querySelector('.nyala-connections-empty') as HTMLElement).style.display, 'none', 'the empty state hides once a profile exists');
+	});
+
+	test('the connection menu follows session state without acting on right-click', () => {
+		const connections = new FakeConnectionService();
+		const window = createWindowServices(connections);
+		const row = { kind: NyalaConnectionNodeKind.Profile, id: 'p_1', profileId: 'p_1', label: 'demo.sqlite' };
+		const actionIds = (state: INyalaConnectionState) => {
+			connections.rows = [state];
+			return window.invokeFunction(connectionMenuActions, row).map(action => action.id);
+		};
+		const offline = actionIds(profileState('disconnected'));
+		assert.ok(offline.includes('nyala.connection.connect') && !offline.includes('nyala.connection.disconnect'));
+		const busy = actionIds(profileState('connecting'));
+		assert.ok(!busy.includes('nyala.connection.connect') && !busy.includes('nyala.connection.disconnect') && !busy.includes('nyala.menu.newQuery'));
+		const online = actionIds(profileState('connected', { handle: HANDLE }));
+		assert.ok(online.includes('nyala.connection.disconnect') && !online.includes('nyala.connection.connect'));
+		assert.ok(online.includes('nyala.menu.newQuery'));
+		assert.deepStrictEqual(connections.calls, []);
+	});
+
+	test('only tables and views offer SELECT and name copying preserves the original identifier', async () => {
+		const connections = new FakeConnectionService();
+		connections.rows = [profileState('connected', { handle: HANDLE })];
+		let copied = '';
+		const services = createWindowServices(connections, service => service.stub(IClipboardService, new class extends mock<IClipboardService>() {
+			override async writeText(text: string): Promise<void> { copied = text; }
+		}()));
+		const row = { id: 'p_1:object', profileId: 'p_1', label: 'a"b', objectName: 'a"b', kind: NyalaConnectionNodeKind.Object };
+		for (const group of ['tables', 'views', 'indexes'] as const) {
+			const actions = services.invokeFunction(connectionMenuActions, { ...row, group });
+			assert.strictEqual(actions.some(item => item.id === 'nyala.menu.select'), group !== 'indexes');
+			assert.ok(!actions.some(item => item.id === 'nyala.connection.disconnect'));
+			await actions.find(item => item.id === 'nyala.menu.refresh')!.run();
+		}
+		const column = services.invokeFunction(connectionMenuActions, { ...row, kind: NyalaConnectionNodeKind.Column });
+		await column.find(item => item.id === 'nyala.menu.copyName')!.run();
+		assert.strictEqual(copied, row.label);
+		assert.deepStrictEqual(connections.calls, ['refresh:p_1', 'refresh:p_1', 'refresh:p_1']);
 	});
 
 	test('opening a profile row connects it, and opening a connected profile disconnects it', async () => {
