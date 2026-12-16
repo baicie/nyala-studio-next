@@ -37,6 +37,7 @@
 | [账户入口](06-ui-ux.md) | PASS，Nyala Chromium 232 项，覆盖新配置、已迁移布局与手动恢复。Electron 开发版 SQLite 17/17，启动和重载后均只显示管理齿轮。另在隐藏窗口中验证右键勾选 Accounts、重载后仍显示、再次隐藏 |
 | [底部面板与结果标题](../../adr/0009-sqlite-preview.md) | PASS，Nyala Chromium 235 项，覆盖面板顺序、旧布局迁移、自定义布局、执行耗时和重新执行。Electron 开发版 SQLite 17/17，另用隐藏窗口检查 4/4，覆盖首次打开、7 行结果、切到 Output 再返回。分页 1–100 和 101–105 保留同一执行耗时 |
 | [查询标签命名](../../adr/0007-n202-query-editor-context.md) | PASS，Nyala Chromium 238 项，覆盖分屏共享、关闭后不改号、名称冲突和序列化。Electron 开发版 SQLite 18/18，验证普通查询、同表重复生成 SELECT、后续新建查询与重载后的标签名 |
+| [Output 通道选择](../../adr/0009-sqlite-preview.md) | PASS，Nyala 与 Output 的 Chromium 测试 256 项，含启用 GC 的资源回收测试。Electron 开发版 SQLite 20/20，验证下拉菜单两项、取消和重开完整列表、切换 Window 和运行时日志、重载恢复默认项，并核对实际输出模型 |
 | 首版查询面板变更的 9 个 TypeScript 文件 lint | PASS |
 | 合入本地试用分支的 N-203 草稿文件 lint | FAIL，8 个文件仍有 19 项告警，包含测试分层、类型断言和本地化问题 |
 | [macOS arm64 安装包](../../../scripts/nyala/install-macos.sh) | PASS，Rust release、桌面构建、产品与 RPC 合同检查、类型检查、4 个打包相关 TS 文件 lint、ShellCheck、Node 263 项及 Chromium 58 项 |

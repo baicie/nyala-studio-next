@@ -37,6 +37,8 @@ const TREE = '[aria-label="Nyala connections"]';
 const TREE_ROW = `${TREE} .monaco-list-row`;
 const WARNING_MESSAGE = '.notifications-toasts .notification-list-item-message, .monaco-aria-container [role="alert"]';
 const STATUS_ITEM = '.part.statusbar [id="workbench.contrib.nyalaStatus"]';
+const OUTPUT_PICKER = '.part.panel > .title .nyala-output-picker';
+const RUNTIME_OUTPUT = '.output-view .monaco-editor[data-uri="output:nyalaRuntime"]';
 
 interface IStepResult {
 	readonly name: string;
@@ -650,6 +652,43 @@ async function main(): Promise<void> {
 			return 'A disconnected, B connected';
 		});
 
+		await step('Output defaults to Nyala Runtime and keeps all logs accessible', async page => {
+			const tabs = page.locator('.part.panel > .title .composite-bar .action-label:visible');
+			await tabs.filter({ hasText: /^Output$/ }).click({ timeout: 5_000 });
+			const selector = page.locator(OUTPUT_PICKER);
+			const entries = '.action-widget .monaco-list-row:visible';
+			const openMenu = async (active: string) => {
+				await selector.filter({ hasText: active }).click({ timeout: 5_000 });
+				await page.locator(entries).first().waitFor({ timeout: 5_000 });
+				const labels = await texts(page, entries);
+				check(labels.join('|') === 'Nyala Runtime|Show All Logs...', `output menu: ${JSON.stringify(labels)}`);
+			};
+			const openLogs = async () => {
+				await openMenu('Nyala Runtime');
+				await page.locator(entries).last().click();
+				await until('the full output channel list', async () => {
+					const labels = await texts(page, ROW_LABEL);
+					return ['Nyala Runtime', 'Tasks', 'Window'].every(label => labels.includes(label));
+				}, 5_000);
+			};
+			await page.locator(RUNTIME_OUTPUT).waitFor({ timeout: 5_000 });
+			await openMenu('Nyala Runtime');
+			await page.screenshot({ path: join(evidenceDir, 'screenshots', 'output-menu.png'), scale: 'css', animations: 'disabled' });
+			await page.keyboard.press('Escape');
+			await openLogs();
+			await page.keyboard.press('Escape');
+			await openLogs();
+			await pick(page, 'Window');
+			await page.locator('.output-view .monaco-editor[data-uri="output:rendererLog"]').waitFor({ timeout: 5_000 });
+			await openMenu('Window');
+			await page.locator(entries).first().click();
+			await page.locator(RUNTIME_OUTPUT).waitFor({ timeout: 5_000 });
+			await openLogs();
+			await pick(page, 'Window');
+			await selector.filter({ hasText: 'Window' }).waitFor({ timeout: 5_000 });
+			return 'two shortcuts, cancel, reopen, Window, back to Nyala Runtime, leave Window active for reload';
+		});
+
 		await step('A2 Reload restores profiles and the tree reconnects', async page => {
 			await reloadWindow(page);
 			await checkQueryTabs(page, ['Query 1', 'Query 2', 'Query 3', 'Query 4', 'Query 5']);
@@ -662,6 +701,12 @@ async function main(): Promise<void> {
 			await until(`'${basename(databaseA)}' to reconnect`, async () => (await api<ISmokeConnection[]>(page, 'connections')).some(connection => connection.displayName === basename(databaseA) && connection.status === 'connected'), 30_000);
 			const tree = await expandConnectionTree(page, basename(databaseA));
 			return `reloaded profile reconnected; ${tree}`;
+		});
+
+		await step('Reload defaults to Nyala Runtime after viewing Window', async page => {
+			await page.locator(OUTPUT_PICKER).filter({ hasText: 'Nyala Runtime' }).waitFor({ timeout: 5_000 });
+			await page.locator(RUNTIME_OUTPUT).waitFor({ timeout: 5_000 });
+			return 'the Output label and editor both point to the runtime log';
 		});
 	} finally {
 		const closed = page ? await closeWindow(page, launcher) : false;

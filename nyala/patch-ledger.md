@@ -9,6 +9,8 @@
 
 `feat/sqlite-preview` 将 N-203 草稿和 [N-204 首版结果面板](../docs/adr/0009-sqlite-preview.md) 集成到上述基线。查询、结果面板和测试放在 Nyala 自有目录。对已跟踪的 `eslint.config.js` 补充 `contrib/nyala/*/common` 的依赖约束，禁止从通用层引入浏览器层。上游能识别这一级嵌套目录后移除该条目。下列计数仍对应主线同步基线。
 
+N-204 在 `src/vs/workbench/contrib/output/browser/outputView.ts` 增加视图标题的 `IActionViewItemService` 查询，未注册时回退至原有渲染。两项菜单及启动默认值由 `contrib/nyala/bootstrap/browser/nyalaOutput.ts` 提供。上游 Output 视图支持该扩展点后移除这处补丁。同步时核对 `output.activechannel`、`workbench.output.menu.switchOutput` 和 `workbench.action.showOutputChannels`，复跑 [Output 选择、取消和重载测试](../scripts/nyala/smoke-sqlite.ts)，结果见[测试矩阵](../docs/nyala-kickoff/docs/15-testing-performance.md)。
+
 ## 计数口径
 
 `nyala/upstream-base.json` 的 `patchCount` 为 `89`，其中 66 个已跟踪的上游文件发生修改，另有 23

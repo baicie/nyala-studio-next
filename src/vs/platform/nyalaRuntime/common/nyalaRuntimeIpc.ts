@@ -13,6 +13,9 @@ import { INyalaRuntimeErrorObject } from './nyalaRuntimeProtocol.js';
 /** Name of the IPC channel both sides register. */
 export const NYALA_RUNTIME_CHANNEL = 'nyalaRuntime';
 
+/** Main process logger exposed to the Workbench as an Output channel. */
+export const NYALA_RUNTIME_LOG_ID = 'nyalaRuntime';
+
 /** Commands the renderer may invoke. Anything else is refused by the channel. */
 export const enum NyalaRuntimeCommand {
 	/** Current runtime state of the calling window: generation and readiness. */

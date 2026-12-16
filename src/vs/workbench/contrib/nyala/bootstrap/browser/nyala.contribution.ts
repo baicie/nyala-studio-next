@@ -26,6 +26,7 @@ import { ViewPaneContainer } from '../../../../browser/parts/views/viewPaneConta
 import { NYALA_CONNECTIONS_CONTAINER_ID, NyalaActivityBarContribution } from './nyalaActivityBar.js';
 import { NYALA_ADD_SQLITE_CONNECTION_COMMAND_ID, NYALA_CONNECT_COMMAND_ID, NYALA_DISCONNECT_COMMAND_ID, NYALA_REFRESH_CONNECTIONS_COMMAND_ID } from './nyalaConnectionMenu.js';
 import { NYALA_CONNECTIONS_VIEW_ID, NyalaConnectionsView } from './nyalaConnectionsView.js';
+import './nyalaOutput.js';
 import './../../connections/browser/nyalaConnectionService.contribution.js';
 
 // Set the product default without writing user settings or overriding a chosen theme.

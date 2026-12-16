@@ -1,0 +1,23 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.monaco-workbench .monaco-action-bar .action-item .action-label.nyala-output-picker {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 2px 4px 2px 8px;
+	background-color: var(--vscode-dropdown-background);
+	color: var(--vscode-dropdown-foreground);
+	border: 1px solid var(--vscode-dropdown-border, transparent);
+	border-radius: var(--vscode-cornerRadius-small);
+}
+
+.nyala-output-picker > span:first-child {
+	min-width: 7em;
+	max-width: 20ch;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}

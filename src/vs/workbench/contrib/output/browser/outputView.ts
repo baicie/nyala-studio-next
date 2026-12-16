@@ -26,7 +26,11 @@ import { IContextMenuService } from '../../../../platform/contextview/browser/co
 import { IViewDescriptorService } from '../../../common/views.js';
 import { TextResourceEditorInput } from '../../../common/editor/textResourceEditorInput.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
-import { Dimension } from '../../../../base/browser/dom.js';
+import { Dimension, getWindow } from '../../../../base/browser/dom.js';
+import { IAction } from '../../../../base/common/actions.js';
+import { IActionViewItem } from '../../../../base/browser/ui/actionbar/actionbar.js';
+import { IDropdownMenuActionViewItemOptions } from '../../../../base/browser/ui/dropdown/dropdownActionViewItem.js';
+import { IActionViewItemService } from '../../../../platform/actions/browser/actionViewItemService.js';
 import { ITextEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { CancelablePromise, createCancelablePromise } from '../../../../base/common/async.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
@@ -47,7 +51,7 @@ import { Range } from '../../../../editor/common/core/range.js';
 import { FindDecorations } from '../../../../editor/contrib/find/browser/findDecorations.js';
 import { Memento } from '../../../common/memento.js';
 import { Markers } from '../../markers/common/markers.js';
-import { Action2, registerAction2 } from '../../../../platform/actions/common/actions.js';
+import { Action2, MenuId, registerAction2, SubmenuItemAction } from '../../../../platform/actions/common/actions.js';
 import { viewFilterSubmenu } from '../../../browser/parts/views/viewFilter.js';
 import { escapeRegExpCharacters } from '../../../../base/common/strings.js';
 
@@ -87,6 +91,7 @@ export class OutputViewPane extends FilterViewPane {
 		@IHoverService hoverService: IHoverService,
 		@IOutputService private readonly outputService: IOutputService,
 		@IStorageService storageService: IStorageService,
+		@IActionViewItemService private readonly actionViewItemService: IActionViewItemService,
 	) {
 		const memento = new Memento<IOutputViewState>(Markers.MARKERS_VIEW_STORAGE_ID, storageService);
 		const viewState = memento.getMemento(StorageScope.WORKSPACE, StorageTarget.MACHINE);
@@ -124,6 +129,12 @@ export class OutputViewPane extends FilterViewPane {
 
 		this.checkMoreFilters();
 		this._register(outputService.filters.onDidChange(() => this.checkMoreFilters()));
+	}
+
+	override createActionViewItem(action: IAction, options?: IDropdownMenuActionViewItemOptions): IActionViewItem | undefined {
+		const provider = this.actionViewItemService.lookUp(MenuId.ViewTitle, action instanceof SubmenuItemAction ? action.item.submenu.id : action.id);
+		return provider?.(action, options ?? {}, this.instantiationService, getWindow(this.element).vscodeWindowId)
+			?? super.createActionViewItem(action, options);
 	}
 
 	showChannel(channel: IOutputChannel, preserveFocus: boolean): void {
