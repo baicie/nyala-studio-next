@@ -9,7 +9,7 @@
 // through the smoke-only hook. Values are verified in the rendered table,
 // without an extra cursor read or a second execution path.
 //
-// Usage: node --experimental-strip-types scripts/nyala/smoke-sqlite.ts [--app <Nyala Studio.app>] [--evidence <dir>] [--port <n>]
+// Usage: node --experimental-strip-types scripts/nyala/smoke-sqlite.ts [--app <Nyala Studio.app>] [--evidence <dir>] [--port <n>] [--show-window]
 
 import { execSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -306,6 +306,8 @@ async function isPortOpen(): Promise<boolean> {
 
 function launch(): ChildProcess {
 	const electronArgs = [
+		// Code OSS only honors hidden windows for test entry points. Keep the workbench alive for the external driver.
+		...(argv.includes('--show-window') ? [] : ['--hidden-window', `--extensionTestsPath=${import.meta.filename}`, '--disable-extension=vscode.vscode-api-tests']),
 		`--user-data-dir=${join(evidenceDir, 'user-data')}`,
 		`--extensions-dir=${join(evidenceDir, 'extensions')}`,
 		`--logsPath=${join(evidenceDir, 'logs')}`,

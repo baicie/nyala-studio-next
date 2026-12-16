@@ -58,4 +58,4 @@ codesign --verify --deep --strict "$app"
 node --experimental-strip-types scripts/nyala/smoke-sqlite.ts --app "$app"
 trap - EXIT
 rm -rf "$stage"
-open "$app"
+open -g "$app"

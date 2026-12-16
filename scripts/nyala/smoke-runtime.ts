@@ -17,7 +17,7 @@
 // Requires `pnpm install --frozen-lockfile`, `pnpm run compile`, a downloaded Electron (`pnpm run electron`) and
 // `cargo build` in rust/.
 //
-// Usage: node --experimental-strip-types scripts/nyala/smoke-runtime.ts [--evidence <dir>] [--port <n>]
+// Usage: node --experimental-strip-types scripts/nyala/smoke-runtime.ts [--evidence <dir>] [--port <n>] [--show-window]
 
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -181,7 +181,10 @@ function killFromOutside(pid: number): void {
 
 function launch(): ChildProcess {
 	const electronArgs = [
+		// Code OSS only honors hidden windows for test entry points. Keep the workbench alive for the external driver.
+		...(argv.includes('--show-window') ? [] : ['--hidden-window', `--extensionTestsPath=${import.meta.filename}`, '--disable-extension=vscode.vscode-api-tests']),
 		`--user-data-dir=${join(evidenceDir, 'user-data')}`,
+		`--shared-data-dir=${join(evidenceDir, 'shared-data')}`,
 		`--extensions-dir=${join(evidenceDir, 'extensions')}`,
 		`--logsPath=${join(evidenceDir, 'logs')}`,
 		`--remote-debugging-port=${port}`,
