@@ -9,7 +9,7 @@
 // through the smoke-only hook. Values are verified in the rendered table,
 // without an extra cursor read or a second execution path.
 //
-// Usage: node --experimental-strip-types scripts/nyala/smoke-sqlite.ts [--app <Nyala Studio.app>] [--evidence <dir>] [--port <n>] [--show-window]
+// Usage: node --experimental-strip-types scripts/nyala/smoke-sqlite.ts [--app <Nyala Studio.app>] [--evidence <dir>] [--port <n>] [--show-window] [--large-grid]
 
 import { execSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -456,6 +456,105 @@ function createFixture(name: string, label: string): string {
 	return path;
 }
 
+/** macOS benchmark. Sample just the hidden test app's process group, never the user's instance. */
+async function checkLargeGrid(page: Page, launcher: ChildProcess, query: string, width: 20 | 100): Promise<string> {
+	const group = launcher.pid;
+	check(process.platform === 'darwin' && group, '--large-grid requires a macOS test process group');
+	const samples: { rendererKiB: number; runtimeKiB: number; ms: number }[] = [];
+	const start = Date.now();
+	const sample = () => {
+		const processes = spawnSync('ps', ['-axo', 'pgid=,rss=,comm='], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
+		let rendererKiB = 0;
+		let runtimeKiB = 0;
+		for (const line of processes.stdout.split('\n')) {
+			const match = /^\s*(\d+)\s+(\d+)\s+(.+)$/.exec(line);
+			if (!match || Number(match[1]) !== group) {
+				continue;
+			}
+			if (match[3].endsWith('Helper (Renderer)')) {
+				rendererKiB += Number(match[2]);
+			} else if (match[3].endsWith('/nyala-runtime')) {
+				runtimeKiB += Number(match[2]);
+			}
+		}
+		samples.push({ rendererKiB, runtimeKiB, ms: Date.now() - start });
+	};
+	const columns = Array.from({ length: width }, (_, index) => (index % 4 === 0 ? '\n  ' : '') + 'x+' + index + ' AS col_' + (index + 1));
+	await replaceEditorText(page, 'WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<100000)\nSELECT' + columns.join(', ') + '\nFROM n;');
+	const before = await api<ISmokeExecution>(page, 'execution', [query]);
+	sample();
+	const timer = setInterval(sample, 250);
+	try {
+		const pressed = Date.now();
+		await page.keyboard.press('Meta+Enter');
+		await page.locator('.nyala-results-column').filter({ hasText: /^col_1$/ }).waitFor({ timeout: 15_000 });
+		const firstMs = Date.now() - pressed;
+		const active = await api<ISmokeExecution>(page, 'execution', [query]);
+		const metrics = await page.evaluate(async width => {
+			const grid = document.querySelector<HTMLElement>('.nyala-results-table-container')!;
+			let peakRows = 0;
+			let peakCells = 0;
+			let pages = 0;
+			let end = 0;
+			let maxCached = 0;
+			const started = performance.now();
+			const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+			for (;;) {
+				await frame();
+				const summary = document.querySelector('.nyala-results-status')?.textContent ?? '';
+				if (performance.now() - started > 150_000 || document.querySelector('.nyala-results-message')) {
+					throw new Error('Grid stopped at ' + end + ': ' + summary);
+				}
+				const range = /Rows (\d+)–(\d+)/.exec(summary);
+				if (!range || Number(range[2]) === end) {
+					continue;
+				}
+				const previous = end;
+				end = Number(range[2]);
+				pages++;
+				if (end !== (previous ? Math.min(100000, previous + (width === 20 ? 500 : 200)) : 100)) {
+					throw new Error('Unexpected read range ' + summary);
+				}
+				maxCached = Math.max(maxCached, end - Number(range[1]) + 1);
+				peakRows = Math.max(peakRows, grid.querySelectorAll('.nyala-results-row').length);
+				peakCells = Math.max(peakCells, grid.querySelectorAll('.nyala-results-cell').length);
+				if (previous) {
+					const boundary = grid.querySelector('[aria-rowindex="' + (previous + 1) + '"] .nyala-results-cell');
+					if (boundary?.textContent !== String(previous)) {
+						throw new Error('Viewport lost row ' + previous);
+					}
+				}
+				grid.scrollTop = grid.scrollHeight;
+				if (end === 100000) {
+					grid.scrollLeft = grid.scrollWidth;
+					break;
+				}
+			}
+			await frame();
+			await frame();
+			const last = grid.querySelector('[aria-rowindex="100001"] [aria-colindex="' + (width + 1) + '"]')?.textContent;
+			return { pages, maxCached, peakRows, peakCells, last, elapsedMs: Math.round(performance.now() - started) };
+		}, width);
+		check(metrics.last === String(100000 + width - 1) && metrics.maxCached <= 4000 && metrics.peakRows < 50 && metrics.peakCells < 500, 'grid bounds: ' + JSON.stringify(metrics));
+		const after = await api<ISmokeExecution>(page, 'execution', [query]);
+		check(active.requestId !== before.requestId && active.requestId === after.requestId && after.state === 'completed', 'large grid query did not complete');
+		sample();
+		const runtimeKiB = Math.max(...samples.map(s => s.runtimeKiB));
+		const rendererKiB = Math.max(...samples.map(s => s.rendererKiB));
+		check(runtimeKiB > 0 && rendererKiB > 0, 'missing RSS samples');
+		if (width === 100) {
+			check(metrics.maxCached < 4000, 'wide result did not trigger the byte budget');
+		}
+		const summary = { width, firstMs, ...metrics, runtimeKiB, rendererKiB };
+		const label = width === 20 ? 'large-grid' : 'wide-grid';
+		writeFileSync(join(evidenceDir, label + '.json'), JSON.stringify({ summary, samples }, null, 2));
+		await page.screenshot({ path: join(evidenceDir, 'screenshots', label + '.png'), scale: 'css', animations: 'disabled' });
+		return JSON.stringify(summary);
+	} finally {
+		clearInterval(timer);
+	}
+}
+
 async function main(): Promise<void> {
 	mkdirSync(join(evidenceDir, 'screenshots'), { recursive: true });
 	mkdirSync(join(evidenceDir, 'fixtures'), { recursive: true });
@@ -621,13 +720,34 @@ async function main(): Promise<void> {
 			await expectResult(page, 'x', '1');
 			const duration = await checkResultsPanel(page, basename(databaseB), 'Rows 1–100');
 			await page.getByRole('button', { name: 'Next Page', exact: true }).click({ timeout: 8_000 });
-			await expectResult(page, 'x', '101');
-			check(await checkResultsPanel(page, basename(databaseB), 'Rows 101–105') === duration, 'paging changed the execution duration');
-			const rows = await texts(page, '.nyala-results-cell');
-			check(rows.length === 5 && rows.at(-1) === '105', 'expected rows 101 to 105');
+			await until('last row in the continuous result', async () => (await texts(page, '.nyala-results-cell')).at(-1) === '105', 8_000);
+			check(await checkResultsPanel(page, basename(databaseB), '105 rows') === duration, 'paging changed the execution duration');
+			const grid = page.locator('.nyala-results-table-container');
+			await grid.evaluate(element => { element.scrollTop = 0; });
+			await expectResult(page, 'x', '1');
+			check((await texts(page, '.nyala-results-cell')).length < 50, 'the grid rendered the full result');
 			check((await api<ISmokeExecution>(page, 'execution', [queryB])).requestId === execution.requestId, 'paging re-executed the query');
-			return '100 rows followed by 5 more on the same execution';
+			return '100 rows followed by 5 more, then back to row 1 on the same execution';
 		});
+
+		await step('N-107 scroll on demand then stop reading the same cursor', async page => {
+			await replaceEditorText(page, 'WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n) SELECT x FROM n;');
+			const before = await api<ISmokeExecution>(page, 'execution', [queryB]);
+			const execution = await executeAndWait(page, queryB, before.requestId, `${modifier}+Enter`);
+			await expectResult(page, 'x', '1');
+			await page.locator('.nyala-results-table-container').evaluate(element => { element.scrollTop = element.scrollHeight; });
+			await page.locator('.nyala-results-status').filter({ hasText: 'Rows 1–600' }).waitFor({ timeout: 10_000 });
+			await page.getByRole('button', { name: 'Stop Reading', exact: true }).click({ timeout: 5_000 });
+			await page.locator('.nyala-results-status').filter({ hasText: 'Reading stopped' }).waitFor({ timeout: 5_000 });
+			check((await texts(page, '.nyala-results-cell')).includes('100'), 'stop discarded the previous viewport');
+			check((await api<ISmokeExecution>(page, 'execution', [queryB])).requestId === execution.requestId, 'scroll re-executed SQL');
+			return 'unbounded source, 600 rows fetched on demand, retained the previous viewport';
+		});
+
+		if (argv.includes('--large-grid')) {
+			await step('N-205 stream 100000 rows by 20 columns through the virtual grid', page => checkLargeGrid(page, launcher, queryB, 20));
+			await step('N-205 enforce byte limits across 100000 rows by 100 columns', page => checkLargeGrid(page, launcher, queryB, 100));
+		}
 
 		await step('B3 cancel a running query and run again', async page => {
 			await replaceEditorText(page, 'WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) SELECT count(*) FROM n;');

@@ -19,17 +19,22 @@
 - [x] **补回归测试。** 覆盖中文文件名、分屏共享文档、保存期间继续输入和双库标签隔离。确认查询标签的布局数据仍不写入 SQL 正文、连接凭据或会话信息。
 - [x] **交付试用。** 已安装 `9b4645267aa`。更新 [N-202 保存约定](../../adr/0007-n202-query-editor-context.md) 和[测试矩阵](15-testing-performance.md)。通过类型检查、查询编辑器测试和隐藏窗口桌面测试后，打包安装，在安装版重复保存与重开步骤，等待试用反馈。
 
-### 当前交付 · N-206 本地草稿
+### 上一轮 · N-206 本地草稿
 
 - [x] 在原生设置提供 `nyala.query.restoreDrafts`，默认关闭，明确明文存储风险。提供清空当前工作区草稿命令。
 - [x] 按工作区隔离。验证分屏共享、写入失败回退、清空后不复现，以及异常退出后恢复最近一次成功写入的正文。恢复不自动绑定或执行 SQL。
 - [x] 安装 macOS arm64 `bba3ea96497`，验证[原项目图标与无文件夹窗口的恢复](15-testing-performance.md)。
-- [ ] **试用反馈。** 验证保存、另存为、重开和草稿清理。待使用者确认后再进入下一轮。
+- [ ] **试用反馈。** 验证保存、另存为、重开和草稿清理。
+
+### 当前交付 · N-107 / N-205 大结果浏览
+
+- [x] **N-107 流式读取。** SQLite 只读游标按页读取。验证取消、超时、空闲及关闭释放资源，补齐超限结果的事务语义测试。
+- [x] **N-205 虚拟表格。** 接入按需读取和有上限的缓存。用 10 万行 × 20 列和 100 列验证滚动到末尾，记录进程内存和可见行列。
+- [ ] **macOS 安装验证。** 打包后复测大结果，安装并验证查询、停止、重新执行、保存与草稿。
+- [ ] **试用反馈。** 用日常查询确认横向滚动、连续读取、停止和缓存回看范围。
 
 ### 随后 · P2 剩余工作
 
-- [ ] **N-107 流式读取。** 用 Rust 游标按页取数。验证取消、超时和关闭时释放资源，补齐超限结果的事务语义测试。
-- [ ] **N-205 虚拟表格。** 接入流式读取和有上限的缓存。用 10 万行 × 20 列验证连续滚动，记录 Rust 与渲染进程的内存峰值。
 - [ ] **N-207 / N-208 整体验收。** 在真实桌面端完成连接、编辑、执行、翻页、取消、重启恢复和重新选库。覆盖键盘、读屏、缩放及明暗主题。
 
 ### 后续阶段 · 分轮验收
@@ -69,7 +74,7 @@
 | N-104 | P0 | N-102 | SQLite Profile/Session connect | connect/close/invalid file 测试 · **Done**（PR #33，squash `195475b84b3`；会话生命周期、无效文件、OS 拒绝、WAL 只读副作用与 capabilities 测试；主线 run `41290936784` 四项必需检查 PASS；见 [ADR 0002](../../adr/0002-rust-runtime-workspace.md)） |
 | N-105 | P0 | N-104 | SQLite metadata | 表/视图/列/permission/refresh · **Done**（PR #37，squash `b9f00ff4326`：`metadata.listObjects` / `metadata.describe`，kinds 过滤、不透明前向 cursor、标识符转义；四项必需检查 PASS；证据见 [ADR 0002](../../adr/0002-rust-runtime-workspace.md#n-105--n-1062026-11-02)） |
 | N-106 | P0 | N-104 | SELECT 1 / errors / query states | 终态、耗时、错误测试 · **Done**（PR #37：`query.execute/getState/cancel`、`result.fetchPage/release`、超时中断、只读拒绝；额度在语句执行前拒绝） |
-| N-107 | P0 | N-106 | ResultHandle + FetchPage/TTL/release | 大结果缓存限额与过期测试 · **部分交付**：句柄、前向分页（受帧上限约束，超预算即提前结束并给 cursor）、TTL 清理与 release 随 PR #37 落地；单行超过一帧由 PR #43（`db514f8837e`）改为在安装句柄时报 `RESOURCE_LIMIT`；TTL 回收有零 TTL 测试；stdio 端到端补上 `connection.close`。**PR A（`fix/p1-sql-correctness`）补齐空 BLOB 保真与失败写入的诚实上报**：`executionRollback` 明确 `rolled_back` / `unknown`，被拒绝的 `INSERT … RETURNING` 不再被谎报为回滚。**合并后加固（`fix/post-merge-safety-closure`）**：`executionRollback` 只在没有语句被允许写时才是 `rolled_back`——先前已提交的写、或脚本自持 `BEGIN…COMMIT` 之后的只读失败，一律 `unknown`。**仍待办**：流式游标与大结果不整段驻留；被拒绝结果的实际回滚能力（需 N-402 的事务所有权），见 ADR 0002 后续项 11、14 |
+| N-107 | P0 | N-106 | ResultHandle + FetchPage/TTL/release | 大结果缓存限额与过期测试 · **部分交付**：句柄、前向分页（受帧上限约束，超预算即提前结束并给 cursor）、TTL 清理与 release 随 PR #37 落地；单行超过一帧由 PR #43（`db514f8837e`）改为在安装句柄时报 `RESOURCE_LIMIT`；TTL 回收有零 TTL 测试；stdio 端到端补上 `connection.close`。**PR A（`fix/p1-sql-correctness`）补齐空 BLOB 保真与失败写入的诚实上报**：`executionRollback` 明确 `rolled_back` / `unknown`，被拒绝的 `INSERT … RETURNING` 不再被谎报为回滚。**合并后加固（`fix/post-merge-safety-closure`）**：`executionRollback` 只在没有语句被允许写时才是 `rolled_back`——先前已提交的写、或脚本自持 `BEGIN…COMMIT` 之后的只读失败，一律 `unknown`。[SQLite 只读流式游标](../../adr/0002-rust-runtime-workspace.md#n-107)已在本机试用。被拒绝结果的实际回滚仍需 N-402 事务所有权 |
 | N-108 | P0 | N-106 | Cancel/Timeout/Runtime killed | Unknown/Cancelled 区分 · **Done**（PR #41，squash `e90619d396b`）：执行移到 per-session worker 线程，`query.cancel` 经 `sqlite3_interrupt` 真实中断运行中的语句；`cancel_requested` 是独立状态与序号，终态由 worker 报告（`cancelled` 或 `completed`）；超时 `QUERY_TIMEOUT`、会话关闭 `QUERY_CANCELLED`、worker 死亡时运行过语句的执行 `unknown`、未开始的 `cancelled`；`tests/cancellation.rs` 在真实进程上覆盖六种情形。证据见 [ADR 0002](../../adr/0002-rust-runtime-workspace.md#n-1082026-11-02) |
 | N-109 | P0 | N-104 | Readonly DB enforced | 尝试实际修改失败 · **Done**（PR #37：DML / DDL / 带副作用的语句由 `SQLITE_OPEN_READONLY` 拒绝，全部 `READ_ONLY_DENIED`；测试证明数据与 schema 未改、同一会话随后仍可读。不以 SQL 正则作为边界） |
 | N-110 | P1 | N-107 | Protocol TS/Rust generated contracts | **Done**（PR #39，squash `113a170be69`）：`scripts/nyala/generate-rpc-contract.ts` 只读 `nyala/rpc/v1/`，生成 `nyalaRuntimeContract.generated.ts` 与 `rust/.../src/contract.rs`；`npm run nyala:check-rpc-generated` 在 CI `Product baseline` 中检出漂移；`error.rs` 的 kind/code/retryable 取自生成表，合同增删 kind 未重新生成即编译失败；两侧各有合同回读测试（Rust `tests/contract.rs` 4 项、TS `nyalaRuntimeContract.test.ts` 3 项）。正/负向样例由既有 `tests/conformance.rs` 与 `nyalaRuntimeProtocol.test.ts` 覆盖 |
@@ -90,8 +95,8 @@
 | N-201 | P0 | N-105,N-005 | Connections Tree | [树节点右键菜单](../../adr/0007-n202-query-editor-context.md)支持连接操作、新建绑定查询和生成 SELECT。 [试用版活动栏](06-ui-ux.md)默认固定数据库、资源管理器、扩展，底部保留管理齿轮并默认隐藏账户入口。升级保留手动布局和账户显示偏好。 加载/错误/Refresh/离线 · **首轮交付**（`feat/p2-connections-foundation`，PR B）：受控 IPC 桥（六命令白名单、Main 侧参数校验、按窗口绑定）、Profile/Session/Generation 身份、`WorkbenchAsyncDataTree` 的 Connections 视图（连接/断开/刷新/展开表列/`lost` 状态）。未做：profile 删除与编辑、catalog 分页加载更多、桌面原生 E2E；见 [ADR 0006](../../adr/0006-p2-workbench-runtime-bridge.md)。**合并后加固**（`fix/post-merge-safety-closure`）：Profile 身份改为 `p_<uuid>` 并与路径去重分离、连接尝试计数器（重叠 connect / connect 期间 disconnect / catalog 失败不再泄漏 session）、`executionRollback` 不再被只读失败覆盖；浏览器套件从占位断言改为真实 Connections 树（18 passing） |
 | N-202 | P0 | N-106,N-005 | Query EditorInput + Context | [查询标签](06-ui-ux.md)按窗口编号，生成 SELECT 时显示表名或视图名。两 Tab 不串 profile/session · **首轮交付**（`feat/n202-query-editor-context`，Draft PR）：原生 `EditorInput`/`EditorPane`（`AbstractTextCodeEditor` + Monaco）、每个查询一个 `NyalaQueryContext`（`queryId`/`profileId`/`sessionId`/`sessionGeneration`/`runtimeGeneration`/`readOnly`/`defaultDatabase`/`defaultSchema`）、`nyala-query://local/<queryId>`（不含路径/连接串/凭据）、`Nyala: New Query` 与显式 `Nyala: Change Query Connection`；运行时换代、Profile 断开或被重连都会解除绑定且不自动改绑。切换连接期间（`switching`）没有执行目标，切换失败不回退旧连接，只有最新一次选择能生效。同一 `queryId` 的多个 Input 通过 `NyalaQueryDocument` 共享文本与上下文（引用计数，最后一个关闭才销毁）；本地试用分支已接入手动保存和重开文件。未关联文件的标签仅序列化 `queryId`。可选本地草稿待交付。见 [ADR 0007](../../adr/0007-n202-query-editor-context.md) |
 | N-203 | P0 | N-202 | Commands & Keybindings | **实现完成（Draft PR #51）**：选区/当前语句/全文三种模式；`Ctrl/Cmd+Enter` 选区优先否则当前语句，`Shift+Ctrl/Cmd+Enter` 全文；多语句选区明确拒绝并指向 Execute Script；SQL-aware 分割含 SQLite Trigger；执行快照在第一个 `await` 前冻结；`canExecute()` 门禁；按 `ExecutionId` 取消/校准，取消回复不覆盖权威状态；结果租约与每窗口上限；Main 进程白名单、参数与回复校验，`sent`/`answered` 区分未执行与未知；见 [ADR 0008](../../adr/0008-n203-query-execution.md) 与 [实施拆分](32-n203-execution-plan.md) |
-| N-204 | P0 | N-107 | Basic Result Panel | [SQLite 只读试用](../../adr/0009-sqlite-preview.md)默认固定 SQL Results 和 Output。结果标题已显示连接名、行数或分页范围、运行时耗时。Output 默认显示 Nyala Runtime，可通过 Show All Logs... 选择其他通道。待使用者确认，N-107 的完整流式读取仍待交付 |
-| N-205 | P0 | N-204 | Virtualized Grid + Byte Cache | 100k×20 浏览不全 DOM |
+| N-204 | P0 | N-107 | Basic Result Panel | [SQLite 只读试用](../../adr/0009-sqlite-preview.md)默认固定 SQL Results 和 Output。结果标题已显示连接名、行数或分页范围、运行时耗时。Output 默认显示 Nyala Runtime，可通过 Show All Logs... 选择其他通道。大结果浏览见 N-205 |
+| N-205 | P0 | N-204 | Virtualized Grid + Byte Cache | [本机试用](11-result-grid.md)，10 万行 × 20 / 100 列的按需加载、虚拟行列和有界缓存 |
 | N-206 | P0 | N-202 | SQL 文件保存与可选草稿 | [分两轮验收](#todo)。手动保存失败保留修改，重开后手动选库。草稿默认关闭，可恢复和清空，无自动重放 |
 | N-207 | P0 | N-201..206 | SQLite Desktop E2E | 连接→编辑→执行→结果→重启 |
 | N-208 | P1 | N-203 | Connection UI accessibility | [Light 2026 默认主题](06-ui-ux.md)已验证。键盘、屏读、缩放与其他主题仍待全面验证 |

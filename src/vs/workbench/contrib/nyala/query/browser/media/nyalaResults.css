@@ -8,7 +8,7 @@
 	flex-direction: column;
 	box-sizing: border-box;
 	height: 100%;
-	overflow: auto;
+	overflow: hidden;
 	padding: 8px 12px;
 	color: var(--vscode-foreground);
 	background: var(--vscode-panel-background);
@@ -19,6 +19,7 @@
 	align-items: center;
 	gap: 8px;
 	min-height: 24px;
+	flex-shrink: 0;
 	margin-bottom: 6px;
 	color: var(--vscode-descriptionForeground);
 }
@@ -55,6 +56,9 @@
 
 .nyala-results-table-container {
 	min-height: 30px;
+	flex: 1;
+	overflow-anchor: none;
+	overscroll-behavior: contain;
 	user-select: text;
 	-webkit-user-select: text;
 	overflow: auto;
@@ -68,28 +72,53 @@
 }
 
 .nyala-results-table {
-	border-collapse: collapse;
+	position: relative;
 	min-width: 100%;
 	font: inherit;
+	font-variant-numeric: tabular-nums;
 	white-space: pre;
 }
 
-.nyala-results-column {
+.nyala-results-header,
+.nyala-results-row {
+	position: absolute;
+	width: 100%;
+	height: var(--nyala-row-height);
+}
+
+.nyala-results-header {
 	position: sticky;
 	top: 0;
-	z-index: 1;
-	padding: 4px 12px;
-	text-align: left;
-	font-weight: var(--vscode-fontWeight-semiBold);
-	border-right: 1px solid var(--vscode-editorWidget-border);
+	z-index: 2;
 	background: var(--vscode-editorWidget-background);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.nyala-results-column,
+.nyala-results-cell,
+.nyala-results-index {
+	position: absolute;
+	top: 0;
+	box-sizing: border-box;
+	width: var(--nyala-column-width);
+	height: var(--nyala-row-height);
+	line-height: calc(var(--nyala-row-height) - 1px);
+	padding: 0 12px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	border-right: 1px solid var(--vscode-editorWidget-border);
 	border-bottom: 1px solid var(--vscode-editorWidget-border);
 }
 
-.nyala-results-cell {
-	padding: 4px 12px;
-	border-right: 1px solid var(--vscode-editorWidget-border);
-	border-bottom: 1px solid var(--vscode-editorWidget-border);
+.nyala-results-index {
+	position: sticky;
+	left: 0;
+	z-index: 1;
+	width: var(--nyala-gutter);
+	color: var(--vscode-descriptionForeground);
+	background: var(--vscode-editorWidget-background);
+	text-align: right;
+	user-select: none;
 }
 
 .nyala-results-row:hover .nyala-results-cell {

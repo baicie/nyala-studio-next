@@ -17,7 +17,7 @@ import { IInstantiationService } from '../../../../../platform/instantiation/com
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
-import { NyalaCell } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeContract.generated.js';
+import { NyalaResultsGrid } from './nyalaResultsGrid.js';
 import { IViewDescriptorService } from '../../../../common/views.js';
 import { ViewPane } from '../../../../browser/parts/views/viewPane.js';
 import { IViewletViewOptions } from '../../../../browser/parts/views/viewsViewlet.js';
@@ -30,6 +30,9 @@ export class NyalaResultsView extends ViewPane {
 	static readonly ID = NYALA_RESULTS_VIEW_ID;
 
 	private content: HTMLElement | undefined;
+	private summary: HTMLElement | undefined;
+	private grid: NyalaResultsGrid | undefined;
+	private displayedResult: string | undefined;
 	private readonly controls = this._register(new DisposableStore());
 
 	constructor(
@@ -52,18 +55,26 @@ export class NyalaResultsView extends ViewPane {
 		super.renderBody(container);
 		const root = append(container, $('.nyala-results'));
 		this.content = root;
+		this.summary = append(root, $('.nyala-results-summary'));
+		this.grid = this._register(new NyalaResultsGrid(root, () => this.resultsService.nextPage()));
 		this._register(this.resultsService.onDidChange(() => this.update()));
 		this.update();
 	}
 
 	private update(): void {
-		const root = this.content;
+		const root = this.summary;
 		if (!root) {
 			return;
 		}
 		const state = this.resultsService.active;
 		const title = state.connectionName || localize('nyala.results.name', 'Results');
 		this.updateTitle(state.connectionName ? localize('nyala.results.title', 'Results — {0}', state.connectionName) : title);
+		this.grid?.update(state, title);
+		if (state.phase === 'loading' && state.rows.length && state.resultId === this.displayedResult) {
+			// Keep the toolbar and its focus stable during an automatic page request.
+			return;
+		}
+		this.displayedResult = state.resultId;
 		this.controls.clear();
 		clearNode(root);
 
@@ -78,17 +89,21 @@ export class NyalaResultsView extends ViewPane {
 		source.title = title;
 		const status = append(toolbar, $('span.nyala-results-status'));
 		status.setAttribute('role', 'status');
+		if (state.hasMore || state.rowOffset) {
+			status.title = localize('nyala.results.window', 'The range shows the rows still available to scroll back to. The time measures initial execution. Run the query again to start over.');
+		}
 		const summary = statusText(state);
-		status.textContent = state.phase === 'ready' && state.elapsedMs !== undefined
+		status.textContent = (state.phase === 'ready' || state.phase === 'stopped') && state.elapsedMs !== undefined
 			? localize('nyala.results.timedSummary', '· {0} · {1} ms', summary, state.elapsedMs)
 			: localize('nyala.results.summary', '· {0}', summary);
 		if (state.message) {
 			append(root, $('p.nyala-results-message')).textContent = state.message;
 		}
 		if (state.canCancel) {
-			this.button(toolbar, localize('nyala.results.cancel', 'Cancel Query'), () => this.resultsService.cancelActive());
+			const label = state.resultId ? localize('nyala.results.stop', 'Stop Reading') : localize('nyala.results.cancel', 'Cancel Query');
+			this.button(toolbar, label, () => this.resultsService.cancelActive());
 		}
-		if (state.phase !== 'ready') {
+		if (state.phase !== 'ready' && state.phase !== 'stopped') {
 			return;
 		}
 		if (state.resultCount && state.resultIndex && state.resultCount > 1) {
@@ -98,37 +113,9 @@ export class NyalaResultsView extends ViewPane {
 			}
 		}
 		if (state.hasMore) {
-			this.button(toolbar, localize('nyala.results.nextPage', 'Next Page'), () => this.resultsService.nextPage());
+			this.button(toolbar, localize('nyala.results.nextPage', 'Next Page'), () => this.grid?.nextPage());
 		}
-		const scroller = append(root, $('.nyala-results-table-container'));
-		scroller.tabIndex = 0;
-		const table = append(scroller, $('table.nyala-results-table'));
-		table.setAttribute('aria-label', title);
-		const head = append(table, $('thead'));
-		const headRow = append(head, $('tr'));
-		for (const column of state.columns) {
-			const cell = append(headRow, $('th.nyala-results-column'));
-			cell.setAttribute('scope', 'col');
-			cell.textContent = column.name;
-			cell.title = column.nativeType;
-			cell.setAttribute('aria-label', localize('nyala.results.column', 'Column {0}, {1}, {2}', column.ordinal + 1, column.name, column.nativeType));
-		}
-		const body = append(table, $('tbody'));
-		for (const row of state.rows) {
-			const rowElement = append(body, $('tr.nyala-results-row'));
-			for (let index = 0; index < state.columns.length; index++) {
-				const cell = append(rowElement, $('td.nyala-results-cell'));
-				const value = row[state.columns[index].ordinal];
-				cell.textContent = value ? cellText(value) : '';
-				if (value?.type === 'string' && value.value.length === 0) {
-					cell.setAttribute('aria-label', localize('nyala.results.emptyString', 'Empty string'));
-				}
-				if (value?.type === 'null') {
-					cell.classList.add('nyala-results-null');
-				}
-			}
-		}
-		if (state.rows.length === 0) {
+		if (state.phase === 'ready' && state.rows.length === 0) {
 			append(root, $('p.nyala-results-empty-rows')).textContent = localize('nyala.results.noRows', 'The query returned no rows.');
 		}
 	}
@@ -151,9 +138,15 @@ function statusText(state: INyalaQueryResultsState): string {
 		case 'running': return localize('nyala.results.running', 'Running query…');
 		case 'cancelling': return localize('nyala.results.cancelling', 'Cancellation requested…');
 		case 'loading': return localize('nyala.results.loading', 'Loading rows…');
+		case 'stopped': return state.rows.length
+			? localize('nyala.results.stoppedAt', 'Rows {0}–{1} · Reading stopped', state.rowOffset + 1, state.rowOffset + state.rows.length)
+			: localize('nyala.results.stopped', 'Reading stopped');
 		case 'ready': {
 			const end = state.rowOffset + state.rows.length;
-			if (state.rowOffset || state.hasMore) {
+			if (state.rowOffset && !state.hasMore && !state.message) {
+				return localize('nyala.results.lastRows', 'Rows {0}–{1} · End', state.rowOffset + 1, end);
+			}
+			if (state.rowOffset || state.hasMore || state.message) {
 				return localize('nyala.results.range', 'Rows {0}–{1}', state.rowOffset + 1, end);
 			}
 			return end === 1 ? localize('nyala.results.one', '1 row') : localize('nyala.results.total', '{0} rows', end);
@@ -164,19 +157,5 @@ function statusText(state: INyalaQueryResultsState): string {
 		case 'unknown': return localize('nyala.results.unknown', 'The query outcome is unknown.');
 		case 'unavailable': return localize('nyala.results.unavailable', 'The result is unavailable.');
 		default: return localize('nyala.results.empty', 'Run a query to see its result here.');
-	}
-}
-
-export function cellText(cell: NyalaCell): string {
-	switch (cell.type) {
-		case 'null': return 'NULL';
-		case 'bool': return cell.value ? 'true' : 'false';
-		case 'int64':
-		case 'decimal': return cell.text;
-		case 'float64': return String(cell.value);
-		case 'string': return cell.value;
-		case 'timestampTz':
-		case 'date': return cell.iso;
-		case 'bytes': return `<bytes:${cell.encoding}:${cell.data.length}>`;
 	}
 }

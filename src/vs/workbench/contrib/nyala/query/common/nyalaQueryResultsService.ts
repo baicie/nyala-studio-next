@@ -3,9 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-// The window-level owner of a bounded result page (N-204). It follows the most recently focused
-// Nyala query, but the lease and page belong to the query, not to a view: two split views of the
-// same query therefore share one acquisition and one page request.
+// One forward-only read and a bounded display window per query. Split editors share both.
 //
 // Only the execution service may touch the runtime. This model acquires a result lease, reads one
 // page at a time, and disposes the lease when the query closes, the result is replaced by a rerun, the
@@ -29,6 +27,7 @@ export type NyalaResultsPhase =
 	| 'cancelling'
 	| 'loading'
 	| 'ready'
+	| 'stopped'
 	| 'completed'
 	| 'failed'
 	| 'cancelled'
@@ -43,6 +42,7 @@ export interface INyalaResultColumn {
 
 export interface INyalaQueryResultsState {
 	readonly queryId: string | undefined;
+	readonly resultId: string | undefined;
 	readonly elapsedMs: number | undefined;
 	readonly connectionName: string | undefined;
 	readonly phase: NyalaResultsPhase;
@@ -70,8 +70,27 @@ export interface INyalaQueryResultsService {
 	get(queryId: string): INyalaQueryResultsState | undefined;
 }
 
-const PAGE_LIMIT = 100;
+const FIRST_PAGE_ROWS = 100;
+const NEXT_PAGE_ROWS = 500;
+const MAX_ROWS = 4000;
+const MAX_BYTES = 16 * 1024 * 1024;
 const MAX_QUERY_ENTRIES = 2;
+
+// Charge both fixed cell overhead and UTF-16 payload, without serializing or copying values.
+function rowBytes(row: readonly NyalaCell[]): number {
+	let bytes = 32 + row.length * 64;
+	for (const cell of row) {
+		switch (cell.type) {
+			case 'string': bytes += cell.value.length * 2; break;
+			case 'int64':
+			case 'decimal': bytes += cell.text.length * 2; break;
+			case 'timestampTz':
+			case 'date': bytes += cell.iso.length * 2; break;
+			case 'bytes': bytes += cell.data.length * 2; break;
+		}
+	}
+	return bytes;
+}
 
 interface IQueryEntry {
 	readonly queryId: string;
@@ -86,6 +105,7 @@ interface IQueryEntry {
 	phase: NyalaResultsPhase;
 	columns: readonly INyalaResultColumn[];
 	rows: readonly (readonly NyalaCell[])[];
+	bytes: number;
 	nextCursor: string | null;
 	rowOffset: number;
 	resultIndex: number;
@@ -189,6 +209,7 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 				phase: phaseForState(record.state),
 				columns: [],
 				rows: [],
+				bytes: 0,
 				nextCursor: null,
 				rowOffset: 0,
 				resultIndex: 0,
@@ -243,6 +264,15 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 
 	async cancelActive(): Promise<void> {
 		const entry = this.activeEntry;
+		if (entry?.lease && (entry.phase === 'loading' || entry.nextCursor !== null)) {
+			// Execution already handed off a cursor. Release that iterator, never cancel a
+			// different statement that may now be running on the same session.
+			this.endRead(entry);
+			entry.phase = 'stopped';
+			entry.rowCountEstimate = undefined;
+			this._onDidChange.fire();
+			return;
+		}
 		if (entry?.phase !== 'running' || !entry.executionId) {
 			return;
 		}
@@ -263,7 +293,7 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 
 	nextResult(): void {
 		const entry = this.activeEntry;
-		if (entry?.phase !== 'ready' || !entry.executionId) {
+		if (!entry?.executionId || (entry.phase !== 'ready' && entry.phase !== 'stopped')) {
 			return;
 		}
 		const resultId = this.executionService.getExecution(entry.queryId)?.resultIds[entry.resultIndex + 1];
@@ -298,23 +328,48 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 
 	private async loadPage(entry: IQueryEntry, lease: INyalaResultLease, version: number, cursor: string | null): Promise<void> {
 		try {
-			const page = await this.executionService.fetchPage(lease, cursor, PAGE_LIMIT);
+			const page = await this.executionService.fetchPage(lease, cursor, cursor === null ? FIRST_PAGE_ROWS : NEXT_PAGE_ROWS);
 			if (!this.isCurrent(entry, lease, version)) {
 				return;
 			}
-			entry.rowOffset += entry.rows.length;
-			entry.columns = page.columns;
-			entry.rows = page.rows;
+			if (page.hasMore && (!page.nextCursor || page.nextCursor === cursor || !page.rows.length)) {
+				throw new Error(localize('nyala.results.cursor', 'The result cursor did not advance.'));
+			}
+			if (cursor === null) {
+				entry.columns = page.columns;
+			} else if (page.columns.length !== entry.columns.length || page.columns.some((column, index) =>
+				column.ordinal !== entry.columns[index].ordinal || column.name !== entry.columns[index].name)) {
+				throw new Error(localize('nyala.results.changed', 'The result columns changed during reading.'));
+			}
+			const rows = entry.rows.concat(page.rows);
+			let bytes = entry.bytes;
+			for (const row of page.rows) {
+				const size = rowBytes(row);
+				if (size > MAX_BYTES) {
+					throw new Error(localize('nyala.results.rowTooLarge', 'A row exceeds the result display budget.'));
+				}
+				bytes += size;
+			}
+			let evicted = 0;
+			while (rows.length - evicted > MAX_ROWS || bytes > MAX_BYTES) {
+				bytes -= rowBytes(rows[evicted++]);
+			}
+			entry.rows = evicted ? rows.slice(evicted) : rows;
+			entry.rowOffset += evicted;
+			entry.bytes = bytes;
 			entry.nextCursor = page.hasMore ? page.nextCursor : null;
-			entry.rowCountEstimate = page.rowCountEstimate;
+			entry.rowCountEstimate = page.hasMore ? page.rowCountEstimate : entry.rowOffset + entry.rows.length;
 			entry.phase = 'ready';
 			entry.message = undefined;
+			if (!page.hasMore) {
+				this.endRead(entry);
+			}
 		} catch (error) {
 			if (!this.isCurrent(entry, lease, version)) {
 				return;
 			}
-			this.disposeLease(entry);
-			entry.phase = 'unavailable';
+			this.endRead(entry);
+			entry.phase = entry.rows.length ? 'ready' : 'unavailable';
 			entry.message = error instanceof Error ? error.message : String(error);
 		}
 		this._onDidChange.fire();
@@ -381,13 +436,20 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 		this.entries.delete(candidate);
 	}
 
-	private disposeLease(entry: IQueryEntry): void {
+	private endRead(entry: IQueryEntry): void {
+		entry.version++;
 		const lease = entry.lease;
 		entry.lease = undefined;
-		entry.columns = [];
-		entry.rows = [];
 		entry.nextCursor = null;
 		lease?.dispose();
+	}
+
+	private disposeLease(entry: IQueryEntry): void {
+		this.endRead(entry);
+		entry.columns = [];
+		entry.rows = [];
+		entry.bytes = 0;
+		entry.rowOffset = 0;
 	}
 
 	override dispose(): void {
@@ -402,6 +464,7 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 function stateOf(entry: IQueryEntry): INyalaQueryResultsState {
 	return {
 		queryId: entry.queryId,
+		resultId: entry.resultId,
 		elapsedMs: entry.elapsedMs,
 		connectionName: entry.connectionName,
 		phase: entry.phase,
@@ -409,7 +472,7 @@ function stateOf(entry: IQueryEntry): INyalaQueryResultsState {
 		rows: entry.rows,
 		hasMore: entry.nextCursor !== null,
 		rowOffset: entry.rowOffset,
-		canCancel: entry.phase === 'running' && !!entry.executionId,
+		canCancel: (entry.phase === 'running' && !!entry.executionId) || !!entry.lease,
 		rowCountEstimate: entry.rowCountEstimate,
 		message: entry.message,
 		resultIndex: entry.resultCount > 0 ? entry.resultIndex + 1 : undefined,
@@ -420,6 +483,7 @@ function stateOf(entry: IQueryEntry): INyalaQueryResultsState {
 function emptyState(queryId: string | undefined, connectionName: string | undefined): INyalaQueryResultsState {
 	return {
 		queryId,
+		resultId: undefined,
 		elapsedMs: undefined,
 		connectionName,
 		phase: 'empty',

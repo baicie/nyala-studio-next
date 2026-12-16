@@ -33,6 +33,9 @@
 | Rust debug 构建、客户端增量构建及类型检查、冒烟脚本类型检查 | PASS |
 | Nyala 单元与集成测试 | PASS，Node 262 项，Chromium 58 项 |
 | [Electron 实库冒烟](../../../scripts/nyala/smoke-sqlite.ts) | PASS，11/11。双库绑定互不干扰，选区、当前语句、脚本与无效选区，100 + 5 行同次执行翻页，取消后重查 NULL 和 int64，重载重连，日志无 Nyala 错误 |
+| N-107 [SQLite 流式游标](../../adr/0002-rust-runtime-workspace.md#n-107) | PASS，Rust workspace 180 项，fmt、Clippy、RPC 校验与生成物一致性。标准输入输出读完 100,003 行，覆盖旧游标重放、取消、超时、空闲释放读锁和写语句超限 |
+| N-205 [虚拟表格](11-result-grid.md) | PASS，客户端与冒烟脚本类型检查、6 个文件 lint、Nyala Chromium 256 项。覆盖连续取数、移出缓存后滚动定位、过期响应、停止读取和横向虚拟列 |
+| 大结果开发版 | PASS，隐藏窗口 30/30。无限递归查询读取 600 行后停止。10 万行 × 20 / 100 列分别读取 201 / 501 批，滚动至右下角，缓存行数峰值分别为 4,000 / 2,341。窗口未显示、未抢焦点 |
 | [活动栏](06-ui-ux.md) | PASS，Chromium 61 项。全新配置和旧版默认布局的 Electron 开发构建分别通过 12/12 项，含初次显示、图标顺序、重载检查。单测覆盖自定义布局、额外扩展与窗口覆盖 |
 | [账户入口](06-ui-ux.md) | PASS，Nyala Chromium 232 项，覆盖新配置、已迁移布局与手动恢复。Electron 开发版 SQLite 17/17，启动和重载后均只显示管理齿轮。另在隐藏窗口中验证右键勾选 Accounts、重载后仍显示、再次隐藏 |
 | [底部面板与结果标题](../../adr/0009-sqlite-preview.md) | PASS，Nyala Chromium 235 项，覆盖面板顺序、旧布局迁移、自定义布局、执行耗时和重新执行。Electron 开发版 SQLite 17/17，另用隐藏窗口检查 4/4，覆盖首次打开、7 行结果、切到 Output 再返回。分页 1–100 和 101–105 保留同一执行耗时 |

@@ -254,9 +254,69 @@ suite('Nyala query results service', () => {
 		await executionService.pages[1].complete(page('2'));
 		await flush();
 		model.nextPage();
-		assert.strictEqual(model.active.rowOffset, 1);
-		assert.deepStrictEqual(model.active.rows, page('2').rows);
+		assert.strictEqual(model.active.rowOffset, 0);
+		assert.deepStrictEqual(model.active.rows, [...page('1').rows, ...page('2').rows]);
+		assert.ok(executionService.leases[0].isDisposed);
 		assert.strictEqual(executionService.pages.length, 2);
+	});
+
+	test('the read window discards old rows by row count while keeping absolute positions', async () => {
+		editorService.setActive(input('q_1'));
+		const model = createModel();
+		executionService.fire(execution('q_1', 'rq_1', ['rs_1']));
+		for (let batch = 0; batch < 10; batch++) {
+			const rows = Array.from({ length: 500 }, (_, index) => page(String(batch * 500 + index)).rows[0]);
+			await executionService.pages[batch].complete({ ...page('0'), rows, hasMore: true, nextCursor: String(batch) });
+			await flush();
+			assert.strictEqual(model.active.rows.length + model.active.rowOffset, (batch + 1) * 500);
+			assert.ok(model.active.rows.length <= 4000);
+			model.nextPage();
+		}
+		assert.strictEqual(model.active.rowOffset, 1000);
+		assert.deepStrictEqual(model.active.rows[0], page('1000').rows[0]);
+		await model.cancelActive();
+		await executionService.pages[10].complete(page('late'));
+		await flush();
+		assert.ok(executionService.leases[0].isDisposed);
+		assert.deepStrictEqual(model.active.rows.at(-1), page('4999').rows[0]);
+		assert.strictEqual(model.active.phase, 'stopped');
+		assert.ok(!model.active.hasMore);
+		assert.strictEqual(executionService.cancellations.length, 0);
+	});
+
+	test('byte eviction and a failed continuation preserve the last readable rows', async () => {
+		editorService.setActive(input('q_1'));
+		const model = createModel();
+		executionService.fire(execution('q_1', 'rq_1', ['rs_1']));
+		const text = 'a'.repeat(512 * 1024);
+		for (let batch = 0; batch < 20; batch++) {
+			await executionService.pages[batch].complete({ ...page('0'), rows: [[{ type: 'string', value: text }]], hasMore: true, nextCursor: String(batch) });
+			await flush();
+			model.nextPage();
+		}
+		await executionService.pages[20].error(new Error('Result expired'));
+		await flush();
+		assert.ok(model.active.rowOffset > 0);
+		assert.strictEqual(model.active.rows.length + model.active.rowOffset, 20);
+		assert.ok(model.active.rows.length > 0);
+		assert.strictEqual(model.active.message, 'Result expired');
+		assert.ok(!model.active.hasMore);
+		assert.ok(executionService.leases[0].isDisposed);
+	});
+
+	test('a non-advancing page ends the read instead of creating a fetch loop', async () => {
+		editorService.setActive(input('q_1'));
+		const model = createModel();
+		executionService.fire(execution('q_1', 'rq_1', ['rs_1']));
+		await executionService.pages[0].complete({ ...page('1'), hasMore: true, nextCursor: 'opaque' });
+		await flush();
+		model.nextPage();
+		await executionService.pages[1].complete({ ...page('2'), hasMore: true, nextCursor: 'opaque' });
+		await flush();
+		model.nextPage();
+		assert.strictEqual(executionService.pages.length, 2);
+		assert.deepStrictEqual(model.active.rows, page('1').rows);
+		assert.ok(model.active.message);
 	});
 
 	test('changing result sets disposes the previous lease and resets the cursor', async () => {
