@@ -2,7 +2,7 @@
 
 ## 2026-12-16 · 1.143.0 → 1.151.0
 
-`sync/code-oss-1.151.0` 从 `nyala/main` 直接合入 [Code OSS 1.151.0](https://github.com/microsoft/vscode/releases/tag/1.151.0)，保留两个父提交。版本依据见[上游发布说明](https://code.visualstudio.com/updates/v1_151)。SQLite 闭环期间主线仍按[同步流程](../docs/nyala-kickoff/docs/26-branching-and-upstream-sync.md)冻结，以下结论仅针对本地同步分支。
+`sync/code-oss-1.151.0` 从 `nyala/main` 直接合入 [Code OSS 1.151.0](https://github.com/microsoft/vscode/releases/tag/1.151.0)，保留两个父提交。版本依据见[上游发布说明](https://code.visualstudio.com/updates/v1_151)。本次同步按维护者要求通过 [PR #53](https://github.com/baicie/nyala-studio-next/pull/53) 交付，日常版本策略仍见[同步流程](../docs/nyala-kickoff/docs/26-branching-and-upstream-sync.md)。
 
 | 项目 | 同步前 | 同步后 |
 |---|---|---|
@@ -12,7 +12,7 @@
 | 包管理器 | npm 11.16.0 | pnpm 12.26.0 |
 | 产品版本 / 补丁数 | 0.0.1-dev.0 / 80 | 0.0.1-dev.0 / 89 |
 
-首父及回滚点为 `4769913eab4b47b9a392e271c56c4db56722c00b`。合入前可直接继续使用原主线。合入后若需回退，在新分支用 `git revert -m 1 <同步合并提交>` 并走评审，按旧基线重装依赖。未修改 Rust、SQL 协议或用户数据。
+首父及回滚点为 `4769913eab4b47b9a392e271c56c4db56722c00b`。合入前可直接继续使用原主线。合入后若需回退，在新分支用 `git revert -m 1 <同步合并提交>` 并走评审，按旧基线重装依赖。未修改运行时行为、SQL 协议或用户数据。
 
 ### 工具链与服务边界
 
@@ -216,12 +216,18 @@ src/vs/workbench/test/browser/parts/titlebar/commandCenterLabel.test.ts
 | PASS | `node --experimental-strip-types scripts/nyala/smoke-electron.ts` | 17/17，含连接侧栏、Markdown Webview、两次重载、认证和外连检查。 |
 | PASS | `node --experimental-strip-types scripts/nyala/smoke-runtime.ts` | 5/5，含真实进程握手、崩溃重启、窗口重载和退出清理。 |
 | PASS | `pnpm run gulp node`，再运行 `pnpm run smoketest --web --browser chromium --headless --skip-stable-build --test-repo <临时目录> --fail-zero -g 'Preferences turns off editor line numbers\|Settings editor shows a modified indicator'` | 两项设置交互通过。 |
-| PASS | 在 `rust/` 运行 `cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo build --workspace --locked` | 未改 Rust 源码。 |
+| PASS | 在 `rust/` 运行 `cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo build --workspace --locked` | 首轮使用 Rust 1.96.0，CI 复核见下。 |
 | FAIL | 首次 `cargo test --workspace --locked -j 3` | `a_cancel_reaches_a_running_statement_through_the_request_loop` 返回 failed，预期 cancelled。保留为间歇性风险。 |
 | PASS | `cargo test --workspace --locked -j 2 -- --test-threads=1`，再用 `-j 2` 正常并行重跑 | 两次均通过 177 项。另用 `--lib server::tests::a_cancel_reaches_a_running_statement_through_the_request_loop -- --exact` 连跑 10 次均通过。 |
 | PASS | 两个干净目录按 `.github/workflows/nyala-ci.yml` 分别安装测试和客户端依赖 | 通过冻结安装、快速构建、Node 152 项、Chromium 48 项、客户端类型检查、定向 oxlint 和全仓 hygiene（16,262 个文件）。 |
-| NOT RUN | Windows / Linux 原生回归、打包签名、远程 CI | 仅有本地 macOS 环境，未推送。 |
+| NOT RUN | Windows / Linux 原生桌面回归、打包签名 | 桌面验证在本地 macOS 上执行。 |
 | NOT RUN | 全量上游单测、真实凭据和主动登录 | 本轮覆盖同步相关套件，使用隔离凭据。 |
+
+### PR #53 复核
+
+- FAIL · [首次 Linux CI](https://github.com/baicie/nyala-studio-next/actions/runs/49725148677) 的产品、客户端和 Node 检查通过。Rust 1.100.1 的 rustfmt 1.11 要求拆分 `worker.rs` 中的匹配项。按该版本换行，去掉空白后代码相同。旧 rustfmt 1.9 会给出相反格式。
+- FAIL · 格式修改后的本地复跑中，取消用例在 `wait_report` 等待超过 60 秒，人工停止该轮。若执行回复已带 `running`，再次等待会错过发送取消请求的时机。两个测试现在先读取回复中的通知，必要时再等待。仍断言运行和取消状态。此问题与首次返回 failed 的现象分开记录。
+- PASS · 本地在 `rust/` 使用 `cargo +1.100.0 fmt --all --check`、`cargo +1.100.0 clippy --workspace --all-targets --locked -- -D warnings`、`cargo +1.100.0 test --workspace --locked` 复核。177 项通过，两个相关测试额外连续通过 30 轮。最终 Linux 结果见 [PR 检查](https://github.com/baicie/nyala-studio-next/pull/53/checks)。
 
 ---
 

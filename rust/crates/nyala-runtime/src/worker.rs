@@ -157,8 +157,10 @@ impl Request {
 				key.as_str(),
 				"sessionId"
 					| "sessionGeneration"
-					| "sql" | "mode"
-					| "timeoutMs" | "maxInitialRows"
+					| "sql"
+					| "mode"
+					| "timeoutMs"
+					| "maxInitialRows"
 					| "cancelTokenId"
 			) {
 				return Err(invalid("unexpected query.execute parameter"));
