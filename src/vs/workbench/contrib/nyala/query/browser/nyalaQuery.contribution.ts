@@ -12,6 +12,7 @@
 // lands on an empty, unbound tab: the binding is an explicit user action (`Nyala: Change Query
 // Connection`), and the SQL body is never written to the layout (ADR 0007, section 6).
 
+import { Disposable, DisposableMap, DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { EditorPaneDescriptor, IEditorPaneRegistry } from '../../../../browser/editor.js';
@@ -22,13 +23,17 @@ import { IEditorService } from '../../../../services/editor/common/editorService
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
 import { InstantiationType, registerSingleton } from '../../../../../platform/instantiation/common/extensions.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
-import { Action2, MenuRegistry, registerAction2 } from '../../../../../platform/actions/common/actions.js';
+import { Action2, MenuId, MenuRegistry, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
-import { MenuId } from '../../../../../platform/actions/common/actions.js';
+import { ITextModel } from '../../../../../editor/common/model.js';
+import { IModelService } from '../../../../../editor/common/services/model.js';
+import { ITextModelService } from '../../../../../editor/common/services/resolverService.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IQuickInputService, IQuickPickItem } from '../../../../../platform/quickinput/common/quickInput.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { localize, localize2 } from '../../../../../nls.js';
+import { Codicon } from '../../../../../base/common/codicons.js';
+import { NYALA_CONNECTIONS_VIEW_ID } from '../../bootstrap/browser/nyalaConnectionsView.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
 import { INyalaConnectionService } from '../../connections/common/nyalaConnectionService.js';
 import { INyalaQueryContextService } from '../common/nyalaQueryContext.js';
@@ -39,6 +44,8 @@ import { NYALA_QUERY_SCHEME, nyalaQueryResource, queryIdOf } from '../common/nya
 import { NyalaQueryEditorPane } from './nyalaQueryEditorPane.js';
 // The execution commands register themselves; this import keeps them in the same contribution.
 import './nyalaQueryExecution.contribution.js';
+import './nyalaQuerySmoke.contribution.js';
+import './nyalaResults.contribution.js';
 
 export const NYALA_NEW_QUERY_COMMAND_ID = 'nyala.query.new';
 export const NYALA_CHANGE_CONNECTION_COMMAND_ID = 'nyala.query.changeConnection';
@@ -93,16 +100,47 @@ Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory).registerEdit
 	NyalaQueryEditorSerializer
 );
 
-class NyalaQueryEditorResolverContribution implements IWorkbenchContribution {
+class NyalaQueryEditorResolverContribution extends Disposable implements IWorkbenchContribution {
 
 	static readonly ID = 'workbench.contrib.nyalaQueryEditorResolver';
 
 	constructor(
 		@IEditorResolverService editorResolverService: IEditorResolverService,
+		@ITextModelService textModelService: ITextModelService,
+		@IModelService modelService: IModelService,
+		@ILogService logService: ILogService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 	) {
-		editorResolverService.registerEditor(
-			`${NYALA_QUERY_SCHEME}://local/**`,
+		super();
+		// Monaco features such as word highlighting resolve the live buffer by URI.
+		// Keep a reference while the query document owns the model, so releasing a
+		// temporary editor reference cannot destroy unsaved SQL.
+		this._register(textModelService.registerTextModelContentProvider(NYALA_QUERY_SCHEME, {
+			provideTextContent: async resource => queryIdOf(resource) ? modelService.getModel(resource) : null,
+		}));
+		const models = this._register(new DisposableMap<ITextModel, DisposableStore>());
+		this._register(modelService.onModelAdded(model => {
+			if (!queryIdOf(model.uri)) {
+				return;
+			}
+			const lifetime = new DisposableStore();
+			models.set(model, lifetime);
+			lifetime.add(model.onWillDispose(() => models.deleteAndDispose(model)));
+			void textModelService.createModelReference(model.uri).then(reference => {
+				if (lifetime.isDisposed) {
+					reference.dispose();
+				} else {
+					lifetime.add(reference);
+				}
+			}, () => {
+				if (!lifetime.isDisposed) {
+					logService.warn('Nyala: failed to retain the query editor model.');
+				}
+			});
+		}));
+		// globMatchesResource matches scheme and path only. Validate the authority in queryIdOf.
+		this._register(editorResolverService.registerEditor(
+			`${NYALA_QUERY_SCHEME}:/*`,
 			{
 				id: NyalaQueryEditorInput.ID,
 				label: localize('nyala.query.editorLabel', "SQL Query"),
@@ -110,7 +148,7 @@ class NyalaQueryEditorResolverContribution implements IWorkbenchContribution {
 			},
 			{
 				singlePerResource: false,
-				canSupportResource: resource => resource.scheme === NYALA_QUERY_SCHEME,
+				canSupportResource: resource => queryIdOf(resource) !== undefined,
 			},
 			{
 				createEditorInput: ({ resource, options }) => {
@@ -124,7 +162,7 @@ class NyalaQueryEditorResolverContribution implements IWorkbenchContribution {
 					};
 				},
 			}
-		);
+		));
 	}
 }
 
@@ -134,9 +172,15 @@ registerAction2(class extends Action2 {
 	constructor() {
 		super({
 			id: NYALA_NEW_QUERY_COMMAND_ID,
+			icon: Codicon.newFile,
+			menu: {
+				id: MenuId.ViewTitle,
+				when: ContextKeyExpr.equals('view', NYALA_CONNECTIONS_VIEW_ID),
+				group: 'navigation',
+				order: 2,
+			},
 			title: localize2('nyala.query.new', 'Nyala: New Query'),
 			f1: true,
-			category: localize2('nyala.category', 'Nyala'),
 		});
 	}
 
@@ -156,7 +200,6 @@ registerAction2(class extends Action2 {
 			id: NYALA_CHANGE_CONNECTION_COMMAND_ID,
 			title: localize2('nyala.query.changeConnection', 'Nyala: Change Query Connection'),
 			f1: true,
-			category: localize2('nyala.category', 'Nyala'),
 		});
 	}
 
@@ -209,6 +252,7 @@ MenuRegistry.appendMenuItem(MenuId.EditorTitle, {
 	command: {
 		id: NYALA_CHANGE_CONNECTION_COMMAND_ID,
 		title: localize2('nyala.query.changeConnection.short', 'Change Connection'),
+		icon: Codicon.database,
 	},
 	when: ContextKeyExpr.equals('resourceScheme', NYALA_QUERY_SCHEME),
 	group: 'navigation',

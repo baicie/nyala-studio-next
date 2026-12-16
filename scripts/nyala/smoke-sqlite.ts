@@ -1,0 +1,583 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+// Native SQLite workflow smoke. Creates two real SQLite files, drives the actual Workbench to add
+// and connect them, binds two query tabs to different databases, executes the current statement,
+// a selection and a whole script over the normal commands, and observes the execution service
+// through the smoke-only hook. Values are verified in the rendered table,
+// without an extra cursor read or a second execution path.
+//
+// Usage: node --experimental-strip-types scripts/nyala/smoke-sqlite.ts [--evidence <dir>] [--port <n>]
+
+import { execSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { release, tmpdir } from 'node:os';
+import { basename, join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { chromium, type Browser, type Page } from 'playwright-core';
+
+const root = resolve(import.meta.dirname, '..', '..');
+const argv = process.argv.slice(2);
+const option = (name: string, fallback: string) => {
+	const index = argv.indexOf(`--${name}`);
+	return index >= 0 && argv[index + 1] ? argv[index + 1] : fallback;
+};
+const evidenceDir = resolve(option('evidence', join(tmpdir(), `nyala-sqlite-smoke-${Date.now()}`)));
+const port = Number(option('port', '9334'));
+const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
+const CONNECTIONS_EMPTY = 'No connections yet. Run "Nyala: Add SQLite Connection" to open an existing database file.';
+const QUICK_INPUT = '.quick-input-widget .quick-input-box input';
+const QUICK_INPUT_ROW = '.quick-input-widget .quick-input-list .monaco-list-row';
+const ROW_LABEL = `${QUICK_INPUT_ROW} .quick-input-list-row > .monaco-icon-label .label-name`;
+const FOCUSED_LABEL = `${QUICK_INPUT_ROW}.focused .quick-input-list-row > .monaco-icon-label .label-name`;
+const TREE = '[aria-label="Nyala connections"]';
+const TREE_ROW = `${TREE} .monaco-list-row`;
+const WARNING_MESSAGE = '.notifications-toasts .notification-list-item-message, .monaco-aria-container [role="alert"]';
+const STATUS_ITEM = '.part.statusbar [id="workbench.contrib.nyalaStatus"]';
+
+interface IStepResult {
+	readonly name: string;
+	readonly result: 'PASS' | 'FAIL';
+	readonly detail: string;
+}
+
+interface ISmokeExecution {
+	readonly requestId: string;
+	readonly queryId: string;
+	readonly executionId?: string;
+	readonly state: string;
+	readonly resultIds: readonly string[];
+	readonly sql: string;
+	readonly mode: string;
+	readonly profileId: string;
+	readonly profileName: string;
+	readonly error?: string;
+}
+
+interface ISmokeContext {
+	readonly queryId: string;
+	readonly title: string;
+	readonly profileId?: string;
+	readonly connectionName?: string;
+	readonly canExecute: boolean;
+}
+
+interface ISmokeConnection {
+	readonly profileId: string;
+	readonly displayName: string;
+	readonly path: string;
+	readonly status: string;
+	readonly tables: readonly string[];
+}
+
+interface ISmokeAPI {
+	executions(): ISmokeExecution[];
+	execution(queryId: string): ISmokeExecution | undefined;
+	connections(): ISmokeConnection[];
+	contexts(): ISmokeContext[];
+}
+
+const results: IStepResult[] = [];
+let page: Page | undefined;
+
+function check(condition: unknown, message: string): asserts condition {
+	if (!condition) {
+		throw new Error(message);
+	}
+}
+
+async function until<T>(what: string, fn: () => Promise<T | undefined | false>, timeout = 30_000): Promise<T> {
+	const deadline = Date.now() + timeout;
+	let lastError: unknown;
+	while (Date.now() < deadline) {
+		try {
+			const value = await fn();
+			if (value) {
+				return value;
+			}
+		} catch (error) {
+			lastError = error;
+		}
+		await new Promise(resolve => setTimeout(resolve, 250));
+	}
+	throw new Error(`timed out waiting for ${what}${lastError ? ` (${lastError})` : ''}`);
+}
+
+async function step(name: string, fn: (page: Page) => Promise<string>): Promise<void> {
+	check(page, 'workbench page is not connected');
+	try {
+		const detail = await fn(page);
+		results.push({ name, result: 'PASS', detail });
+		console.log(`PASS  ${name}: ${detail}`);
+	} catch (error) {
+		const detail = error instanceof Error ? error.message : String(error);
+		results.push({ name, result: 'FAIL', detail });
+		console.log(`FAIL  ${name}: ${detail}`);
+		await page.keyboard.press('Escape').catch(() => undefined);
+	}
+	const file = `${String(results.length).padStart(2, '0')}-${name.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}.png`;
+	await page.screenshot({ path: join(evidenceDir, 'screenshots', file), scale: 'css' }).catch(() => undefined);
+	if (results.at(-1)?.result === 'FAIL') {
+		throw new Error(`Stopped at ${name}`);
+	}
+}
+
+function texts(page: Page, selector: string): Promise<string[]> {
+	return page.locator(selector).allTextContents();
+}
+
+async function openQuickInput(page: Page, value: string): Promise<void> {
+	const input = page.locator(QUICK_INPUT);
+	for (let attempt = 0; ; attempt++) {
+		await page.keyboard.press(`${modifier}+Shift+P`);
+		try {
+			await input.waitFor({ state: 'visible', timeout: 5_000 });
+			break;
+		} catch (error) {
+			await page.keyboard.press('Escape');
+			if (attempt === 4) {
+				throw error;
+			}
+		}
+	}
+	await input.fill(value);
+}
+
+async function pick(page: Page, label: string): Promise<void> {
+	await until(`quick input entry '${label}'`, async () => {
+		if ((await texts(page, FOCUSED_LABEL))[0] === label) {
+			return true;
+		}
+		if ((await texts(page, ROW_LABEL)).includes(label)) {
+			await page.keyboard.press('ArrowDown');
+		}
+		return false;
+	});
+	await page.keyboard.press('Enter');
+}
+
+async function runCommand(page: Page, label: string): Promise<void> {
+	await openQuickInput(page, `>${label}`);
+	await pick(page, label);
+}
+
+async function api<T>(page: Page, method: keyof ISmokeAPI, args: readonly unknown[] = []): Promise<T> {
+	return page.evaluate(({ method, args }) => {
+		const smoke = (globalThis as unknown as { nyalaSmoke?: Record<string, (...input: unknown[]) => unknown> }).nyalaSmoke;
+		if (!smoke || typeof smoke[method] !== 'function') {
+			throw new Error(`nyalaSmoke.${method} is not available`);
+		}
+		return smoke[method](...args);
+	}, { method, args }) as Promise<T>;
+}
+
+async function waitForSmokeApi(page: Page): Promise<void> {
+	await until('the Nyala smoke API', async () => {
+		try {
+			return Array.isArray(await api<unknown[]>(page, 'executions'));
+		} catch {
+			return false;
+		}
+	}, 30_000);
+}
+
+async function addConnection(page: Page, path: string): Promise<void> {
+	await runCommand(page, 'Nyala: Add SQLite Connection');
+	const input = page.locator(QUICK_INPUT);
+	await input.waitFor({ state: 'visible', timeout: 10_000 });
+	await until('the SQLite open dialog', async () =>
+		(await texts(page, '.quick-input-widget .quick-input-title')).some(text => text.includes('SQLite')) ||
+		(await input.inputValue({ timeout: 800 })).startsWith('/'), 12_000);
+	await input.fill(path);
+	await until('the chosen file suggestion', async () =>
+		(await texts(page, ROW_LABEL)).some(text => text === basename(path)), 10_000);
+	await page.keyboard.press('Enter');
+	await until('the file dialog to close', async () => !(await input.isVisible()), 20_000);
+	await until(`connection '${basename(path)}'`, async () => {
+		const connections = await api<ISmokeConnection[]>(page, 'connections');
+		return connections.find(connection => connection.displayName === basename(path) && connection.status === 'connected');
+	}, 30_000);
+}
+
+async function connectionRow(page: Page, label: string) {
+	const rows = page.locator(TREE_ROW);
+	await until(`tree row '${label}'`, async () => {
+		const labels = (await texts(page, `${TREE_ROW} .label-name`)).map(text => text.trim());
+		return labels.includes(label);
+	}, 30_000);
+	const index = (await texts(page, `${TREE_ROW} .label-name`)).map(text => text.trim()).indexOf(label);
+	check(index >= 0, `tree row '${label}' was not found`);
+	return rows.nth(index);
+}
+
+async function expandConnectionTree(page: Page, database: string): Promise<string> {
+	const profile = await connectionRow(page, database);
+	if (await profile.getAttribute('aria-expanded') !== 'true') {
+		await profile.locator('.monaco-tl-twistie').click();
+	}
+	await until('Tables, Views and Indexes', async () => (await texts(page, `${TREE_ROW} .label-name`)).map(text => text.trim()).includes('Tables'), 20_000);
+	const tables = await connectionRow(page, 'Tables');
+	if (await tables.getAttribute('aria-expanded') !== 'true') {
+		await tables.locator('.monaco-tl-twistie').click();
+	}
+	await until('the source_marker table', async () => (await texts(page, `${TREE_ROW} .label-name`)).map(text => text.trim()).includes('source_marker'), 20_000);
+	const table = await connectionRow(page, 'source_marker');
+	if (await table.getAttribute('aria-expanded') !== 'true') {
+		await table.locator('.monaco-tl-twistie').click();
+	}
+	await until('the label column', async () => (await texts(page, `${TREE_ROW} .label-name`)).map(text => text.trim()).includes('label'), 20_000);
+	return 'fixture sqlite -> Tables -> source_marker -> label';
+}
+
+async function selectConnection(page: Page, label: string): Promise<void> {
+	await runCommand(page, 'Nyala: Change Query Connection');
+	await until('the connection quick pick', async () => (await texts(page, ROW_LABEL)).includes(label), 20_000);
+	await page.locator(QUICK_INPUT).fill(label);
+	await pick(page, label);
+}
+
+async function newQuery(page: Page): Promise<string> {
+	const before = new Set((await api<ISmokeContext[]>(page, 'contexts')).map(context => context.queryId));
+	await runCommand(page, 'Nyala: New Query');
+	const context = await until('the new query context', async () => {
+		const contexts = await api<ISmokeContext[]>(page, 'contexts');
+		return contexts.find(candidate => !before.has(candidate.queryId));
+	}, 20_000);
+	return context.queryId;
+}
+
+async function focusEditor(page: Page): Promise<void> {
+	await page.locator('.part.editor .monaco-editor').first().click({ position: { x: 80, y: 80 } });
+}
+
+async function replaceEditorText(page: Page, text: string): Promise<void> {
+	await focusEditor(page);
+	await page.keyboard.press(`${modifier}+A`);
+	await page.keyboard.insertText(text);
+}
+
+async function executeAndWait(page: Page, queryId: string, previousRequestId: string | undefined, key: string): Promise<ISmokeExecution> {
+	await page.keyboard.press(key);
+	return until('a terminal execution', async () => {
+		const execution = await api<ISmokeExecution | undefined>(page, 'execution', [queryId]);
+		if (!execution || execution.requestId === previousRequestId) {
+			return undefined;
+		}
+		return ['completed', 'failed', 'cancelled', 'unknown'].includes(execution.state) ? execution : undefined;
+	}, 60_000);
+}
+
+async function expectResult(page: Page, name: string, value: string): Promise<void> {
+	await until('a visible result column and value', async () =>
+		(await texts(page, '.nyala-results-column'))[0] === name && (await texts(page, '.nyala-results-cell'))[0] === value, 12_000);
+}
+
+async function whenRestored(page: Page): Promise<void> {
+	await page.locator('.monaco-workbench .part.statusbar').first().waitFor({ state: 'visible', timeout: 120_000 });
+	await page.locator(STATUS_ITEM).first().waitFor({ state: 'visible', timeout: 60_000 });
+	await waitForSmokeApi(page);
+}
+
+async function reloadWindow(page: Page): Promise<void> {
+	await page.evaluate(() => { (globalThis as Record<string, unknown>).nyalaSmokeReloadMarker = true; });
+	await runCommand(page, 'Developer: Reload Window');
+	await until('the window to reload', async () => !(await page.evaluate(() => (globalThis as Record<string, unknown>).nyalaSmokeReloadMarker)), 60_000);
+	await whenRestored(page);
+}
+
+async function isPortOpen(): Promise<boolean> {
+	try {
+		await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(1_000) });
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+function launch(): ChildProcess {
+	const electronArgs = [
+		`--user-data-dir=${join(evidenceDir, 'user-data')}`,
+		`--extensions-dir=${join(evidenceDir, 'extensions')}`,
+		`--logsPath=${join(evidenceDir, 'logs')}`,
+		`--remote-debugging-port=${port}`,
+		`--log-net-log=${join(evidenceDir, 'netlog.json')}`,
+		'--enable-smoke-test-driver',
+		'--use-inmemory-secretstorage',
+		`--shared-data-dir=${join(evidenceDir, 'shared-data')}`,
+		'--disable-gpu',
+		'--skip-welcome',
+		'--skip-release-notes',
+		'--disable-telemetry',
+		'--disable-updates',
+		'--disable-experiments',
+		'--disable-workspace-trust',
+	];
+	const output = openSync(join(evidenceDir, 'launcher.log'), 'w');
+	if (process.platform === 'win32') {
+		check(electronArgs.every(arg => !/[\s"]/.test(arg)), `cmd.exe arguments must not contain spaces or quotes: ${evidenceDir}`);
+		const command = [join('scripts', 'code.bat'), ...electronArgs].join(' ');
+		return spawn('cmd.exe', ['/d', '/s', '/c', `"${command}"`], { cwd: root, stdio: ['ignore', output, output], windowsVerbatimArguments: true });
+	}
+	return spawn(join(root, 'scripts', 'code.sh'), electronArgs, { cwd: root, stdio: ['ignore', output, output], detached: true });
+}
+
+function stop(launcher: ChildProcess): void {
+	if (launcher.pid === undefined || launcher.exitCode !== null) {
+		return;
+	}
+	if (process.platform === 'win32') {
+		spawnSync('taskkill', ['/PID', String(launcher.pid), '/T', '/F'], { stdio: 'ignore' });
+	} else {
+		process.kill(-launcher.pid, 'SIGTERM');
+	}
+}
+
+async function connect(): Promise<{ browser: Browser; page: Page }> {
+	await until(`CDP endpoint on port ${port}`, isPortOpen, 180_000);
+	const browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+	const page = await until('workbench page', async () => browser.contexts().flatMap(context => context.pages()).find(candidate => candidate.url().includes('/workbench')), 60_000);
+	return { browser, page };
+}
+
+async function closeWindow(page: Page, launcher: ChildProcess): Promise<boolean> {
+	if (launcher.exitCode !== null) {
+		return true;
+	}
+	const exited = new Promise<boolean>(resolve => launcher.once('exit', () => resolve(true)));
+	try {
+		if (process.platform === 'darwin') {
+			await page.keyboard.press('Meta+q');
+		} else {
+			await runCommand(page, 'Close Window');
+		}
+	} catch {
+		return false;
+	}
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const timedOut = new Promise<boolean>(resolve => timer = setTimeout(() => resolve(false), 30_000));
+	try {
+		return await Promise.race([exited, timedOut]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+function createFixture(name: string, label: string): string {
+	const path = join(evidenceDir, 'fixtures', name);
+	const db = new DatabaseSync(path);
+	try {
+		db.exec('CREATE TABLE source_marker(label TEXT NOT NULL);');
+		db.prepare('INSERT INTO source_marker(label) VALUES (?)').run(label);
+	} finally {
+		db.close();
+	}
+	return path;
+}
+
+async function main(): Promise<void> {
+	mkdirSync(join(evidenceDir, 'screenshots'), { recursive: true });
+	mkdirSync(join(evidenceDir, 'fixtures'), { recursive: true });
+	const databaseA = createFixture('fixture-a.sqlite', 'A');
+	const databaseB = createFixture('fixture-b.sqlite', 'B');
+	check(!(await isPortOpen()), `port ${port} is already serving CDP; refusing to drive another application`);
+
+	const user = join(evidenceDir, 'user-data', 'User');
+	mkdirSync(user, { recursive: true });
+	writeFileSync(join(user, 'settings.json'), JSON.stringify({ 'files.simpleDialog.enable': true, 'workbench.secondarySideBar.defaultVisibility': 'hidden', 'chat.disableAIFeatures': true }));
+	const launcher = launch();
+	let browser: Browser | undefined;
+	try {
+		({ browser, page } = await connect());
+		await whenRestored(page);
+
+		await step('A2 empty Connections state', async page => {
+			const activity = page.locator('.part.activitybar .action-item a.action-label[aria-label^="Nyala Connections"]');
+			if (await activity.getAttribute('aria-selected') !== 'true' && !await page.locator('.nyala-connections-empty').isVisible() && !await page.locator(TREE).isVisible()) {
+				await activity.click();
+			}
+			const empty = await until('the Connections empty state', async () => {
+				const values = await texts(page, '.nyala-connections-empty');
+				return values.length ? values : undefined;
+			});
+			check(empty.length === 1 && empty[0] === CONNECTIONS_EMPTY, `empty states: ${JSON.stringify(empty)}`);
+			check(await page.locator('.part.activitybar a.action-label[aria-label^="Nyala Connections"]').count() === 1, 'expected one Connections activity entry');
+			check(await page.locator(TREE).count() === 1, 'expected one Connections tree');
+			return `empty prompt plus one Connections entry and one tree`;
+		});
+
+		await step('A2 add and expand two SQLite databases', async page => {
+			await addConnection(page, databaseA);
+			await addConnection(page, databaseB);
+			const connections = await api<ISmokeConnection[]>(page, 'connections');
+			check(connections.length === 2, `connections: ${JSON.stringify(connections)}`);
+			check(connections.every(connection => connection.status === 'connected'), `statuses: ${connections.map(connection => connection.status).join(', ')}`);
+			const tree = await expandConnectionTree(page, basename(databaseA));
+			check((await api<ISmokeConnection[]>(page, 'connections')).every(connection => connection.tables.includes('source_marker')), 'both catalogs should contain source_marker');
+			return `${connections.map(connection => connection.displayName).join(', ')}; ${tree}`;
+		});
+
+		let queryA = '';
+		let requestA: string | undefined;
+		await step('A3 bind query A and execute the statement under the cursor', async page => {
+			queryA = await newQuery(page);
+			await selectConnection(page, basename(databaseA));
+			await replaceEditorText(page, 'SELECT label FROM source_marker;\nSELECT 42 AS answer;');
+			await page.keyboard.press('ArrowUp');
+			const execution = await executeAndWait(page, queryA, undefined, `${modifier}+Enter`);
+			requestA = execution.requestId;
+			check(execution.sql === 'SELECT label FROM source_marker;', `sql: ${execution.sql}`);
+			check(execution.mode === 'statement', `mode: ${execution.mode}`);
+			check(execution.profileName === basename(databaseA), `profile: ${execution.profileName}`);
+			await expectResult(page, 'label', 'A');
+			const contexts = await api<ISmokeContext[]>(page, 'contexts');
+			check(contexts.some(context => context.queryId === queryA && context.connectionName === basename(databaseA) && context.canExecute), `contexts: ${JSON.stringify(contexts)}`);
+			return `${execution.mode} '${execution.sql}' -> A from ${execution.profileName}`;
+		});
+
+		await step('A3 execute a selection', async page => {
+			const line = page.locator('.part.editor .monaco-editor.focused .view-line').nth(1);
+			await line.click();
+			await page.keyboard.press(process.platform === 'darwin' ? 'Meta+ArrowLeft' : 'Home');
+			await page.keyboard.press(process.platform === 'darwin' ? 'Shift+Meta+ArrowRight' : 'Shift+End');
+			const execution = await executeAndWait(page, queryA, requestA, `${modifier}+Enter`);
+			requestA = execution.requestId;
+			check(execution.sql === 'SELECT 42 AS answer;', `sql: ${execution.sql}`);
+			check(execution.mode === 'selection', `mode: ${execution.mode}`);
+			await expectResult(page, 'answer', '42');
+			return `selection '${execution.sql}' -> 42`;
+		});
+
+		await step('A3 execute the script and preserve result order', async page => {
+			const execution = await executeAndWait(page, queryA, requestA, `Shift+${modifier}+Enter`);
+			requestA = execution.requestId;
+			check(execution.sql === 'SELECT label FROM source_marker;\nSELECT 42 AS answer;', `sql: ${execution.sql}`);
+			check(execution.mode === 'script', `mode: ${execution.mode}`);
+			check(execution.resultIds.length === 2, `result ids: ${JSON.stringify(execution.resultIds)}`);
+			await expectResult(page, 'label', 'A');
+			await page.getByRole('button', { name: 'Next Result', exact: true }).click({ timeout: 8_000 });
+			await expectResult(page, 'answer', '42');
+			return `${execution.resultIds.length} results in order: A, 42`;
+		});
+
+		await step('A3 refuse blank, comment-only and multi-statement selections without executing', async page => {
+			const before = await api<ISmokeExecution | undefined>(page, 'execution', [queryA]);
+			const expectWarning = async (sql: string, pattern: RegExp) => {
+				await replaceEditorText(page, sql);
+				await page.keyboard.press(`${modifier}+A`);
+				await page.locator('.part.editor .title .codicon-play').first().click({ timeout: 4_000 });
+				const toast = await until(`a warning matching ${pattern}`, async () =>
+					(await texts(page, WARNING_MESSAGE)).find(message => pattern.test(message)), 8_000);
+				const after = await api<ISmokeExecution | undefined>(page, 'execution', [queryA]);
+				check(after?.requestId === before?.requestId, 'an invalid selection was sent to the runtime');
+				return toast;
+			};
+			const blank = await expectWarning('   ', /selection contains no SQL\./i);
+			const comment = await expectWarning('-- no statement', /no SQL statement/i);
+			const multiple = await expectWarning('SELECT 2; SELECT 3;', /more than one statement/i);
+			return `blank: '${blank}'; comment: '${comment}'; multiple: '${multiple}'`;
+		});
+
+		let queryB = '';
+		await step('A3 second query binds B and leaves query A bound to A', async page => {
+			queryB = await newQuery(page);
+			await selectConnection(page, basename(databaseB));
+			await replaceEditorText(page, 'SELECT label FROM source_marker;');
+			await page.keyboard.press('ArrowUp');
+			const execution = await executeAndWait(page, queryB, undefined, `${modifier}+Enter`);
+			check(execution.profileName === basename(databaseB), `profile: ${execution.profileName}`);
+			await expectResult(page, 'label', 'B');
+			const contexts = await api<ISmokeContext[]>(page, 'contexts');
+			const contextA = contexts.find(context => context.queryId === queryA);
+			const contextB = contexts.find(context => context.queryId === queryB);
+			check(contextA?.connectionName === basename(databaseA), `query A: ${JSON.stringify(contextA)}`);
+			check(contextB?.connectionName === basename(databaseB), `query B: ${JSON.stringify(contextB)}`);
+			return `query A remains ${contextA.connectionName}; query B -> B`;
+		});
+
+		await step('B2 fetch the next page without executing again', async page => {
+			await replaceEditorText(page, 'WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<105) SELECT x FROM n;');
+			const before = await api<ISmokeExecution>(page, 'execution', [queryB]);
+			const execution = await executeAndWait(page, queryB, before.requestId, `${modifier}+Enter`);
+			await expectResult(page, 'x', '1');
+			await page.getByRole('button', { name: 'Next Page', exact: true }).click({ timeout: 8_000 });
+			await expectResult(page, 'x', '101');
+			const rows = await texts(page, '.nyala-results-cell');
+			check(rows.length === 5 && rows.at(-1) === '105', 'expected rows 101 to 105');
+			check((await api<ISmokeExecution>(page, 'execution', [queryB])).requestId === execution.requestId, 'paging re-executed the query');
+			return '100 rows followed by 5 more on the same execution';
+		});
+
+		await step('B3 cancel a running query and run again', async page => {
+			await replaceEditorText(page, 'WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) SELECT count(*) FROM n;');
+			await page.keyboard.press(`${modifier}+Enter`);
+			await page.getByRole('button', { name: 'Cancel Query', exact: true }).click({ timeout: 8_000 });
+			const stopped = await until('cancellation to settle', async () => {
+				const record = await api<ISmokeExecution>(page, 'execution', [queryB]);
+				return record.state === 'cancelled' ? record : undefined;
+			}, 10_000);
+			await replaceEditorText(page, 'SELECT 1 AS n, NULL AS missing, 9223372036854775807 AS big;');
+			await executeAndWait(page, queryB, stopped.requestId, `${modifier}+Enter`);
+			await expectResult(page, 'n', '1');
+			check((await texts(page, '.nyala-results-cell')).join(',') === '1,NULL,9223372036854775807', 'typed rows after cancellation');
+			return 'cancelled and reran with NULL and lossless int64';
+		});
+
+		await step('A2 Reload restores profiles and the tree reconnects', async page => {
+			await reloadWindow(page);
+			const activity = page.locator('.part.activitybar .action-item a.action-label[aria-label^="Nyala Connections"]');
+			if (await activity.getAttribute('aria-selected') !== 'true' && !await page.locator('.nyala-connections-empty').isVisible() && !await page.locator(TREE).isVisible()) {
+				await activity.click();
+			}
+			const profile = await connectionRow(page, basename(databaseA));
+			await profile.locator('.label-name').click();
+			await until(`'${basename(databaseA)}' to reconnect`, async () => (await api<ISmokeConnection[]>(page, 'connections')).some(connection => connection.displayName === basename(databaseA) && connection.status === 'connected'), 30_000);
+			const tree = await expandConnectionTree(page, basename(databaseA));
+			return `reloaded profile reconnected; ${tree}`;
+		});
+	} finally {
+		const closed = page ? await closeWindow(page, launcher) : false;
+		console.log(`window ${closed ? 'closed' : 'did not close; stopping the launcher'}`);
+		await browser?.close().catch(() => undefined);
+		stop(launcher);
+	}
+
+	const logFiles = existsSync(join(evidenceDir, 'logs'))
+		? readdirSync(join(evidenceDir, 'logs'), { recursive: true }).map(path => join(evidenceDir, 'logs', path.toString()))
+		: [];
+	const errors = logFiles
+		.filter(path => basename(path) === 'renderer.log')
+		.flatMap(path => readFileSync(path, 'utf8').split(/\r?\n/))
+		.filter(line => /\[error\].*nyala|nyala.*\[error\]/i.test(line));
+	await step('renderer log has no Nyala errors', async () => {
+		check(errors.length === 0, errors.slice(0, 5).join('\n'));
+		return `${logFiles.length} log file(s) scanned; 0 Nyala errors`;
+	});
+}
+
+const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).stdout.trim();
+const pnpmVersion = execSync('pnpm --version', { cwd: root, encoding: 'utf8' }).trim();
+const electronVersionFile = join(root, '.build', 'electron', 'version');
+const environment = {
+	commit: head,
+	platform: `${process.platform} ${release()} ${process.arch}`,
+	node: process.version,
+	pnpm: pnpmVersion,
+	electron: existsSync(electronVersionFile) ? readFileSync(electronVersionFile, 'utf8').trim() : 'missing',
+	evidence: evidenceDir,
+};
+console.log(JSON.stringify(environment, undefined, '\t'));
+
+let failure: unknown;
+try {
+	await main();
+} catch (error) {
+	failure = error;
+	console.log(`FAIL  launch: ${error instanceof Error ? error.message : error}`);
+}
+
+const failed = !!failure || results.length === 0 || results.some(result => result.result === 'FAIL');
+writeFileSync(join(evidenceDir, 'result.json'), JSON.stringify({ ...environment, result: failed ? 'FAIL' : 'PASS', launchError: failure ? String(failure) : undefined, steps: results }, undefined, '\t'));
+console.log(`${failed ? 'FAIL' : 'PASS'}  ${results.filter(result => result.result === 'PASS').length}/${results.length} steps; evidence in ${evidenceDir}`);
+process.exitCode = failed ? 1 : 0;

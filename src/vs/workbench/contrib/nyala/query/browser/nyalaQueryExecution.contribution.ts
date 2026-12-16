@@ -9,9 +9,10 @@
 // The commands do not log SQL text, connection paths or parameters; a failure notification names
 // the error the runtime returned and nothing else (ADR 0008 section 7).
 
+import { Codicon } from '../../../../../base/common/codicons.js';
 import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
 import { localize, localize2 } from '../../../../../nls.js';
-import { Action2, registerAction2 } from '../../../../../platform/actions/common/actions.js';
+import { Action2, MenuId, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
 import { InstantiationType, registerSingleton } from '../../../../../platform/instantiation/common/extensions.js';
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -123,9 +124,15 @@ class NyalaExecuteAction extends Action2 {
 	constructor() {
 		super({
 			id: NYALA_EXECUTE_COMMAND_ID,
+			icon: Codicon.play,
+			menu: {
+				id: MenuId.EditorTitle,
+				group: 'navigation',
+				order: 1,
+				when: ContextKeyExpr.equals('resourceScheme', NYALA_QUERY_SCHEME),
+			},
 			title: localize2('nyala.query.execute', 'Nyala: Execute'),
 			f1: true,
-			category: localize2('nyala.category', 'Nyala'),
 			keybinding: {
 				primary: KeyMod.CtrlCmd | KeyCode.Enter,
 				weight: KeybindingWeight.WorkbenchContrib,
@@ -146,7 +153,6 @@ class NyalaExecuteSelectionAction extends Action2 {
 			id: NYALA_EXECUTE_SELECTION_COMMAND_ID,
 			title: localize2('nyala.query.executeSelection', 'Nyala: Execute Selection'),
 			f1: true,
-			category: localize2('nyala.category', 'Nyala'),
 		});
 	}
 
@@ -162,7 +168,6 @@ class NyalaExecuteScriptAction extends Action2 {
 			id: NYALA_EXECUTE_SCRIPT_COMMAND_ID,
 			title: localize2('nyala.query.executeScript', 'Nyala: Execute Script'),
 			f1: true,
-			category: localize2('nyala.category', 'Nyala'),
 			keybinding: {
 				primary: KeyMod.Shift | KeyMod.CtrlCmd | KeyCode.Enter,
 				weight: KeybindingWeight.WorkbenchContrib,

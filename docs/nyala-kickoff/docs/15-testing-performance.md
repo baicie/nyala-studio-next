@@ -24,6 +24,19 @@
 | EXPLAIN | 后续 | 必需 | 必需 |
 | 多结果集 | 后续 | 协议明确 | 驱动明确 |
 
+## SQLite 本地只读试用
+
+2026-12-16，macOS arm64，Code OSS 1.151.0。范围见 [ADR 0009](../../adr/0009-sqlite-preview.md)。
+
+| 用例 | 结果 |
+|---|---|
+| Rust debug 构建、客户端增量构建及类型检查、冒烟脚本类型检查 | PASS |
+| Nyala 单元与集成测试 | PASS，Node 262 项，Chromium 58 项 |
+| [Electron 实库冒烟](../../../scripts/nyala/smoke-sqlite.ts) | PASS，11/11。双库绑定互不干扰，选区、当前语句、脚本与无效选区，100 + 5 行同次执行翻页，取消后重查 NULL 和 int64，重载重连，日志无 Nyala 错误 |
+| 本轮变更的 9 个 TypeScript 文件 lint | PASS |
+| 合入本地试用分支的 N-203 草稿文件 lint | FAIL，8 个文件仍有 19 项告警，包含测试分层、类型断言和本地化问题 |
+| 其他平台、发行包、远端 CI | NOT RUN，本次只在本机开发构建上试用 |
+
 ## 同步分支的桌面与 Web 冒烟
 
 | 用例 | 预期 |
