@@ -118,6 +118,7 @@ async function step(name: string, fn: (page: Page) => Promise<string>): Promise<
 		const detail = error instanceof Error ? error.message : String(error);
 		results.push({ name, result: 'FAIL', detail });
 		console.log(`FAIL  ${name}: ${detail}`);
+		await page.screenshot({ path: join(evidenceDir, 'screenshots', 'failure.png'), scale: 'css' }).catch(() => undefined);
 		await page.keyboard.press('Escape').catch(() => undefined);
 	}
 	const file = `${String(results.length).padStart(2, '0')}-${name.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}.png`;
@@ -272,6 +273,25 @@ async function newQuery(page: Page): Promise<string> {
 		return contexts.find(candidate => !before.has(candidate.queryId));
 	}, 20_000);
 	return context.queryId;
+}
+
+async function chooseSqlFile(page: Page, key: string, path: string): Promise<void> {
+	await page.keyboard.press(`${modifier}+${key}`);
+	const input = page.locator(QUICK_INPUT);
+	await input.waitFor({ state: 'visible', timeout: 7_000 });
+	await until('the file picker default path', async () => (await input.inputValue({ timeout: 800 })).includes('/'), 5_000);
+	await input.fill(path);
+	// The simple picker switches folders asynchronously. Wait for the target directory
+	// before confirming a new file, just as we wait for an existing file to appear.
+	const entry = existsSync(path) ? basename(path) : 'existing.sql';
+	await until('the SQL fixture directory', async () =>
+		await input.inputValue({ timeout: 800 }) === path && (await texts(page, ROW_LABEL)).includes(entry), 6_000);
+	await page.keyboard.press('Enter');
+}
+
+async function expectSavedFile(page: Page, path: string, text: string): Promise<void> {
+	await until(`saved ${basename(path)}`, async () => existsSync(path) && readFileSync(path, 'utf8') === text &&
+		(await texts(page, '.part.editor .tab.active:not(.dirty) .label-name'))[0] === basename(path), 8_000);
 }
 
 async function focusEditor(page: Page): Promise<void> {
@@ -440,11 +460,13 @@ async function main(): Promise<void> {
 	mkdirSync(join(evidenceDir, 'fixtures'), { recursive: true });
 	const databaseA = createFixture('fixture-a.sqlite', 'A');
 	const databaseB = createFixture('fixture-b.sqlite', 'B');
+	const sqlPath = join(evidenceDir, 'fixtures', '客户查询.sql');
+	const savedSql = 'SELECT label FROM source_marker;';
 	check(!(await isPortOpen()), `port ${port} is already serving CDP; refusing to drive another application`);
 
 	const user = join(evidenceDir, 'user-data', 'User');
 	mkdirSync(user, { recursive: true });
-	writeFileSync(join(user, 'settings.json'), JSON.stringify({ 'files.simpleDialog.enable': true, 'window.menuStyle': 'custom', 'workbench.secondarySideBar.defaultVisibility': 'hidden', 'chat.disableAIFeatures': true }));
+	writeFileSync(join(user, 'settings.json'), JSON.stringify({ 'files.simpleDialog.enable': true, 'window.dialogStyle': 'custom', 'window.menuStyle': 'custom', 'workbench.secondarySideBar.defaultVisibility': 'hidden', 'chat.disableAIFeatures': true }));
 	const launcher = launch();
 	let browser: Browser | undefined;
 	try {
@@ -642,6 +664,53 @@ async function main(): Promise<void> {
 			return 'two table tabs and three numbered queries';
 		});
 
+		await step('N-206 cancel Save and decline overwrite without losing edits or the binding', async page => {
+			await page.locator('.part.editor .tab .label-name').filter({ hasText: /^Query 2$/ }).click();
+			await replaceEditorText(page, 'SELECT 42;');
+			await page.keyboard.press(`${modifier}+s`);
+			const input = page.locator(QUICK_INPUT);
+			await until('suggested SQL filename', async () => (await input.inputValue({ timeout: 800 })).endsWith('Query 2.sql'), 6_000);
+			await page.keyboard.press('Escape');
+			const existing = join(evidenceDir, 'fixtures', 'existing.sql');
+			writeFileSync(existing, 'SELECT 0;');
+			await chooseSqlFile(page, 's', existing);
+			const overwrite = page.locator('.quick-input-title').filter({ hasText: 'overwrite' });
+			await overwrite.waitFor({ timeout: 6_000 });
+			await page.keyboard.press('Escape');
+			await overwrite.waitFor({ state: 'hidden', timeout: 5_000 });
+			await page.keyboard.press('Escape');
+			check(readFileSync(existing, 'utf8') === 'SELECT 0;', 'the declined file was modified');
+			check((await texts(page, '.part.editor .tab.active.dirty .label-name'))[0] === 'Query 2', 'lost unsaved query after cancellation');
+			check((await api<ISmokeContext[]>(page, 'contexts')).some(c => c.queryId === queryB && c.connectionName === basename(databaseB)), 'lost binding B');
+			return 'file untouched, Query 2 dirty and bound to B';
+		});
+
+		await step('N-206 save a Chinese filename and update the same file', async page => {
+			await chooseSqlFile(page, 's', sqlPath);
+			await expectSavedFile(page, sqlPath, 'SELECT 42;');
+			await replaceEditorText(page, savedSql);
+			await page.keyboard.press(`${modifier}+s`);
+			await expectSavedFile(page, sqlPath, savedSql);
+			const contexts = await api<ISmokeContext[]>(page, 'contexts');
+			check(contexts.find(c => c.queryId === queryA)?.connectionName === basename(databaseA), 'changed binding A');
+			check(contexts.find(c => c.queryId === queryB)?.connectionName === basename(databaseB), 'changed binding B');
+			return 'same file updated, bindings A and B unchanged';
+		});
+
+		await step('N-206 save a generated SELECT and use Save As on a separate query', async page => {
+			const generated = join(evidenceDir, 'fixtures', 'source_marker.sql');
+			await page.locator('.part.editor .tab .label-name').filter({ hasText: /^source_marker$/ }).click();
+			await chooseSqlFile(page, 's', generated);
+			await expectSavedFile(page, generated, 'SELECT * FROM "source_marker" LIMIT 100;');
+			await page.locator('.part.editor .tab .label-name').filter({ hasText: /^Query 1$/ }).click();
+			const multiline = 'SELECT \'中文\';\nSELECT 1;';
+			await replaceEditorText(page, multiline);
+			const copy = join(evidenceDir, 'fixtures', 'copy.sql');
+			await chooseSqlFile(page, 'Shift+s', copy);
+			await expectSavedFile(page, copy, multiline);
+			return 'table query saved without editing, multiline SQL copied verbatim';
+		});
+
 		await step('Disconnect only the right-clicked database', async page => {
 			await pickTreeAction(page, basename(databaseA), 'Disconnect');
 			await until('A disconnected and B connected', async () => {
@@ -691,7 +760,7 @@ async function main(): Promise<void> {
 
 		await step('A2 Reload restores profiles and the tree reconnects', async page => {
 			await reloadWindow(page);
-			await checkQueryTabs(page, ['Query 1', 'Query 2', 'Query 3', 'Query 4', 'Query 5']);
+			await checkQueryTabs(page, ['Query 1', 'Query 2']);
 			await checkActivityBar(page);
 			const activity = page.locator('.part.activitybar .action-item a.action-label[aria-label^="Nyala Connections"]');
 			if (await activity.getAttribute('aria-selected') !== 'true' && !await page.locator('.nyala-connections-empty').isVisible() && !await page.locator(TREE).isVisible()) {
@@ -708,8 +777,41 @@ async function main(): Promise<void> {
 			await page.locator(RUNTIME_OUTPUT).waitFor({ timeout: 5_000 });
 			return 'the Output label and editor both point to the runtime log';
 		});
+
+		await step('N-206 reopen SQL unbound and execute only after explicitly choosing A', async page => {
+			await chooseSqlFile(page, 'o', sqlPath);
+			const reopened = await until('the saved local query to open', async () =>
+				(await api<ISmokeContext[]>(page, 'contexts')).find(c => c.title.startsWith(basename(sqlPath))), 10_000);
+			check(!reopened.canExecute && !reopened.profileId && reopened.queryId !== queryB, 'reopened with stale query identity or connection');
+			check((await api<ISmokeExecution[]>(page, 'executions')).length === 0, 'opening SQL ran a query');
+			await selectConnection(page, basename(databaseA));
+			check((await api<ISmokeExecution[]>(page, 'executions')).length === 0, 'binding the file ran a query');
+			await focusEditor(page);
+			const result = await executeAndWait(page, reopened.queryId, undefined, `${modifier}+Enter`);
+			check(result.sql === savedSql && result.profileName === basename(databaseA), 'wrong reopened SQL or database');
+			await expectResult(page, 'label', 'A');
+			await page.screenshot({ path: join(evidenceDir, 'screenshots', 'save-query.png'), scale: 'css', animations: 'disabled' });
+			return 'file saved on B reopened without a binding, explicit query returned A';
+		});
+
+		await step('N-206 cancel closing an edited SQL file, then save on close', async page => {
+			const edit = 'SELECT 77;';
+			await replaceEditorText(page, edit);
+			const save = page.locator('.monaco-dialog-box .monaco-button').filter({ hasText: /^Save$/ });
+			await page.keyboard.press(`${modifier}+w`);
+			await save.waitFor({ timeout: 5_000 });
+			await page.keyboard.press('Escape');
+			await save.waitFor({ state: 'hidden', timeout: 5_000 });
+			check(readFileSync(sqlPath, 'utf8') === savedSql, 'cancelled close changed the file');
+			check((await texts(page, '.part.editor .tab.active.dirty .label-name'))[0] === basename(sqlPath), 'cancelled close lost the dirty editor');
+			await page.keyboard.press(`${modifier}+w`);
+			await save.click({ timeout: 5_000 });
+			await until('saved file and closed tab', async () => readFileSync(sqlPath, 'utf8') === edit &&
+				!(await texts(page, '.part.editor .tab .label-name')).includes(basename(sqlPath)), 6_000);
+			return 'Cancel kept the tab dirty and the file intact, Save wrote and closed it';
+		});
 	} finally {
-		const closed = page ? await closeWindow(page, launcher) : false;
+		const closed = page && results.at(-1)?.result !== 'FAIL' ? await closeWindow(page, launcher) : false;
 		console.log(`window ${closed ? 'closed' : 'did not close; stopping the launcher'}`);
 		await browser?.close().catch(() => undefined);
 		stop(launcher);

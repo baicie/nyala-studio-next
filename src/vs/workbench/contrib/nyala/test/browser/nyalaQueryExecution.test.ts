@@ -19,7 +19,6 @@ import { OperatingSystem } from '../../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ILanguageService } from '../../../../../editor/common/languages/language.js';
 import { Selection } from '../../../../../editor/common/core/selection.js';
-import { IModelService } from '../../../../../editor/common/services/model.js';
 import { IEditorOptions as ICodeEditorOptions } from '../../../../../editor/common/config/editorOptions.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
@@ -48,8 +47,6 @@ import {
 	NYALA_EXECUTE_SELECTION_COMMAND_ID,
 } from '../../query/browser/nyalaQueryExecution.contribution.js';
 import '../../query/browser/nyalaQuery.contribution.js';
-import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
-import { TestDialogService } from '../../../../../platform/dialogs/test/common/testDialogService.js';
 
 class TestNyalaQueryEditorPane extends NyalaQueryEditorPane {
 	protected override createEditorControl(parent: HTMLElement, configuration: ICodeEditorOptions): void {
@@ -120,12 +117,10 @@ suite('Nyala query execution commands', () => {
 		instantiationService.stub(INyalaConnectionService, connections);
 		instantiationService.stub(INyalaQueryContextService, contextService);
 		instantiationService.stub(INyalaRuntimeBridge, bridge);
-		const modelService = instantiationService.invokeFunction(accessor => accessor.get(IModelService));
 		const languageService = instantiationService.invokeFunction(accessor => accessor.get(ILanguageService));
 		store.add(languageService.registerLanguage({ id: 'sql' }));
-		documentService = store.add(new NyalaQueryDocumentService(modelService, languageService, contextService));
+		documentService = store.add(instantiationService.createInstance(NyalaQueryDocumentService));
 		instantiationService.stub(INyalaQueryDocumentService, documentService);
-		instantiationService.stub(IDialogService, new TestDialogService());
 		executionService = store.add(new NyalaQueryExecutionService(bridge, contextService, connections, new NullLogService()));
 		instantiationService.stub(INyalaQueryExecutionService, executionService);
 		notifications = [];

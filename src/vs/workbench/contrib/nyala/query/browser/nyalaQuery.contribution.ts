@@ -35,6 +35,7 @@ import { localize, localize2 } from '../../../../../nls.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { NYALA_CONNECTIONS_VIEW_ID } from '../../bootstrap/browser/nyalaConnectionsView.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
+import { Schemas } from '../../../../../base/common/network.js';
 import { INyalaConnectionService } from '../../connections/common/nyalaConnectionService.js';
 import { INyalaQueryContextService } from '../common/nyalaQueryContext.js';
 import { NyalaQueryContextService } from '../common/nyalaQueryContextService.js';
@@ -63,19 +64,17 @@ Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane
 );
 
 /**
- * Restores a query tab after a reload. The serialized form holds the query id only: sessions,
- * paths and credentials cannot enter it by construction, and N-202 deliberately does not write the
- * SQL body into the layout either. Query text that may carry sensitive literals is persisted only
- * by N-206's own, opt-in store. A restored tab therefore comes back empty and unbound.
+ * Only untitled tabs have a placeholder. Files are reopened explicitly through File > Open,
+ * so no path, SQL or connection is serialized and no empty copy of a saved file is restored.
  */
 export class NyalaQueryEditorSerializer implements IEditorSerializer {
 
 	canSerialize(editorInput: EditorInput): boolean {
-		return editorInput instanceof NyalaQueryEditorInput;
+		return editorInput instanceof NyalaQueryEditorInput && !editorInput.document.file;
 	}
 
 	serialize(editorInput: EditorInput): string | undefined {
-		if (!(editorInput instanceof NyalaQueryEditorInput)) {
+		if (!(editorInput instanceof NyalaQueryEditorInput) || !this.canSerialize(editorInput)) {
 			return undefined;
 		}
 		return JSON.stringify({ queryId: editorInput.queryId });
@@ -108,6 +107,7 @@ class NyalaQueryEditorResolverContribution extends Disposable implements IWorkbe
 		@IEditorResolverService editorResolverService: IEditorResolverService,
 		@ITextModelService textModelService: ITextModelService,
 		@IModelService modelService: IModelService,
+		@INyalaQueryDocumentService documents: INyalaQueryDocumentService,
 		@ILogService logService: ILogService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 	) {
@@ -138,6 +138,25 @@ class NyalaQueryEditorResolverContribution extends Disposable implements IWorkbe
 				}
 			});
 		}));
+		// Keep Open With available. Only local SQL files use a Nyala query as their default editor.
+		this._register(editorResolverService.registerEditor(
+			'*.sql',
+			{
+				id: NyalaQueryEditorInput.ID,
+				label: localize('nyala.query.editorLabel', "SQL Query"),
+				priority: RegisteredEditorPriority.default,
+			},
+			{ canSupportResource: resource => resource.scheme === Schemas.file },
+			{
+				createEditorInput: async ({ resource, options }) => {
+					const document = await documents.openFile(resource);
+					return {
+						editor: this.instantiationService.createInstance(NyalaQueryEditorInput, document.queryId, undefined),
+						options: { ...options, pinned: true },
+					};
+				},
+			}
+		));
 		// globMatchesResource matches scheme and path only. Validate the authority in queryIdOf.
 		this._register(editorResolverService.registerEditor(
 			`${NYALA_QUERY_SCHEME}:/*`,

@@ -20,8 +20,8 @@ import { DisposableStore, IDisposable } from '../../../../../base/common/lifecyc
 import { URI } from '../../../../../base/common/uri.js';
 import { ITextModel } from '../../../../../editor/common/model.js';
 import { localize } from '../../../../../nls.js';
-import { ConfirmResult, IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
-import { EditorInputCapabilities, GroupIdentifier, IRevertOptions, ISaveOptions, IUntypedEditorInput, Verbosity } from '../../../../common/editor.js';
+import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
+import { EditorInputCapabilities, GroupIdentifier, IRevertOptions, ISaveOptions, IUntypedEditorInput, SaveReason, Verbosity } from '../../../../common/editor.js';
 import { EditorInput, IEditorCloseHandler } from '../../../../common/editor/editorInput.js';
 import { NyalaQueryContext } from './nyalaQueryContext.js';
 import { NyalaQueryDocument } from './nyalaQueryDocument.js';
@@ -49,34 +49,13 @@ export class NyalaQueryEditorInput extends EditorInput {
 	/** The query's shared model and context. Never disposed by this input directly. */
 	readonly document: NyalaQueryDocument;
 
-	/**
-	 * A query tab is dirty until its text is saved; the workbench must not close it silently.
-	 * It is not a singleton: the same query may be shown in two groups, sharing the document.
-	 * `Scratchpad` says what is true in N-202: no file backs the tab, so it is kept out of
-	 * "Save All" and out of the dirty-editor LRU cleanup until N-206 adds persistence.
-	 */
 	override get capabilities(): EditorInputCapabilities {
-		return EditorInputCapabilities.Scratchpad;
+		return this.document.file ? EditorInputCapabilities.None : EditorInputCapabilities.Untitled;
 	}
 
-	/**
-	 * Closing a dirty query tab must not offer "Save": there is no file to save to. The dialog
-	 * says what will be lost and offers only Close/Cancel.
-	 */
 	override readonly closeHandler: IEditorCloseHandler = {
 		showConfirm: () => this.isDirty(),
-		confirm: async editors => {
-			const message = editors.length === 1
-				? localize('nyala.query.close.one', 'Close "{0}" without saving?', editors[0].editor.getName())
-				: localize('nyala.query.close.many', 'Close {0} query tabs without saving?', editors.length);
-			const { confirmed } = await this.dialogService.confirm({
-				type: 'warning',
-				message,
-				detail: localize('nyala.query.close.detail', 'A query tab is not saved to a file yet. Its text exists only in this window and will be lost.'),
-				primaryButton: localize('nyala.query.close.confirm', 'Close'),
-			});
-			return confirmed ? ConfirmResult.DONT_SAVE : ConfirmResult.CANCEL;
-		},
+		confirm: editors => this.dialogs.showSaveConfirm(editors.map(({ editor }) => editor.getName())),
 	};
 
 	private readonly documentListeners = this._register(new DisposableStore());
@@ -85,8 +64,8 @@ export class NyalaQueryEditorInput extends EditorInput {
 	constructor(
 		readonly queryId: string,
 		label: string | undefined,
-		@INyalaQueryDocumentService documentService: INyalaQueryDocumentService,
-		@IDialogService private readonly dialogService: IDialogService,
+		@INyalaQueryDocumentService private readonly documentService: INyalaQueryDocumentService,
+		@IFileDialogService private readonly dialogs: IFileDialogService,
 	) {
 		super();
 		this.document = documentService.get(queryId, label);
@@ -97,6 +76,10 @@ export class NyalaQueryEditorInput extends EditorInput {
 		// The label names the connection, so every input of the query must repaint when the shared
 		// binding changes — including a switch that only makes the tab temporarily unbound.
 		this.documentListeners.add(this.document.onDidChangeBinding(() => this._onDidChangeLabel.fire()));
+		this.documentListeners.add(this.document.onDidChangeFile(() => {
+			this._onDidChangeLabel.fire();
+			this._onDidChangeCapabilities.fire();
+		}));
 	}
 
 	override getName(): string {
@@ -151,17 +134,15 @@ export class NyalaQueryEditorInput extends EditorInput {
 		return this.isDirty();
 	}
 
-	/**
-	 * N-202 has no file behind a query tab. `EditorInput.save()` would return `this`, which makes
-	 * Ctrl+S look like it saved something; failing visibly is the honest behavior until N-206 adds
-	 * a real Save As / draft flow.
-	 */
 	override async save(group: GroupIdentifier, options?: ISaveOptions): Promise<EditorInput | undefined> {
-		throw notSavedToFile();
+		if (options?.reason !== undefined && options.reason !== SaveReason.EXPLICIT) {
+			return undefined;
+		}
+		return await this.documentService.save(this.document, false) ? this : undefined;
 	}
 
 	override async saveAs(group: GroupIdentifier, options?: ISaveOptions): Promise<EditorInput | undefined> {
-		throw notSavedToFile();
+		return await this.documentService.save(this.document, true) ? this : undefined;
 	}
 
 	/** Restores the text the tab had when it was opened (or last marked saved). */
@@ -187,9 +168,4 @@ export class NyalaQueryEditorInput extends EditorInput {
 		this.reference.dispose();
 		super.dispose();
 	}
-}
-
-/** The one refusal behind both save entry points; the message is what the notification shows. */
-function notSavedToFile(): Error {
-	return new Error(localize('nyala.query.save.noFile', 'This query tab is not saved to a file yet. Its text exists only in this window; copy the SQL if you need to keep it.'));
 }

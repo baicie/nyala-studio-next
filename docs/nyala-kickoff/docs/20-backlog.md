@@ -9,17 +9,17 @@
 - [x] 在 macOS arm64 安装 `73f1f0ccd0a`。双库查询、翻页、取消、标签命名和重载已通过[本地验证](15-testing-performance.md)。
 - [ ] 用日常 SQL 试用，记录连接目标、结果显示和取消操作中的问题。先修影响使用的缺陷，待使用者确认本轮结束。
 
-### 下一版建议 · N-206 手动保存 SQL
+### 当前交付 · N-206 手动保存 SQL
 
 依赖 N-202 查询文档。第一轮只做显式文件保存，沿用 [Code OSS 文件保存流程](14-storage.md)。独立的草稿存储留到下一轮。
 
-- [ ] **保存新查询。** 在 `Query 1` 和由表名生成的查询中按 ⌘S，均可选择 `.sql` 文件。核对文件正文与编辑器完全一致，写入成功才显示文件名并清除未保存标记。
-- [ ] **处理取消和失败。** 取消选址、拒绝覆盖、目标不可写时，保留原标签、SQL、连接和修改状态。写入失败可重试。
-- [ ] **验证重开与继续编辑。** 再次保存更新原文件。退出、升级后重新打开，正文一致，重新选库后能手动执行。打开文件本身触发零次查询。
-- [ ] **补回归测试。** 覆盖中文文件名、分屏共享文档、保存期间继续输入和双库标签隔离。确认查询标签的布局数据仍不写入 SQL 正文、连接凭据或会话信息。
+- [x] **保存新查询。** 在 `Query 1` 和由表名生成的查询中按 ⌘S，均可选择 `.sql` 文件。核对文件正文与编辑器完全一致，写入成功才显示文件名并清除未保存标记。
+- [x] **处理取消和失败。** 取消选址、拒绝覆盖、目标不可写时，保留原标签、SQL、连接和修改状态。写入失败可重试。
+- [x] **验证重开与继续编辑。** 再次保存更新原文件。退出、升级后重新打开，正文一致，重新选库后能手动执行。打开文件本身触发零次查询。
+- [x] **补回归测试。** 覆盖中文文件名、分屏共享文档、保存期间继续输入和双库标签隔离。确认查询标签的布局数据仍不写入 SQL 正文、连接凭据或会话信息。
 - [ ] **交付试用。** 更新 [N-202 保存约定](../../adr/0007-n202-query-editor-context.md) 和[测试矩阵](15-testing-performance.md)。通过类型检查、查询编辑器测试和隐藏窗口桌面测试后，打包安装，在安装版重复保存与重开步骤，等待试用反馈。
 
-优先检查 [NyalaQueryEditorInput](../../../src/vs/workbench/contrib/nyala/query/common/nyalaQueryEditorInput.ts) 的保存与关闭流程、[共享文档](../../../src/vs/workbench/contrib/nyala/query/common/nyalaQueryDocument.ts) 的版本标记，以及[编辑器测试](../../../src/vs/workbench/contrib/nyala/test/browser/nyalaQueryEditor.test.ts)和[桌面测试](../../../scripts/nyala/smoke-sqlite.ts)。
+- [ ] **试用反馈。** 在日常查询中验证保存、另存为和重开，确认后再推进可选草稿。
 
 ### 随后 · P2 剩余工作
 
@@ -84,11 +84,11 @@
 | ID | Priority | Depends | 任务 | 验收/证据 |
 |---|---|---|---|---|
 | N-201 | P0 | N-105,N-005 | Connections Tree | [树节点右键菜单](../../adr/0007-n202-query-editor-context.md)支持连接操作、新建绑定查询和生成 SELECT。 [试用版活动栏](06-ui-ux.md)默认固定数据库、资源管理器、扩展，底部保留管理齿轮并默认隐藏账户入口。升级保留手动布局和账户显示偏好。 加载/错误/Refresh/离线 · **首轮交付**（`feat/p2-connections-foundation`，PR B）：受控 IPC 桥（六命令白名单、Main 侧参数校验、按窗口绑定）、Profile/Session/Generation 身份、`WorkbenchAsyncDataTree` 的 Connections 视图（连接/断开/刷新/展开表列/`lost` 状态）。未做：profile 删除与编辑、catalog 分页加载更多、桌面原生 E2E；见 [ADR 0006](../../adr/0006-p2-workbench-runtime-bridge.md)。**合并后加固**（`fix/post-merge-safety-closure`）：Profile 身份改为 `p_<uuid>` 并与路径去重分离、连接尝试计数器（重叠 connect / connect 期间 disconnect / catalog 失败不再泄漏 session）、`executionRollback` 不再被只读失败覆盖；浏览器套件从占位断言改为真实 Connections 树（18 passing） |
-| N-202 | P0 | N-106,N-005 | Query EditorInput + Context | [查询标签](06-ui-ux.md)按窗口编号，生成 SELECT 时显示表名或视图名。两 Tab 不串 profile/session · **首轮交付**（`feat/n202-query-editor-context`，Draft PR）：原生 `EditorInput`/`EditorPane`（`AbstractTextCodeEditor` + Monaco）、每个查询一个 `NyalaQueryContext`（`queryId`/`profileId`/`sessionId`/`sessionGeneration`/`runtimeGeneration`/`readOnly`/`defaultDatabase`/`defaultSchema`）、`nyala-query://local/<queryId>`（不含路径/连接串/凭据）、`Nyala: New Query` 与显式 `Nyala: Change Query Connection`；运行时换代、Profile 断开或被重连都会解除绑定且不自动改绑。切换连接期间（`switching`）没有执行目标，切换失败不回退旧连接，只有最新一次选择能生效。同一 `queryId` 的多个 Input 通过 `NyalaQueryDocument` 共享文本与上下文（引用计数，最后一个关闭才销毁）；`save()`/`saveAs()` 显式失败而不是静默成功，关闭脏标签页的确认不提供无效的保存，序列化只写 `queryId`、不写 SQL 正文。未做：执行命令与键位（N-203）、结果面板（N-204/N-205）、草稿持久化与 `.sql` 文件保存（N-206）；见 [ADR 0007](../../adr/0007-n202-query-editor-context.md) |
+| N-202 | P0 | N-106,N-005 | Query EditorInput + Context | [查询标签](06-ui-ux.md)按窗口编号，生成 SELECT 时显示表名或视图名。两 Tab 不串 profile/session · **首轮交付**（`feat/n202-query-editor-context`，Draft PR）：原生 `EditorInput`/`EditorPane`（`AbstractTextCodeEditor` + Monaco）、每个查询一个 `NyalaQueryContext`（`queryId`/`profileId`/`sessionId`/`sessionGeneration`/`runtimeGeneration`/`readOnly`/`defaultDatabase`/`defaultSchema`）、`nyala-query://local/<queryId>`（不含路径/连接串/凭据）、`Nyala: New Query` 与显式 `Nyala: Change Query Connection`；运行时换代、Profile 断开或被重连都会解除绑定且不自动改绑。切换连接期间（`switching`）没有执行目标，切换失败不回退旧连接，只有最新一次选择能生效。同一 `queryId` 的多个 Input 通过 `NyalaQueryDocument` 共享文本与上下文（引用计数，最后一个关闭才销毁）；本地试用分支已接入手动保存和重开文件。未关联文件的标签仅序列化 `queryId`。可选本地草稿待交付。见 [ADR 0007](../../adr/0007-n202-query-editor-context.md) |
 | N-203 | P0 | N-202 | Commands & Keybindings | **实现完成（Draft PR #51）**：选区/当前语句/全文三种模式；`Ctrl/Cmd+Enter` 选区优先否则当前语句，`Shift+Ctrl/Cmd+Enter` 全文；多语句选区明确拒绝并指向 Execute Script；SQL-aware 分割含 SQLite Trigger；执行快照在第一个 `await` 前冻结；`canExecute()` 门禁；按 `ExecutionId` 取消/校准，取消回复不覆盖权威状态；结果租约与每窗口上限；Main 进程白名单、参数与回复校验，`sent`/`answered` 区分未执行与未知；见 [ADR 0008](../../adr/0008-n203-query-execution.md) 与 [实施拆分](32-n203-execution-plan.md) |
 | N-204 | P0 | N-107 | Basic Result Panel | [SQLite 只读试用](../../adr/0009-sqlite-preview.md)默认固定 SQL Results 和 Output。结果标题已显示连接名、行数或分页范围、运行时耗时。Output 默认显示 Nyala Runtime，可通过 Show All Logs... 选择其他通道。待使用者确认，N-107 的完整流式读取仍待交付 |
 | N-205 | P0 | N-204 | Virtualized Grid + Byte Cache | 100k×20 浏览不全 DOM |
-| N-206 | P0 | N-202 | SQL 文件保存与可选草稿 | [分两轮验收](#todo)。显式保存、失败保留修改、重开后手动选库。草稿默认关闭，可恢复和清空，无自动重放 |
+| N-206 | P0 | N-202 | SQL 文件保存与可选草稿 | [分两轮验收](#todo)。手动保存已进入试用，失败保留修改，重开后手动选库。待开发的草稿默认关闭，可恢复和清空，无自动重放 |
 | N-207 | P0 | N-201..206 | SQLite Desktop E2E | 连接→编辑→执行→结果→重启 |
 | N-208 | P1 | N-203 | Connection UI accessibility | [Light 2026 默认主题](06-ui-ux.md)已验证。键盘、屏读、缩放与其他主题仍待全面验证 |
 

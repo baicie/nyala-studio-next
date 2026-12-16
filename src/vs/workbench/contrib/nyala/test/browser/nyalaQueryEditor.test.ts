@@ -12,6 +12,7 @@ import assert from 'assert';
 import { Dimension } from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { isCancellationError } from '../../../../../base/common/errors.js';
 import { DeferredPromise } from '../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
@@ -20,7 +21,8 @@ import { ILanguageService } from '../../../../../editor/common/languages/languag
 import { IModelService } from '../../../../../editor/common/services/model.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { INyalaRuntimeState } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeIpc.js';
-import { ITestInstantiationService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
+import { ITestInstantiationService, TestBeforeShutdownEvent, TestLifecycleService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
+import { ILifecycleService } from '../../../../services/lifecycle/common/lifecycle.js';
 import { NYALA_CHANGE_CONNECTION_COMMAND_ID, NYALA_NEW_QUERY_COMMAND_ID, NyalaQueryEditorSerializer } from '../../query/browser/nyalaQuery.contribution.js';
 import { NyalaQueryEditorPane } from '../../query/browser/nyalaQueryEditorPane.js';
 import { INyalaQueryContextService } from '../../query/common/nyalaQueryContext.js';
@@ -32,8 +34,9 @@ import { INyalaCatalog, INyalaConnectionHandle, INyalaConnectionService, INyalaC
 import { IEditorGroup } from '../../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { EditorExtensions, EditorInputCapabilities, EditorResourceAccessor, IEditorFactoryRegistry } from '../../../../common/editor.js';
-import { ConfirmResult, IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
-import { TestDialogService } from '../../../../../platform/dialogs/test/common/testDialogService.js';
+import { ConfirmResult, IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
+import { ITextFileService } from '../../../../services/textfile/common/textfiles.js';
+import { createFileStat } from '../../../../test/common/workbenchTestServices.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { MenuId, MenuRegistry, isIMenuItem } from '../../../../../platform/actions/common/actions.js';
@@ -145,6 +148,8 @@ suite('Nyala query editor', () => {
 	let contextService: NyalaQueryContextService;
 	let documentService: NyalaQueryDocumentService;
 	let instantiationService: ITestInstantiationService;
+	let dialogs: IFileDialogService;
+	let files: ITextFileService;
 
 	setup(() => {
 		connections = store.add(new FakeConnectionService());
@@ -152,12 +157,13 @@ suite('Nyala query editor', () => {
 		instantiationService = workbenchInstantiationService(undefined, store);
 		instantiationService.stub(INyalaConnectionService, connections);
 		instantiationService.stub(INyalaQueryContextService, contextService);
-		const modelService = instantiationService.invokeFunction(accessor => accessor.get(IModelService));
+		dialogs = instantiationService.invokeFunction(accessor => accessor.get(IFileDialogService));
+		files = instantiationService.invokeFunction(accessor => accessor.get(ITextFileService));
 		// The built-in `sql` language comes from an extension, which this suite does not load;
 		// registering the id keeps the model's language the one the editor asks for.
 		const languageService = instantiationService.invokeFunction(accessor => accessor.get(ILanguageService));
 		store.add(languageService.registerLanguage({ id: 'sql' }));
-		documentService = store.add(new NyalaQueryDocumentService(modelService, languageService, contextService));
+		documentService = store.add(instantiationService.createInstance(NyalaQueryDocumentService));
 		instantiationService.stub(INyalaQueryDocumentService, documentService);
 	});
 
@@ -854,12 +860,117 @@ suite('Nyala query editor', () => {
 		}, { text: '', queryId: 'q_1', dirty: false, bound: false, execution: false });
 	});
 
-	test('saving a query tab reports that it has no file instead of pretending to succeed', async () => {
-		const input = createInput('q_1');
+	test('save and save as share the filename, binding and dirty state across splits', async () => {
+		connections.rows = [connectedRow('p_a', 's_a'), connectedRow('p_b', 's_b')];
+		const input = createInput('q_a', '客户');
+		const split = createInput('q_a');
+		const other = createInput('q_b');
+		await contextService.bind(input.getContext(), 'p_a');
+		await contextService.bind(other.getContext(), 'p_b');
+		const first = URI.file('/tmp/客户.sql');
+		const second = URI.file('/tmp/客户副本.sql');
+		const targets = [first, second];
+		const writes: string[] = [];
+		dialogs.showSaveDialog = async options => {
+			assert.ok(options.defaultUri?.path.endsWith('.sql'));
+			return targets.shift();
+		};
+		files.write = async (resource, value) => {
+			writes.push(`${resource.path}:${value}`);
+			return createFileStat(resource);
+		};
 		input.getModel().setValue('SELECT 1;');
+		other.getModel().setValue('SELECT 99;');
+		let labels = 0;
+		store.add(split.onDidChangeLabel(() => labels++));
+		assert.strictEqual(await input.save(1), input);
+		assert.strictEqual(labels, 1);
+		assert.deepStrictEqual([split.getName(), split.isDirty(), input.getName()], ['客户.sql', false, '客户.sql']);
+		split.getModel().setValue('SELECT 2;');
+		await split.save(2);
+		await input.saveAs(1);
+		assert.deepStrictEqual(writes, ['/tmp/客户.sql:SELECT 1;', '/tmp/客户.sql:SELECT 2;', '/tmp/客户副本.sql:SELECT 2;']);
+		assert.deepStrictEqual([split.getName(), split.isDirty(), other.getName(), other.isDirty()], ['客户副本.sql', false, 'Query 1', true]);
+		assert.deepStrictEqual([input.getContext().binding?.profileId, other.getContext().binding?.profileId], ['p_a', 'p_b']);
+		assert.strictEqual(input.resource.toString(), 'nyala-query://local/q_a');
+		const serializer = new NyalaQueryEditorSerializer();
+		assert.strictEqual(serializer.serialize(input), undefined);
+	});
 
-		await assert.rejects(input.save(1), /not saved to a file/);
-		await assert.rejects(input.saveAs(1), /not saved to a file/);
+	test('cancelling a destination or failing to write leaves SQL and connection available for retry', async () => {
+		connections.rows = [connectedRow('p_a', 's_a')];
+		const input = createInput();
+		await contextService.bind(input.getContext(), 'p_a');
+		input.getModel().setValue('SELECT 42;');
+		const target = URI.file('/tmp/retry.sql');
+		files.write = async () => { throw new Error('read-only folder'); };
+		dialogs.showSaveDialog = async () => undefined;
+		assert.strictEqual(await input.save(1), undefined);
+		dialogs.showSaveDialog = async () => target;
+		await assert.rejects(input.save(1), /read-only folder/);
+		assert.deepStrictEqual([input.getName(), input.isDirty(), input.getModel().getValue(), input.getContext().binding?.profileId], ['Query 1', true, 'SELECT 42;', 'p_a']);
+		assert.strictEqual(input.document.file, undefined);
+		files.write = async resource => createFileStat(resource);
+		assert.strictEqual(await input.save(1), input);
+		input.getModel().setValue('SELECT 43;');
+		dialogs.showSaveDialog = async () => URI.file('/tmp/copy.sql');
+		files.write = async () => { throw new Error('disk full'); };
+		await assert.rejects(input.saveAs(1), /disk full/);
+		assert.deepStrictEqual([input.getName(), input.isDirty(), input.getModel().getValue()], ['retry.sql', true, 'SELECT 43;']);
+	});
+
+	test('a save only marks the snapshot written to disk clean, including after undo and revert', async () => {
+		const input = createInput();
+		const writing = new DeferredPromise<void>();
+		const finish = new DeferredPromise<void>();
+		dialogs.showSaveDialog = async () => URI.file('/tmp/query.sql');
+		files.write = async (resource, value) => {
+			assert.strictEqual(value, 'SELECT 1;');
+			writing.complete();
+			await finish.p;
+			return createFileStat(resource);
+		};
+		const model = input.getModel();
+		model.setValue('SELECT 1;');
+		const saving = input.save(1);
+		await writing.p;
+		assert.deepStrictEqual([input.isDirty(), input.getName()], [true, 'Query 1']);
+		model.pushEditOperations([], [{ range: model.getFullModelRange(), text: 'SELECT 2;' }], () => null);
+		finish.complete();
+		await saving;
+		assert.deepStrictEqual([input.getName(), input.isDirty(), model.getValue()], ['query.sql', true, 'SELECT 2;']);
+		await model.undo();
+		assert.strictEqual(input.isDirty(), false);
+		await model.redo();
+		assert.strictEqual(input.isDirty(), true);
+		await input.revert(1);
+		assert.deepStrictEqual([model.getValue(), input.isDirty()], ['SELECT 1;', false]);
+	});
+
+	test('reopening a saved file loads the text without a connection, protects external edits and keeps one live owner', async () => {
+		const file = URI.file('/tmp/日志.sql');
+		const stat = createFileStat(file);
+		files.read = async () => ({ ...stat, encoding: 'utf8', value: 'SELECT 7;\r\n' });
+		const document = await documentService.openFile(file);
+		const input = createInput(document.queryId);
+		assert.deepStrictEqual([input.getName(), input.isDirty(), input.getContext().isBound, input.getModel().getValue()], ['日志.sql', false, false, 'SELECT 7;\r\n']);
+		input.getModel().setValue('SELECT 8;');
+		assert.strictEqual(await documentService.openFile(file), document);
+		assert.ok(input.isDirty());
+		const other = createInput('q_other');
+		other.getModel().setValue('SELECT 9;');
+		dialogs.showSaveDialog = async () => file;
+		let writes = 0;
+		files.write = async (resource, value, options) => {
+			writes++;
+			assert.strictEqual(options?.etag, stat.etag);
+			assert.strictEqual(options?.mtime, stat.mtime);
+			throw new Error('file modified since');
+		};
+		await assert.rejects(other.save(1), /already open/);
+		assert.strictEqual(writes, 0);
+		await assert.rejects(input.save(1), /file modified since/);
+		assert.strictEqual(writes, 1);
 		assert.strictEqual(input.isDirty(), true);
 	});
 
@@ -878,33 +989,89 @@ suite('Nyala query editor', () => {
 		}, { dirtyBefore: true, text: 'SELECT 1;', dirtyAfter: false });
 	});
 
-	test('closing a dirty query tab asks before discarding text and never offers a save', async () => {
-		const input = createInput('q_1');
-		const dialogService = instantiationService.invokeFunction(accessor => accessor.get(IDialogService)) as TestDialogService;
-		const closeHandler = input.closeHandler!;
-
-		const cleanPrompt = closeHandler.showConfirm();
+	test('table names never redirect the save dialog and only local SQL files can be written', async () => {
+		const input = createInput('q_unsafe', '../private/folder');
+		const home = URI.file('/work');
+		dialogs.defaultFilePath = async () => home;
+		let suggestion: string | undefined;
+		dialogs.showSaveDialog = async options => {
+			suggestion = options.defaultUri?.path;
+			return URI.file('/work/shop.sqlite');
+		};
 		input.getModel().setValue('SELECT 1;');
-		const dirtyPrompt = closeHandler.showConfirm();
+		await assert.rejects(input.save(1), /local file/);
+		assert.strictEqual(suggestion, '/work/Query.sql');
+		await assert.rejects(documentService.openFile(URI.parse('https://example.invalid/query.sql')), /local file/);
+		assert.strictEqual(input.isDirty(), true);
+	});
 
-		dialogService.setConfirmResult({ confirmed: false, checkboxChecked: false });
-		const cancelled = await closeHandler.confirm([{ editor: input, groupId: 1 }]);
-		dialogService.setConfirmResult({ confirmed: true, checkboxChecked: false });
-		const accepted = await closeHandler.confirm([{ editor: input, groupId: 1 }]);
+	test('a late read cannot recreate a model or context after window disposal', async () => {
+		const reading = new DeferredPromise<void>();
+		const finish = new DeferredPromise<void>();
+		files.read = async resource => {
+			reading.complete();
+			await finish.p;
+			return { ...createFileStat(resource), encoding: 'utf8', value: 'SELECT 1;' };
+		};
+		const opening = documentService.openFile(URI.file('/tmp/late.sql'));
+		await reading.p;
+		documentService.dispose();
+		finish.complete();
+		assert.ok(await opening.then(() => false, isCancellationError));
+		assert.strictEqual(documentService.documentListenerCount, 0);
+	});
 
-		assert.deepStrictEqual({
-			cleanPrompt,
-			dirtyPrompt,
-			cancelled,
-			accepted,
-			capabilities: input.capabilities,
-		}, {
-			cleanPrompt: false,
-			dirtyPrompt: true,
-			cancelled: ConfirmResult.CANCEL,
-			accepted: ConfirmResult.DONT_SAVE,
-			capabilities: EditorInputCapabilities.Scratchpad,
-		});
+	test('closing a dirty query offers the standard save, discard and cancel choices', async () => {
+		const input = createInput();
+		const handler = input.closeHandler!;
+		assert.strictEqual(handler.showConfirm(), false);
+		assert.strictEqual(input.capabilities, EditorInputCapabilities.Untitled);
+		input.getModel().setValue('SELECT 1;');
+		assert.strictEqual(handler.showConfirm(), true);
+		for (const choice of [ConfirmResult.SAVE, ConfirmResult.DONT_SAVE, ConfirmResult.CANCEL]) {
+			dialogs.showSaveConfirm = async names => {
+				assert.deepStrictEqual(names, ['Query 1']);
+				return choice;
+			};
+			assert.strictEqual(await handler.confirm([{ editor: input, groupId: 1 }]), choice);
+		}
+	});
+
+	test('shutdown prompts once per dirty document and vetoes cancelled, failed or incomplete saves', async () => {
+		const lifecycle = instantiationService.invokeFunction(accessor => accessor.get(ILifecycleService));
+		assert.ok(lifecycle instanceof TestLifecycleService);
+		const shutdown = async () => {
+			const event = new TestBeforeShutdownEvent();
+			lifecycle.fireBeforeShutdown(event);
+			return event.value;
+		};
+		const input = createInput();
+		const split = createInput();
+		assert.strictEqual(await shutdown(), false);
+		input.getModel().setValue('SELECT 1;');
+		let choice = ConfirmResult.CANCEL;
+		dialogs.showSaveConfirm = async names => {
+			assert.deepStrictEqual(names, ['Query 1']);
+			return choice;
+		};
+		assert.strictEqual(await shutdown(), true);
+		choice = ConfirmResult.SAVE;
+		dialogs.showSaveDialog = async () => undefined;
+		assert.strictEqual(await shutdown(), true);
+		dialogs.showSaveDialog = async () => URI.file('/tmp/on-exit.sql');
+		const errors: string[] = [];
+		const notifications = instantiationService.invokeFunction(accessor => accessor.get(INotificationService));
+		notifications.error = error => errors.push(String(error));
+		files.write = async () => { throw new Error('write failed'); };
+		assert.strictEqual(await shutdown(), true);
+		assert.strictEqual(errors.length, 1);
+		assert.ok(split.isDirty());
+		choice = ConfirmResult.DONT_SAVE;
+		assert.strictEqual(await shutdown(), false);
+		choice = ConfirmResult.SAVE;
+		files.write = async resource => createFileStat(resource);
+		assert.strictEqual(await shutdown(), false);
+		assert.strictEqual(split.isDirty(), false);
 	});
 
 	test('a corrupt serialized tab is refused instead of restoring something unexpected', () => {
