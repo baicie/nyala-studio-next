@@ -40,6 +40,8 @@
 | [Output 通道选择](../../adr/0009-sqlite-preview.md) | PASS，Nyala 与 Output 的 Chromium 测试 256 项，含启用 GC 的资源回收测试。Electron 开发版 SQLite 20/20，验证下拉菜单两项、取消和重开完整列表、切换 Window 和运行时日志、重载恢复默认项，并核对实际输出模型 |
 | [N-206 手动保存 SQL](../../adr/0007-n202-query-editor-context.md) | PASS，客户端和冒烟脚本类型检查、7 个变更文件 lint、Nyala Chromium 244 项。覆盖分屏、双库、失败重试、并发编辑、撤销与恢复、关闭确认、窗口销毁和序列化 |
 | N-206 开发版 Electron | PASS，隐藏窗口 25/25。使用工作台文件选择框和临时 SQLite 文件，核对拒绝覆盖、中文文件名、生成 SELECT、另存为、再次保存、重载后 ⌘O、未绑定和零执行、重新选库执行、关闭取消及保存 |
+| N-206 macOS arm64 安装版 `9b4645267aa` | PASS，本机临时签名通过严格校验，SQLite 桌面冒烟 25/25。另起进程复测 4/4，重开开发版保存的三份文件，正文一致，未自动绑定或执行。临时只读文件写入失败时原文和编辑均保留，恢复写权限后重试成功。测试窗口未显示、未抢焦点 |
+| N-206 系统文件选择框 | NOT RUN，自动化在独立配置使用工作台简易选择框，避免弹出系统窗口。日常配置保持原设置 |
 | 首版查询面板变更的 9 个 TypeScript 文件 lint | PASS |
 | 合入本地试用分支的 N-203 草稿文件 lint | FAIL，8 个文件仍有 19 项告警，包含测试分层、类型断言和本地化问题 |
 | [macOS arm64 安装包](../../../scripts/nyala/install-macos.sh) | PASS，Rust release、桌面构建、产品与 RPC 合同检查、类型检查、4 个打包相关 TS 文件 lint、ShellCheck、Node 263 项及 Chromium 58 项 |

@@ -2,11 +2,12 @@
 
 ## 2026-12-16 · macOS 本地试用
 
-**P2 正在试用，下一版建议先做 SQL 文件保存。** 当前安装版来自 `feat/sqlite-preview` 的 `73f1f0ccd0a`，基于 Code OSS 1.151.0、Electron 和 Rust SQL 运行时。此处记录本机进度，主线状态以 Git 和 PR 为准。
+**P2 正在试用 N-206 手动保存 SQL。** 本机安装版为 `feat/sqlite-preview` 的 `9b4645267aa`，基于 Code OSS 1.151.0、Electron 和 Rust SQL 运行时。主线状态以 Git 和 PR 为准。
 
-- **PASS**　SQLite 只读连接、右键生成 SELECT、独立查询标签、结果分页和取消已在本机可用。[验证记录](docs/15-testing-performance.md)包含 238 项 Chromium 测试和 18 项 SQLite 桌面测试。
-- **待试用确认**　查询标签当前仅保留在内存中，重启会恢复空白标签。每次查询最多取 200 行，每页最多 100 行。详见[试用说明](../adr/0009-sqlite-preview.md)。
-- **NOT RUN**　N-206 的文件保存和可选草稿仍在计划中，尚无对应交付版本可验收。具体顺序见[路线图](docs/19-roadmap.md)，按 [TODO](docs/20-backlog.md#todo) 跟进。
+- **PASS**　⌘S 保存本地 SQL，⇧⌘S 另存为。退出后按 ⌘O 重开文件，手动选库，再按 ⌘Enter 执行。打开文件不会绑定数据库或执行 SQL。
+- **PASS**　[验证记录](docs/15-testing-performance.md)包含 Nyala Chromium 244 项、开发版和安装版 SQLite 桌面测试各 25 项，以及安装版跨进程重开和写入失败重试 4 项。
+- **待试用确认**　请用日常查询验证保存和重开。每次查询最多取 200 行，每页最多 100 行。未保存的修改没有崩溃恢复能力。详见[试用说明](../adr/0009-sqlite-preview.md)。
+- **NOT RUN**　独立的可选草稿留待下一轮。具体顺序见[路线图](docs/19-roadmap.md)和 [TODO](docs/20-backlog.md#todo)。
 
 ## 历史移交记录
 
