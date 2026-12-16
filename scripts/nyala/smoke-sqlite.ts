@@ -294,10 +294,13 @@ async function expectResult(page: Page, name: string, value: string): Promise<vo
 }
 
 async function checkActivityBar(page: Page): Promise<void> {
-	const items = page.locator('.part.activitybar > .content > .composite-bar .action-item a.action-label:visible');
+	const bar = page.locator('.part.activitybar');
+	const items = bar.locator(':scope > .content > .composite-bar .action-item a.action-label:visible');
 	const labels = await items.evaluateAll(icons => icons.map(icon => icon.getAttribute('aria-label') ?? ''));
 	const expected = ['Nyala Connections', 'Explorer', 'Extensions'];
 	check(labels.length === expected.length && expected.every((name, index) => labels[index].startsWith(name)), `unexpected activity bar: ${JSON.stringify(labels)}`);
+	check(await bar.locator('a.action-label[aria-label^="Manage"]').isVisible(), 'expected the Manage gear');
+	check(await bar.locator('a.action-label[aria-label^="Accounts"]').isHidden(), 'expected Accounts to be hidden by default');
 }
 
 async function whenRestored(page: Page): Promise<void> {
@@ -443,7 +446,7 @@ async function main(): Promise<void> {
 		await step('Database first, then Explorer and Extensions', async page => {
 			await checkActivityBar(page);
 			await page.locator('.nyala-connections-empty').waitFor({ state: 'visible', timeout: 5_000 });
-			return 'three entries, Connections open by default';
+			return 'three entries, Connections open, Manage visible, Accounts hidden';
 		});
 
 		await step('A2 empty Connections state', async page => {

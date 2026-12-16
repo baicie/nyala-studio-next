@@ -34,6 +34,7 @@
 | Nyala 单元与集成测试 | PASS，Node 262 项，Chromium 58 项 |
 | [Electron 实库冒烟](../../../scripts/nyala/smoke-sqlite.ts) | PASS，11/11。双库绑定互不干扰，选区、当前语句、脚本与无效选区，100 + 5 行同次执行翻页，取消后重查 NULL 和 int64，重载重连，日志无 Nyala 错误 |
 | [活动栏](06-ui-ux.md) | PASS，Chromium 61 项。全新配置和旧版默认布局的 Electron 开发构建分别通过 12/12 项，含初次显示、图标顺序、重载检查。单测覆盖自定义布局、额外扩展与窗口覆盖 |
+| [账户入口](06-ui-ux.md) | PASS，Nyala Chromium 232 项，覆盖新配置、已迁移布局与手动恢复。Electron 开发版 SQLite 17/17，启动和重载后均只显示管理齿轮。另在隐藏窗口中验证右键勾选 Accounts、重载后仍显示、再次隐藏 |
 | 首版查询面板变更的 9 个 TypeScript 文件 lint | PASS |
 | 合入本地试用分支的 N-203 草稿文件 lint | FAIL，8 个文件仍有 19 项告警，包含测试分层、类型断言和本地化问题 |
 | [macOS arm64 安装包](../../../scripts/nyala/install-macos.sh) | PASS，Rust release、桌面构建、产品与 RPC 合同检查、类型检查、4 个打包相关 TS 文件 lint、ShellCheck、Node 263 项及 Chromium 58 项 |

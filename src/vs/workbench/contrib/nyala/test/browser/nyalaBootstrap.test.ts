@@ -20,6 +20,7 @@ import { TestNotificationService } from '../../../../../platform/notification/te
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { InMemoryStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { ActivitybarPart } from '../../../../browser/parts/activitybar/activitybarPart.js';
+import { AccountsActivityActionViewItem, isAccountsActionVisible } from '../../../../browser/parts/globalCompositeBar.js';
 import { getPinnedViewContainers } from '../../../../browser/parts/paneCompositeBar.js';
 import { registerWorkbenchContribution2, WorkbenchContributionsRegistry, WorkbenchPhase } from '../../../../common/contributions.js';
 import { Extensions as ViewExtensions, IViewContainersRegistry, IViewDescriptorService, IViewsRegistry, ViewContainerLocation } from '../../../../common/views.js';
@@ -229,9 +230,23 @@ suite('Nyala activity bar', () => {
 	test('a fresh profile pins just the three primary views with Connections first', () => {
 		const storage = store.add(new InMemoryStorageService());
 		applyNyalaActivityBarDefaults(storage);
+		assert.strictEqual(isAccountsActionVisible(storage), false);
 		const pins = getPinnedViewContainers(storage, key);
 		assert.deepStrictEqual(pins.filter(item => item.pinned).map(item => item.id), expected);
 		assert.strictEqual(pins.length, oldPins.length);
+	});
+
+	test('hides Accounts on previously migrated profiles without resetting pins or a later opt-in', () => {
+		const storage = store.add(new InMemoryStorageService());
+		storage.store('nyala.activityBar.defaults.v1', true, StorageScope.PROFILE, StorageTarget.USER);
+		storage.store(key, JSON.stringify(oldPins), StorageScope.PROFILE, StorageTarget.USER);
+		assert.strictEqual(applyNyalaActivityBarDefaults(storage), false);
+		assert.strictEqual(isAccountsActionVisible(storage), false);
+		assert.strictEqual(storage.get(key, StorageScope.PROFILE), JSON.stringify(oldPins));
+
+		storage.store(AccountsActivityActionViewItem.ACCOUNTS_VISIBILITY_PREFERENCE_KEY, true, StorageScope.PROFILE, StorageTarget.USER);
+		applyNyalaActivityBarDefaults(storage);
+		assert.strictEqual(isAccountsActionVisible(storage), true);
 	});
 
 	test('upgrades the previous default once and preserves added views and later user changes', () => {

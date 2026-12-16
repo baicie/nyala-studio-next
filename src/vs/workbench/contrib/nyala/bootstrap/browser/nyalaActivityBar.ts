@@ -5,6 +5,7 @@
 
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { ActivitybarPart } from '../../../../browser/parts/activitybar/activitybarPart.js';
+import { AccountsActivityActionViewItem } from '../../../../browser/parts/globalCompositeBar.js';
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
 import { ViewContainerLocation } from '../../../../common/views.js';
 import { IWorkbenchLayoutService, Parts } from '../../../../services/layout/browser/layoutService.js';
@@ -22,6 +23,12 @@ const hidden = new Set([SEARCH, SCM, DEBUG]);
 
 /** Seed the native profile pins before the bar renders. Leave custom layouts and per-window overrides alone. */
 export function applyNyalaActivityBarDefaults(storage: IStorageService): boolean {
+	// Accounts has its own preference, independent of the one-time pin migration.
+	const accountsKey = AccountsActivityActionViewItem.ACCOUNTS_VISIBILITY_PREFERENCE_KEY;
+	if (storage.getBoolean(accountsKey, StorageScope.PROFILE) === undefined) {
+		storage.store(accountsKey, false, StorageScope.PROFILE, StorageTarget.USER);
+	}
+
 	if (storage.getBoolean(layoutKey, StorageScope.PROFILE)) {
 		return false;
 	}
