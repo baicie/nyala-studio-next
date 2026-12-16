@@ -141,6 +141,7 @@ Created → Queued → Running → Streaming → Completed
 - 仅 `retryable: true` 的错误允许自动重试，且写语句与事务永不自动重放。
 - `executionRollback` 只出现在执行失败且没有交付结果时：`rolled_back` 表示这次执行的所有改动都已撤销（语句从未运行，或语句/脚本未进入任何写入），`unknown` 表示**可能已经有写入提交**，客户端必须按“结果未知”处理而不能当失败重放。v1 没有执行级事务（脚本自己的 `BEGIN`/`COMMIT` 属于客户端），所以带 `RETURNING` 的写语句被行数上限截断、被取消或超时后，SQLite 的提交状态不由 runtime 断言；ADR 0002 后续项 14 记录了这一限制。失败**之前**已有语句成功的脚本同样报 `unknown`：SQLite 按语句自动提交，前面那条已经落库。
 - 资源限制（默认值可被 hello 覆盖，实现须压测校准）：`frameMaxBytes` 8 MiB、`maxInitialRows` 200、`maxPageRows` 1000、`maxResultTtlSecs` 300、`maxConcurrentExecutions` 4。超限回 `RESOURCE_LIMIT`，不允许静默截断。
+- SQLite 只读游标使用既有 v1 字段。初始行数限制预读，首个请求不传游标或传 null，后续原样回传上一页的 `nextCursor`。总数未知时省略估计。句柄就绪后发生的错误由取数请求返回。停止读取使用 `result.release`，关闭连接使活动游标失效。
 
 ## 8. 变更策略
 

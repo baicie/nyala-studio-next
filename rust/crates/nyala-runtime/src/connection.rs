@@ -249,7 +249,7 @@ impl Sessions {
 	}
 
 	/// `metadata.listObjects` and `metadata.describe`: the call is queued on the session worker and
-	/// its reply follows as [`Event::Metadata`] (`server.rs`). Returns the session that owes the
+	/// its reply follows as [`Event::Response`] (`server.rs`). Returns the session that owes the
 	/// answer.
 	pub(crate) fn metadata(
 		&self,
@@ -437,7 +437,26 @@ impl Sessions {
 		}
 	}
 
-	/// `result.fetchPage`. A result of a session that closed stays readable while its registry is
+	/// Queue a live cursor read, returning the session that owes the asynchronous reply.
+	pub(crate) fn start_fetch(
+		&mut self,
+		params: &Map<String, Value>,
+		request: &str,
+	) -> Result<Option<String>, RpcError> {
+		let id = Self::id_param(params, "resultId", "result.fetchPage")?;
+		if let Some(index) = self.owner(id) {
+			let session = &mut self.open[index];
+			if session
+				.executions
+				.start_fetch(&session.worker, params, request)?
+			{
+				return Ok(Some(session.key.id.clone()));
+			}
+		}
+		Ok(None)
+	}
+
+	/// `result.fetchPage`. A buffered result of a session that closed stays readable while its registry is
 	/// retained, so a client can finish reading what it asked for before the close.
 	pub fn fetch_page(&mut self, params: &Map<String, Value>) -> Result<Value, RpcError> {
 		let id = Self::id_param(params, "resultId", "result.fetchPage")?;
@@ -454,7 +473,12 @@ impl Sessions {
 	pub fn release(&mut self, params: &Map<String, Value>) -> Result<Value, RpcError> {
 		let id = Self::id_param(params, "resultId", "result.release")?;
 		match self.owner(id) {
-			Some(index) => self.open[index].executions.release(params),
+			Some(index) => {
+				let session = &mut self.open[index];
+				let reply = session.executions.release(params)?;
+				session.worker.reap();
+				Ok(reply)
+			}
 			None => Ok(json!({ "released": true })),
 		}
 	}
@@ -506,7 +530,7 @@ impl Sessions {
 				// Answered by `Sessions::prepared`; the request loop holds the pending request.
 				Event::Prepared { .. } => Vec::new(),
 				// Answered by `server::Server::handle_event`; the reply names no session state.
-				Event::Metadata { .. } => Vec::new(),
+				Event::Response { .. } => Vec::new(),
 				Event::Started { execution, .. } => registry.started(&execution),
 				Event::Finished {
 					execution, outcome, ..
@@ -531,8 +555,9 @@ impl Sessions {
 			} => registry.finished(&execution, outcome, result_ttl()),
 			Event::Started { execution, .. } => registry.started(&execution),
 			Event::WorkerGone { .. } => registry.worker_gone(),
-			Event::Prepared { .. } | Event::Metadata { .. } => Vec::new(),
+			Event::Prepared { .. } | Event::Response { .. } => Vec::new(),
 		};
+		registry.release_streams();
 		// The registry stays so that `query.getState` answers for the executions it holds; it is
 		// forgotten like a closed session once a later session takes its place, and never while it
 		// still owes a terminal state.
@@ -1096,6 +1121,74 @@ mod tests {
 		let next = sessions.open(&target(&path, true)).unwrap();
 		// The refused open did not use up a generation.
 		assert_eq!(next["sessionGeneration"], MAX_OPEN_SESSIONS as u64 + 1);
+	}
+
+	#[test]
+	fn idle_and_busy_cursors_release_on_close_timeout_or_explicit_release() {
+		let dir = TempDir::new("active-cursor");
+		let path = dir.database("db.sqlite");
+		let (mut sessions, reports) = paired();
+		for action in ["timeout", "release", "close", "idle"] {
+			let opened = sessions.open(&target(&path, true)).unwrap();
+			// The expensive expression must not run before the second page is requested.
+			let mut select = query(&opened,
+				"WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<10)
+				 SELECT CASE WHEN x=4 THEN (WITH RECURSIVE loop(y) AS (VALUES(1) UNION ALL SELECT y+1 FROM loop) SELECT count(*) FROM loop) ELSE x END FROM n");
+			select.insert("maxInitialRows".into(), json!(2));
+			select.insert(
+				"timeoutMs".into(),
+				json!(if action == "timeout" { 40 } else { 5000 }),
+			);
+			let execution = sessions.begin_execution(&select).unwrap().execution;
+			let id = complete(&mut sessions, &reports, &execution);
+			let mut page = params(json!({"resultId": id, "limit": 2}));
+			assert!(sessions.start_fetch(&page, "first").unwrap().is_some());
+			let reply = |request: &str| match reports.recv_timeout(Duration::from_secs(2)).unwrap()
+			{
+				Input::Event(Event::Response {
+					request: actual,
+					result,
+					..
+				}) => {
+					assert_eq!(actual, request);
+					result
+				}
+				other => panic!("unexpected report: {other:?}"),
+			};
+			let first = reply("first").unwrap();
+			assert_eq!(first["rows"][1][0]["text"], "2");
+			if action != "idle" {
+				page.insert("cursor".into(), first["nextCursor"].clone());
+				sessions.start_fetch(&page, "second").unwrap();
+				std::thread::sleep(Duration::from_millis(15));
+				match action {
+					"release" => {
+						sessions.release(&params(json!({"resultId": id}))).unwrap();
+					}
+					"close" => {
+						sessions.close(&key(&opened)).unwrap();
+					}
+					_ => {}
+				}
+				let error = reply("second").unwrap_err().kind;
+				if action == "timeout" {
+					assert_eq!(error, ErrorKind::QueryTimeout);
+				} else {
+					assert!(matches!(
+						error,
+						ErrorKind::QueryCancelled | ErrorKind::ResultExpired
+					));
+				}
+			}
+			sessions.close(&key(&opened)).unwrap();
+			assert_eq!(kind(sessions.fetch_page(&page)), ErrorKind::ResultExpired);
+			// A separate writer can commit immediately: no dangling read transaction.
+			let writer = rusqlite::Connection::open(&path).unwrap();
+			writer.busy_timeout(Duration::ZERO).unwrap();
+			writer
+				.execute("INSERT INTO customers(name) VALUES (?1)", [action])
+				.unwrap();
+		}
 	}
 
 	#[test]

@@ -74,6 +74,7 @@ pub trait DatabaseDriver: Send + Sync {
 - 超时区分 QueueTimeout / DriverConnectTimeout / QueryTimeout / FetchTimeout。
 - 限额：`maxInitialRows`、`maxResultMemoryBytes`、`maxConcurrentExecutions`、`resultTtlSecs`、`maxExportBytes`；默认值由设置集中管理，需压测校准。
 - 大结果集采用驱动流读取或原生游标/受控 spool，再通过 `fetchPage`；不默默改写用户 SQL 插 `LIMIT/OFFSET`，避免改变排序/锁/事务语义。
+- SQLite 只读试用版在会话线程保留正在读取的语句，按页推进。成功建立结果句柄后，后续取数失败通过 `result.fetchPage` 返回，见 [ADR 0002](../../adr/0002-rust-runtime-workspace.md#n-107)。打开游标期间可能持有读锁，浏览完毕可主动停止读取。
 
 ## 事务处理
 

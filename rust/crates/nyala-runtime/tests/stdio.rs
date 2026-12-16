@@ -1090,6 +1090,65 @@ fn a_failed_write_reports_its_rollback_state_over_the_pipe() {
 }
 
 #[test]
+fn streams_once_across_the_initial_window_and_rejects_replays() {
+	let dir = TempDir::new("cursor");
+	let path = dir.database("db.sqlite");
+	let mut runtime = Live::start();
+	runtime.call(&full_hello("rq_h"));
+	let session =
+		result(&runtime.call(&connect("rq_o", "connection.open", path_param(&path), true))).clone();
+	let job = runtime.call(&request("rq_q", "query.execute", json!({
+		"sessionId": session["sessionId"], "sessionGeneration": session["sessionGeneration"],
+		"sql": "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<100003) SELECT x FROM n",
+		"mode": "statement", "timeoutMs": 30000, "maxInitialRows": 2
+	})));
+	runtime.wait_for_state(&result(&job)["executionId"], "running");
+	let done = runtime.read_message();
+	assert_eq!(done["params"]["state"], "completed", "{done}");
+	let id = &done["params"]["resultIds"][0];
+	let mut cursor = Value::Null;
+	let mut count = 0;
+	loop {
+		let params = json!({"resultId": id, "limit": 1000, "cursor": cursor});
+		let reply = runtime.call(&request(
+			&format!("rq_{count}"),
+			"result.fetchPage",
+			params.clone(),
+		));
+		let page = result(&reply);
+		let rows = page["rows"].as_array().unwrap();
+		assert!(!rows.is_empty() && rows.len() <= 1000);
+		if count == 0 {
+			assert_eq!(rows.len(), 2);
+			assert!(page.get("rowCountEstimate").is_none());
+			assert_eq!(
+				kind(&runtime.call(&request("rq_replay", "result.fetchPage", params))),
+				"INVALID_PARAMS"
+			);
+		}
+		for row in rows {
+			count += 1;
+			assert_eq!(row[0]["text"], count.to_string());
+		}
+		cursor = page["nextCursor"].clone();
+		if page["hasMore"] == false {
+			assert!(cursor.is_null());
+			assert_eq!(page["rowCountEstimate"], 100003);
+			break;
+		}
+		assert!(cursor.is_string());
+	}
+	assert_eq!(count, 100003);
+	let release = json!({"resultId": id});
+	assert_eq!(
+		result(&runtime.call(&request("rq_r", "result.release", release)))["released"],
+		true
+	);
+	assert_eq!(result(&runtime.call(&health("rq_h2")))["pendingResults"], 0);
+	assert_eq!(runtime.finish().0, Some(0));
+}
+
+#[test]
 fn a_page_too_large_for_a_frame_is_paged_instead_of_ending_the_stream() {
 	let dir = TempDir::new("big-page");
 	let path = dir.join("rows.sqlite");

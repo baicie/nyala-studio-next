@@ -483,7 +483,7 @@ impl Server {
 				messages.extend(prepared.notifications);
 				Reply::send_all(messages)
 			}
-			Event::Metadata {
+			Event::Response {
 				request, result, ..
 			} => {
 				self.owed.remove(&request);
@@ -574,7 +574,7 @@ impl Server {
 		}
 		// `metadata.*` runs on the session worker too, so that a call queued behind a running
 		// statement cannot hold the request loop and keep `query.cancel` from reaching it. Its
-		// reply follows as `Event::Metadata`.
+		// reply follows as `Event::Response`.
 		if matches!(
 			request.method.as_str(),
 			"metadata.listObjects" | "metadata.describe"
@@ -635,7 +635,14 @@ impl Server {
 				"metadata is dispatched on the session worker",
 			)),
 			"query.getState" => self.sessions.get_state(&request.params),
-			"result.fetchPage" => self.sessions.fetch_page(&request.params),
+			"result.fetchPage" => match self.sessions.start_fetch(&request.params, &request.id) {
+				Ok(Some(session)) => {
+					self.owed.insert(request.id.clone(), session);
+					return Reply::none();
+				}
+				Ok(None) => self.sessions.fetch_page(&request.params),
+				Err(error) => Err(error),
+			},
 			"result.release" => self.sessions.release(&request.params),
 			// `query.cancel` and `query.execute` were answered above; `required_feature` names only
 			// methods with a handler, and this arm keeps a future mismatch from panicking.

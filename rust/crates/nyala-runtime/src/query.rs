@@ -43,7 +43,7 @@ use serde_json::{json, Map, Value};
 use crate::error::{ErrorKind, Rollback, RpcError};
 use crate::framing::DEFAULT_FRAME_MAX_BYTES;
 use crate::protocol::{is_valid_id, JSONRPC_VERSION, MAX_PAGE_ROWS};
-use crate::worker::{Collected, Job, Outcome, State};
+use crate::worker::{Collected, Job, Outcome, State, Stream, Worker};
 
 /// Executions one session may have open at once: queued, running, or holding a result nobody
 /// released yet. Advertised as `maxConcurrentExecutions` (`nyala/rpc/README.md` §7); the advertised
@@ -68,7 +68,7 @@ const PAGE_ENVELOPE_RESERVE: usize = 16 * 1024;
 /// have to take the session's negotiated frame size together — measuring pages against 8 MiB
 /// while the transport carries another frame size would let a page that cannot be written look
 /// servable.
-fn row_budget(columns: &[Value]) -> Result<usize, RpcError> {
+pub(crate) fn row_budget(columns: &[Value]) -> Result<usize, RpcError> {
 	let reserve = PAGE_ENVELOPE_RESERVE
 		.checked_add(array_len(columns)?)
 		.ok_or_else(|| RpcError::with_detail(ErrorKind::Internal, "the page budget overflowed"))?;
@@ -100,6 +100,7 @@ const STOP_CANCELLED: u8 = 2;
 /// A fetchable result: the columns and cells of one statement, read forward only.
 struct ResultSet {
 	id: String,
+	stream: Option<Stream>,
 	columns: Vec<Value>,
 	rows: Vec<Vec<Value>>,
 	/// Index of the first row not returned yet; also the cursor for the next page.
@@ -398,6 +399,7 @@ impl Executions {
 				id,
 				columns: collected.columns,
 				rows: collected.rows,
+				stream: collected.stream,
 				next: 0,
 				expires_at: now + ttl,
 			});
@@ -466,6 +468,7 @@ impl Executions {
 	/// Moves every queued or running execution to `cancel_requested` because the session is
 	/// closing. Returns the notifications to send and whether the worker has to be interrupted.
 	pub(crate) fn request_stop(&mut self) -> (Vec<Value>, bool) {
+		self.release_streams();
 		let mut notifications = Vec::new();
 		let mut interrupt = false;
 		for entry in &mut self.entries {
@@ -496,6 +499,7 @@ impl Executions {
 	/// or failed, so it ends as `unknown`; one that had not started ran nothing and ends as
 	/// `cancelled` (§5).
 	pub(crate) fn worker_gone(&mut self) -> Vec<Value> {
+		self.release_streams();
 		let mut notifications = Vec::new();
 		for entry in &mut self.entries {
 			if entry.state.is_terminal() {
@@ -558,9 +562,12 @@ impl Executions {
 		Ok(Value::Object(result))
 	}
 
-	/// `result.fetchPage`. Pages move forward only; `cursor` is the row index the handle last
-	/// reached.
-	pub fn fetch_page(&mut self, params: &Map<String, Value>) -> Result<Value, RpcError> {
+	/// Live iterators are session resources. Buffered results can still be read after close.
+	pub(crate) fn release_streams(&mut self) {
+		self.handles.retain(|handle| handle.stream.is_none());
+	}
+
+	fn fetch_args(params: &Map<String, Value>) -> Result<(&str, usize, Option<&str>), RpcError> {
 		for key in params.keys() {
 			if !matches!(key.as_str(), "resultId" | "cursor" | "limit") {
 				return Err(invalid("unexpected result.fetchPage parameter"));
@@ -580,22 +587,50 @@ impl Executions {
 			.and_then(Value::as_str)
 			.filter(|id| is_valid_id(id))
 			.ok_or_else(|| invalid("resultId must be a contract id"))?;
-		let cursor = match params.get("cursor") {
+		let token = match params.get("cursor") {
 			None | Some(Value::Null) => None,
-			Some(Value::String(cursor)) => Some(
-				cursor
-					.parse::<usize>()
-					.map_err(|_| invalid("cursor is not a cursor this runtime issued"))?,
-			),
-			Some(_) => return Err(invalid("cursor must be a string or null")),
+			Some(Value::String(token)) if token.len() <= 512 => Some(token.as_str()),
+			_ => return Err(invalid("expected a result cursor or null")),
 		};
+		Ok((id, limit as usize, token))
+	}
 
+	pub(crate) fn start_fetch(
+		&mut self,
+		worker: &Worker,
+		params: &Map<String, Value>,
+		request: &str,
+	) -> Result<bool, RpcError> {
+		let (id, limit, token) = Self::fetch_args(params)?;
+		self.expire(Instant::now());
+		let Some(stream) = self
+			.handles
+			.iter()
+			.find(|handle| handle.id == id)
+			.and_then(|handle| handle.stream.as_ref())
+		else {
+			return Ok(false);
+		};
+		worker.fetch(stream, request, token.map(str::to_owned), limit)?;
+		Ok(true)
+	}
+
+	/// Small results can be answered directly without scheduling SQLite work.
+	pub fn fetch_page(&mut self, params: &Map<String, Value>) -> Result<Value, RpcError> {
+		let (id, limit, token) = Self::fetch_args(params)?;
 		self.expire(Instant::now());
 		let handle = self
 			.handles
 			.iter_mut()
-			.find(|handle| handle.id == id)
+			.find(|handle| handle.id == id && handle.stream.is_none())
 			.ok_or_else(expired)?;
+		let cursor = token
+			.map(|text| {
+				text.parse::<usize>()
+					.map_err(|_| invalid("cursor is not a cursor this runtime issued"))
+			})
+			.transpose()?;
+
 		// A cursor this handle did not reach would either repeat or skip rows.
 		match cursor {
 			Some(cursor) if cursor != handle.next => {
@@ -603,7 +638,6 @@ impl Executions {
 			}
 			_ => {}
 		}
-		let limit = usize::try_from(limit).unwrap_or(usize::MAX);
 		// The reply is one frame, and a frame above `frameMaxBytes` cannot be written at all: the
 		// runtime would have to close the stream, ending every session instead of answering this
 		// one request. The page therefore stops early with `hasMore: true` and a cursor, so the

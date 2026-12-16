@@ -245,7 +245,7 @@ fn script_mode_runs_every_statement_and_statement_mode_refuses_more_than_one() {
 }
 
 #[test]
-fn results_are_bounded_by_the_rows_the_client_allowed() {
+fn a_read_cursor_keeps_the_initial_window_and_one_row_of_lookahead() {
 	let dir = TempDir::new("worker-limits");
 	let database = open(&dir.database("db.sqlite"), true);
 	let mut request = params(
@@ -255,14 +255,19 @@ fn results_are_bounded_by_the_rows_the_client_allowed() {
 	request.insert("maxInitialRows".into(), json!(2));
 	let job = Job::parse("s_1e1", &request, true, 4).unwrap();
 	prepare(&database, &job).expect("the statement compiles");
-	let outcome = run(&database, &job);
-	assert_eq!(outcome.state, State::Failed);
-	let error = outcome.error.expect("a failure names its cause");
-	assert_eq!(error.kind, ErrorKind::ResourceLimit);
-	assert!(
-		outcome.results.is_empty(),
-		"a result above the limit is refused, not truncated"
-	);
+	let mut cursors = Vec::new();
+	let mut result = one_result(run_session(&database, &job, &mut cursors));
+	let stream = result
+		.stream
+		.take()
+		.expect("the remaining rows have a live cursor");
+	assert!(result.rows.is_empty());
+	assert_eq!(cursors.len(), 1);
+	let page = Cursor::fetch(&database, &mut cursors, &stream.0, None, 100).unwrap();
+	assert_eq!(page["rows"].as_array().unwrap().len(), 2);
+	assert_eq!(page["hasMore"], true);
+	drop(stream);
+	assert!(!cursors[0].alive());
 }
 
 #[test]
@@ -762,6 +767,25 @@ fn a_script_that_only_read_reports_a_rolled_back_failure() {
 		Some(Rollback::RolledBack),
 		"nothing in this script could write"
 	);
+}
+
+#[test]
+fn a_rejected_returning_inside_an_open_script_transaction_does_not_commit() {
+	let dir = TempDir::new("rollback-overflow");
+	let path = dir.database("db.sqlite");
+	let writable = open(&path, false);
+	let mut request = params(
+		"BEGIN; INSERT INTO customers(name) VALUES ('first'), ('second') RETURNING id; COMMIT",
+		"script",
+	);
+	request.insert("maxInitialRows".into(), json!(1));
+	let job = Job::parse("s_1e1", &request, false, 4).unwrap();
+	let result = run(&writable, &job);
+	assert_eq!(result.state, State::Failed);
+	assert_eq!(result.error.unwrap().kind, ErrorKind::ResourceLimit);
+	assert_eq!(result.rollback, Some(Rollback::Unknown));
+	assert!(writable.connection().is_autocommit());
+	assert_eq!(committed_names(&path, &["first", "second"]), 0);
 }
 
 #[test]
