@@ -275,6 +275,13 @@ async function expectResult(page: Page, name: string, value: string): Promise<vo
 		(await texts(page, '.nyala-results-column'))[0] === name && (await texts(page, '.nyala-results-cell'))[0] === value, 12_000);
 }
 
+async function checkActivityBar(page: Page): Promise<void> {
+	const items = page.locator('.part.activitybar > .content > .composite-bar .action-item a.action-label:visible');
+	const labels = await items.evaluateAll(icons => icons.map(icon => icon.getAttribute('aria-label') ?? ''));
+	const expected = ['Nyala Connections', 'Explorer', 'Extensions'];
+	check(labels.length === expected.length && expected.every((name, index) => labels[index].startsWith(name)), `unexpected activity bar: ${JSON.stringify(labels)}`);
+}
+
 async function whenRestored(page: Page): Promise<void> {
 	await page.locator('.monaco-workbench .part.statusbar').first().waitFor({ state: 'visible', timeout: 120_000 });
 	await page.locator(STATUS_ITEM).first().waitFor({ state: 'visible', timeout: 60_000 });
@@ -403,6 +410,12 @@ async function main(): Promise<void> {
 	try {
 		({ browser, page } = await connect());
 		await whenRestored(page);
+
+		await step('Database first, then Explorer and Extensions', async page => {
+			await checkActivityBar(page);
+			await page.locator('.nyala-connections-empty').waitFor({ state: 'visible', timeout: 5_000 });
+			return 'three entries, Connections open by default';
+		});
 
 		await step('A2 empty Connections state', async page => {
 			const activity = page.locator('.part.activitybar .action-item a.action-label[aria-label^="Nyala Connections"]');
@@ -538,6 +551,7 @@ async function main(): Promise<void> {
 
 		await step('A2 Reload restores profiles and the tree reconnects', async page => {
 			await reloadWindow(page);
+			await checkActivityBar(page);
 			const activity = page.locator('.part.activitybar .action-item a.action-label[aria-label^="Nyala Connections"]');
 			if (await activity.getAttribute('aria-selected') !== 'true' && !await page.locator('.nyala-connections-empty').isVisible() && !await page.locator(TREE).isVisible()) {
 				await activity.click();

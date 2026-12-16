@@ -21,6 +21,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { registerIcon } from '../../../../../platform/theme/common/iconRegistry.js';
 import { Extensions as ViewExtensions, IViewContainersRegistry, IViewsRegistry, ViewContainerLocation } from '../../../../common/views.js';
 import { ViewPaneContainer } from '../../../../browser/parts/views/viewPaneContainer.js';
+import { NYALA_CONNECTIONS_CONTAINER_ID, NyalaActivityBarContribution } from './nyalaActivityBar.js';
 import { NYALA_CONNECTIONS_VIEW_ID, NyalaConnectionsView } from './nyalaConnectionsView.js';
 import './../../connections/browser/nyalaConnectionService.contribution.js';
 
@@ -157,17 +158,20 @@ registerAction2(class extends Action2 {
 
 const nyalaConnectionsIcon = registerIcon('nyala-connections-view-icon', Codicon.database, localize('nyala.connections.icon', 'Nyala connections view icon.'));
 const nyalaConnectionsContainer = Registry.as<IViewContainersRegistry>(ViewExtensions.ViewContainersRegistry).registerViewContainer({
-	id: 'nyala.connections.container',
+	id: NYALA_CONNECTIONS_CONTAINER_ID,
 	title: localize2('nyala.connections.container', 'Nyala Connections'),
 	icon: nyalaConnectionsIcon,
-	ctorDescriptor: new SyncDescriptor(ViewPaneContainer, ['nyala.connections.container', { mergeViewWithContainerWhenSingleView: true }]),
-	storageId: 'nyala.connections.container',
-	order: 5
-}, ViewContainerLocation.Sidebar);
+	ctorDescriptor: new SyncDescriptor(ViewPaneContainer, [NYALA_CONNECTIONS_CONTAINER_ID, { mergeViewWithContainerWhenSingleView: true }]),
+	storageId: NYALA_CONNECTIONS_CONTAINER_ID,
+	order: -1
+}, ViewContainerLocation.Sidebar, { isDefault: true });
+
+registerWorkbenchContribution2(NyalaActivityBarContribution.ID, NyalaActivityBarContribution, WorkbenchPhase.BlockStartup);
 
 Registry.as<IViewsRegistry>(ViewExtensions.ViewsRegistry).registerViews([{
 	id: NYALA_CONNECTIONS_VIEW_ID,
 	name: NyalaConnectionsView.NAME,
+	singleViewPaneContainerTitle: NyalaConnectionsView.NAME.value,
 	containerIcon: nyalaConnectionsIcon,
 	ctorDescriptor: new SyncDescriptor(NyalaConnectionsView),
 	canToggleVisibility: true,

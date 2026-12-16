@@ -4,11 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { $, append } from '../../../../../base/browser/dom.js';
+import { $, append, sharedMutationObserver } from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { installFakeRunWhenIdle } from '../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
-import { Disposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -17,19 +17,21 @@ import { CommandsRegistry } from '../../../../../platform/commands/common/comman
 import { INotificationService, NotificationMessage } from '../../../../../platform/notification/common/notification.js';
 import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
+import { InMemoryStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
+import { ActivitybarPart } from '../../../../browser/parts/activitybar/activitybarPart.js';
+import { getPinnedViewContainers } from '../../../../browser/parts/paneCompositeBar.js';
 import { registerWorkbenchContribution2, WorkbenchContributionsRegistry, WorkbenchPhase } from '../../../../common/contributions.js';
 import { Extensions as ViewExtensions, IViewContainersRegistry, IViewDescriptorService, IViewsRegistry, ViewContainerLocation } from '../../../../common/views.js';
 import { ILifecycleService, LifecyclePhase, ShutdownReason } from '../../../../services/lifecycle/common/lifecycle.js';
 import { IStatusbarEntry, IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '../../../../services/statusbar/browser/statusbar.js';
 import { ITestInstantiationService, TestLifecycleService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { NYALA_ADD_SQLITE_CONNECTION_COMMAND_ID, NYALA_HELLO_COMMAND_ID, NyalaStatusContribution, addProfileForUri } from '../../bootstrap/browser/nyala.contribution.js';
+import { applyNyalaActivityBarDefaults, NYALA_CONNECTIONS_CONTAINER_ID } from '../../bootstrap/browser/nyalaActivityBar.js';
 import { NYALA_CONNECTIONS_VIEW_ID, NyalaConnectionsView } from '../../bootstrap/browser/nyalaConnectionsView.js';
 import { INyalaCatalog, INyalaConnectionHandle, INyalaConnectionService, INyalaConnectionState, NyalaConnectionStatus } from '../../connections/common/nyalaConnectionService.js';
 import { INyalaConnectionNode, NyalaConnectionNodeKind, NyalaConnectionsDataSource } from '../../connections/browser/nyalaConnectionsTree.js';
 import { INyalaMetadataDescribeResult, INyalaMetadataListObjectsResult } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeContract.generated.js';
 import { INyalaRuntimeState } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeIpc.js';
-
-const NYALA_CONNECTIONS_CONTAINER_ID = 'nyala.connections.container';
 
 /** Registers into one registry with the service-typed signature the module-level helper uses. */
 function registerContribution(registry: WorkbenchContributionsRegistry): void {
@@ -203,14 +205,54 @@ function renderedRows(container: HTMLElement): { name: string; description: stri
 
 /** The virtualized list fills on a frame, so wait for the expected row count. */
 async function whenRows(container: HTMLElement, expected: number): Promise<void> {
-	const deadline = Date.now() + 2_000;
-	while (renderedRows(container).length !== expected) {
-		if (Date.now() > deadline) {
-			throw new Error(`expected ${expected} rows, saw ${JSON.stringify(renderedRows(container))}`);
-		}
-		await new Promise(resolve => setTimeout(resolve, 10));
+	if (renderedRows(container).length === expected) {
+		return;
+	}
+	const disposables = new DisposableStore();
+	try {
+		const changes = sharedMutationObserver.observe(container, disposables, { childList: true, subtree: true });
+		await Event.toPromise(Event.filter(changes, () => renderedRows(container).length === expected));
+	} finally {
+		disposables.dispose();
 	}
 }
+
+suite('Nyala activity bar', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	const key = ActivitybarPart.pinnedViewContainersKey;
+	const oldPins = ['workbench.view.explorer', 'workbench.view.search', 'workbench.view.scm', 'workbench.view.debug', 'workbench.view.extensions', NYALA_CONNECTIONS_CONTAINER_ID]
+		.map((id, order) => ({ id, order, pinned: true, visible: false }));
+	const expected = [NYALA_CONNECTIONS_CONTAINER_ID, 'workbench.view.explorer', 'workbench.view.extensions'];
+
+	test('a fresh profile pins just the three primary views with Connections first', () => {
+		const storage = store.add(new InMemoryStorageService());
+		applyNyalaActivityBarDefaults(storage);
+		const pins = getPinnedViewContainers(storage, key);
+		assert.deepStrictEqual(pins.filter(item => item.pinned).map(item => item.id), expected);
+		assert.strictEqual(pins.length, oldPins.length);
+	});
+
+	test('upgrades the previous default once and preserves added views and later user changes', () => {
+		const storage = store.add(new InMemoryStorageService());
+		const extra = { id: 'extension.custom', order: 7, pinned: true, visible: true };
+		storage.store(key, JSON.stringify([...oldPins, extra]), StorageScope.PROFILE, StorageTarget.USER);
+		applyNyalaActivityBarDefaults(storage);
+		assert.deepStrictEqual(getPinnedViewContainers(storage, key).filter(item => item.pinned).map(item => item.id), [...expected, extra.id]);
+		storage.store(key, JSON.stringify(oldPins), StorageScope.PROFILE, StorageTarget.USER);
+		applyNyalaActivityBarDefaults(storage);
+		assert.strictEqual(storage.get(key, StorageScope.PROFILE), JSON.stringify(oldPins));
+	});
+
+	test('leaves customized profiles and window-specific pins alone', () => {
+		const storage = store.add(new InMemoryStorageService());
+		const custom = JSON.stringify([...oldPins].reverse());
+		storage.store(key, custom, StorageScope.PROFILE, StorageTarget.USER);
+		storage.store(key, '[]', StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		applyNyalaActivityBarDefaults(storage);
+		assert.strictEqual(storage.get(key, StorageScope.PROFILE), custom);
+		assert.strictEqual(storage.get(key, StorageScope.WORKSPACE), '[]');
+	});
+});
 
 suite('Nyala bootstrap contribution', () => {
 

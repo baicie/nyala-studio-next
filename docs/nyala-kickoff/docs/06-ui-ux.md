@@ -4,13 +4,15 @@
 
 ```text
 Title Bar: Product · Workspace/Connection Quick Picker
-Activity Bar: Connections | SQL Files | History | Search | Extensions | Agent(后续)
+Activity Bar: Connections | Explorer | Extensions
 Side Bar: Profile Groups > Connection > Catalog/Schema > Tables/Views > Columns/Indexes
 Editor Area: Query Tab / SQL file / Table Detail / Explain Compare
 Bottom Panel: Results / Messages / Query Plan / Problems / Output
 Secondary Side Bar: Inspector / Agent (按需)
 Status Bar: Active Profile/DB/Schema · READ ONLY · Query State · Elapsed
 ```
+
+左侧活动栏沿用 VS Code 原生图标和右键菜单，默认依次固定数据库连接、资源管理器、扩展。首次启动打开数据库连接。搜索、源代码管理、运行和调试保留命令与快捷键，可手动固定。升级时只迁移旧版默认顺序，保留已自定义的顺序和窗口单独设置。切换数据库或查询标签不会更改固定项。
 
 ## 空状态
 
