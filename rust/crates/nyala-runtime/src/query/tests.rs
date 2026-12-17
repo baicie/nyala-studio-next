@@ -52,6 +52,7 @@ fn completed_outcome(results: Vec<Collected>) -> Outcome {
 
 fn collected(rows: usize) -> Collected {
 	Collected {
+		stream: None,
 		columns: vec![json!({"ordinal": 0, "name": "answer", "nativeType": "INTEGER"})],
 		rows: (0..rows)
 			.map(|row| vec![json!({"type": "int64", "text": row.to_string()})])
@@ -645,6 +646,7 @@ fn a_result_with_a_row_too_wide_for_a_frame_fails_instead_of_completing() {
 	// Nine cells of about 1 MB: every one of them is under `MAX_BLOB_BYTES`, and the row is only
 	// 9 MB, well under `MAX_RESULT_BYTES`; its JSON is still wider than the 8 MiB frame.
 	let wide = Collected {
+		stream: None,
 		columns: vec![json!({"ordinal": 0, "name": "payload", "nativeType": "BLOB"})],
 		rows: vec![(0..9)
 			.map(|_| json!({"type": "bytes", "encoding": "base64", "data": "A".repeat(1_000_000)}))
@@ -661,6 +663,7 @@ fn a_result_with_a_row_too_wide_for_a_frame_fails_instead_of_completing() {
 
 	// A row that fits is handed over as usual.
 	let fits = Collected {
+		stream: None,
 		columns: vec![json!({"ordinal": 0, "name": "payload", "nativeType": "BLOB"})],
 		rows: vec![vec![
 			json!({"type": "string", "value": "A".repeat(1_000_000)}),

@@ -4,32 +4,38 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { $, append } from '../../../../../base/browser/dom.js';
+import { $, append, sharedMutationObserver } from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { installFakeRunWhenIdle } from '../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
-import { Disposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { Action2, isIMenuItem, MenuId, MenuRegistry, registerAction2 } from '../../../../../platform/actions/common/actions.js';
+import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { INotificationService, NotificationMessage } from '../../../../../platform/notification/common/notification.js';
 import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
+import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
+import { ActivitybarPart } from '../../../../browser/parts/activitybar/activitybarPart.js';
+import { AccountsActivityActionViewItem, isAccountsActionVisible } from '../../../../browser/parts/globalCompositeBar.js';
+import { getPinnedViewContainers } from '../../../../browser/parts/paneCompositeBar.js';
 import { registerWorkbenchContribution2, WorkbenchContributionsRegistry, WorkbenchPhase } from '../../../../common/contributions.js';
 import { Extensions as ViewExtensions, IViewContainersRegistry, IViewDescriptorService, IViewsRegistry, ViewContainerLocation } from '../../../../common/views.js';
 import { ILifecycleService, LifecyclePhase, ShutdownReason } from '../../../../services/lifecycle/common/lifecycle.js';
 import { IStatusbarEntry, IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '../../../../services/statusbar/browser/statusbar.js';
 import { ITestInstantiationService, TestLifecycleService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { NYALA_ADD_SQLITE_CONNECTION_COMMAND_ID, NYALA_HELLO_COMMAND_ID, NyalaStatusContribution, addProfileForUri } from '../../bootstrap/browser/nyala.contribution.js';
+import { applyNyalaActivityBarDefaults, NYALA_CONNECTIONS_CONTAINER_ID } from '../../bootstrap/browser/nyalaActivityBar.js';
+import { connectionMenuActions } from '../../bootstrap/browser/nyalaConnectionMenu.js';
 import { NYALA_CONNECTIONS_VIEW_ID, NyalaConnectionsView } from '../../bootstrap/browser/nyalaConnectionsView.js';
 import { INyalaCatalog, INyalaConnectionHandle, INyalaConnectionService, INyalaConnectionState, NyalaConnectionStatus } from '../../connections/common/nyalaConnectionService.js';
 import { INyalaConnectionNode, NyalaConnectionNodeKind, NyalaConnectionsDataSource } from '../../connections/browser/nyalaConnectionsTree.js';
+import { NYALA_RESULTS_CONTAINER_ID, NyalaPanelDefaultsContribution } from '../../query/browser/nyalaResults.contribution.js';
 import { INyalaMetadataDescribeResult, INyalaMetadataListObjectsResult } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeContract.generated.js';
 import { INyalaRuntimeState } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeIpc.js';
-
-const NYALA_CONNECTIONS_CONTAINER_ID = 'nyala.connections.container';
 
 /** Registers into one registry with the service-typed signature the module-level helper uses. */
 function registerContribution(registry: WorkbenchContributionsRegistry): void {
@@ -203,14 +209,110 @@ function renderedRows(container: HTMLElement): { name: string; description: stri
 
 /** The virtualized list fills on a frame, so wait for the expected row count. */
 async function whenRows(container: HTMLElement, expected: number): Promise<void> {
-	const deadline = Date.now() + 2_000;
-	while (renderedRows(container).length !== expected) {
-		if (Date.now() > deadline) {
-			throw new Error(`expected ${expected} rows, saw ${JSON.stringify(renderedRows(container))}`);
-		}
-		await new Promise(resolve => setTimeout(resolve, 10));
+	if (renderedRows(container).length === expected) {
+		return;
+	}
+	const disposables = new DisposableStore();
+	try {
+		const changes = sharedMutationObserver.observe(container, disposables, { childList: true, subtree: true });
+		await Event.toPromise(Event.filter(changes, () => renderedRows(container).length === expected));
+	} finally {
+		disposables.dispose();
 	}
 }
+
+// Rows render before updateChildren resolves and restores selection and scroll.
+function afterTreeUpdate(): Promise<void> {
+	return new Promise(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+}
+
+suite('Nyala panel defaults', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	const key = 'workbench.panel.pinnedPanels';
+	const original = ['workbench.panel.markers', 'workbench.panel.output', 'workbench.panel.repl', 'terminal', 'workbench.panel.testResults', NYALA_RESULTS_CONTAINER_ID, '~remote.forwardedPortsContainer']
+		.map((id, order) => ({ id, order, pinned: true, visible: false }));
+	const expected = [NYALA_RESULTS_CONTAINER_ID, 'workbench.panel.output'];
+
+	test('pins SQL Results first and Output second while keeping other panels available', () => {
+		const storage = store.add(new InMemoryStorageService());
+		new NyalaPanelDefaultsContribution(storage);
+		const panels = getPinnedViewContainers(storage, key);
+		assert.deepStrictEqual(panels.filter(item => item.pinned).map(item => item.id), expected);
+		assert.ok(original.every(item => panels.some(panel => panel.id === item.id)));
+	});
+
+	test('migrates the previous panel order once and keeps extension panels and later choices', () => {
+		const storage = store.add(new InMemoryStorageService());
+		const extra = { id: 'extension.logs', pinned: true };
+		storage.store(key, JSON.stringify([...original, extra]), StorageScope.PROFILE, StorageTarget.USER);
+		new NyalaPanelDefaultsContribution(storage);
+		assert.deepStrictEqual(getPinnedViewContainers(storage, key).filter(item => item.pinned).map(item => item.id), [...expected, extra.id]);
+		storage.store(key, JSON.stringify(original), StorageScope.PROFILE, StorageTarget.USER);
+		new NyalaPanelDefaultsContribution(storage);
+		assert.strictEqual(storage.get(key, StorageScope.PROFILE), JSON.stringify(original));
+	});
+
+	test('keeps customized profiles and workspace-specific panels', () => {
+		const storage = store.add(new InMemoryStorageService());
+		const custom = JSON.stringify([...original].reverse());
+		storage.store(key, custom, StorageScope.PROFILE, StorageTarget.USER);
+		storage.store(key, '[]', StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		new NyalaPanelDefaultsContribution(storage);
+		assert.strictEqual(storage.get(key, StorageScope.PROFILE), custom);
+		assert.deepStrictEqual(getPinnedViewContainers(storage, key), []);
+	});
+});
+
+suite('Nyala activity bar', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	const key = ActivitybarPart.pinnedViewContainersKey;
+	const oldPins = ['workbench.view.explorer', 'workbench.view.search', 'workbench.view.scm', 'workbench.view.debug', 'workbench.view.extensions', NYALA_CONNECTIONS_CONTAINER_ID]
+		.map((id, order) => ({ id, order, pinned: true, visible: false }));
+	const expected = [NYALA_CONNECTIONS_CONTAINER_ID, 'workbench.view.explorer', 'workbench.view.extensions'];
+
+	test('a fresh profile pins just the three primary views with Connections first', () => {
+		const storage = store.add(new InMemoryStorageService());
+		applyNyalaActivityBarDefaults(storage);
+		assert.strictEqual(isAccountsActionVisible(storage), false);
+		const pins = getPinnedViewContainers(storage, key);
+		assert.deepStrictEqual(pins.filter(item => item.pinned).map(item => item.id), expected);
+		assert.strictEqual(pins.length, oldPins.length);
+	});
+
+	test('hides Accounts on previously migrated profiles without resetting pins or a later opt-in', () => {
+		const storage = store.add(new InMemoryStorageService());
+		storage.store('nyala.activityBar.defaults.v1', true, StorageScope.PROFILE, StorageTarget.USER);
+		storage.store(key, JSON.stringify(oldPins), StorageScope.PROFILE, StorageTarget.USER);
+		assert.strictEqual(applyNyalaActivityBarDefaults(storage), false);
+		assert.strictEqual(isAccountsActionVisible(storage), false);
+		assert.strictEqual(storage.get(key, StorageScope.PROFILE), JSON.stringify(oldPins));
+
+		storage.store(AccountsActivityActionViewItem.ACCOUNTS_VISIBILITY_PREFERENCE_KEY, true, StorageScope.PROFILE, StorageTarget.USER);
+		applyNyalaActivityBarDefaults(storage);
+		assert.strictEqual(isAccountsActionVisible(storage), true);
+	});
+
+	test('upgrades the previous default once and preserves added views and later user changes', () => {
+		const storage = store.add(new InMemoryStorageService());
+		const extra = { id: 'extension.custom', order: 7, pinned: true, visible: true };
+		storage.store(key, JSON.stringify([...oldPins, extra]), StorageScope.PROFILE, StorageTarget.USER);
+		applyNyalaActivityBarDefaults(storage);
+		assert.deepStrictEqual(getPinnedViewContainers(storage, key).filter(item => item.pinned).map(item => item.id), [...expected, extra.id]);
+		storage.store(key, JSON.stringify(oldPins), StorageScope.PROFILE, StorageTarget.USER);
+		applyNyalaActivityBarDefaults(storage);
+		assert.strictEqual(storage.get(key, StorageScope.PROFILE), JSON.stringify(oldPins));
+	});
+
+	test('leaves customized profiles and window-specific pins alone', () => {
+		const storage = store.add(new InMemoryStorageService());
+		const custom = JSON.stringify([...oldPins].reverse());
+		storage.store(key, custom, StorageScope.PROFILE, StorageTarget.USER);
+		storage.store(key, '[]', StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		applyNyalaActivityBarDefaults(storage);
+		assert.strictEqual(storage.get(key, StorageScope.PROFILE), custom);
+		assert.strictEqual(storage.get(key, StorageScope.WORKSPACE), '[]');
+	});
+});
 
 suite('Nyala bootstrap contribution', () => {
 
@@ -514,6 +616,44 @@ suite('Nyala bootstrap contribution', () => {
 		assert.strictEqual((container.querySelector('.nyala-connections-empty') as HTMLElement).style.display, 'none', 'the empty state hides once a profile exists');
 	});
 
+	test('the connection menu follows session state without acting on right-click', () => {
+		const connections = new FakeConnectionService();
+		const window = createWindowServices(connections);
+		const row = { kind: NyalaConnectionNodeKind.Profile, id: 'p_1', profileId: 'p_1', label: 'demo.sqlite' };
+		const actionIds = (state: INyalaConnectionState) => {
+			connections.rows = [state];
+			return window.invokeFunction(connectionMenuActions, row).map(action => action.id);
+		};
+		const offline = actionIds(profileState('disconnected'));
+		assert.ok(offline.includes('nyala.connection.connect') && !offline.includes('nyala.connection.disconnect'));
+		const busy = actionIds(profileState('connecting'));
+		assert.ok(!busy.includes('nyala.connection.connect') && !busy.includes('nyala.connection.disconnect') && !busy.includes('nyala.menu.newQuery'));
+		const online = actionIds(profileState('connected', { handle: HANDLE }));
+		assert.ok(online.includes('nyala.connection.disconnect') && !online.includes('nyala.connection.connect'));
+		assert.ok(online.includes('nyala.menu.newQuery'));
+		assert.deepStrictEqual(connections.calls, []);
+	});
+
+	test('only tables and views offer SELECT and name copying preserves the original identifier', async () => {
+		const connections = new FakeConnectionService();
+		connections.rows = [profileState('connected', { handle: HANDLE })];
+		let copied = '';
+		const services = createWindowServices(connections, service => service.stub(IClipboardService, new class extends mock<IClipboardService>() {
+			override async writeText(text: string): Promise<void> { copied = text; }
+		}()));
+		const row = { id: 'p_1:object', profileId: 'p_1', label: 'a"b', objectName: 'a"b', kind: NyalaConnectionNodeKind.Object };
+		for (const group of ['tables', 'views', 'indexes'] as const) {
+			const actions = services.invokeFunction(connectionMenuActions, { ...row, group });
+			assert.strictEqual(actions.some(item => item.id === 'nyala.menu.select'), group !== 'indexes');
+			assert.ok(!actions.some(item => item.id === 'nyala.connection.disconnect'));
+			await actions.find(item => item.id === 'nyala.menu.refresh')!.run();
+		}
+		const column = services.invokeFunction(connectionMenuActions, { ...row, kind: NyalaConnectionNodeKind.Column });
+		await column.find(item => item.id === 'nyala.menu.copyName')!.run();
+		assert.strictEqual(copied, row.label);
+		assert.deepStrictEqual(connections.calls, ['refresh:p_1', 'refresh:p_1', 'refresh:p_1']);
+	});
+
 	test('opening a profile row connects it, and opening a connected profile disconnects it', async () => {
 		const connections = new FakeConnectionService();
 		connections.rows = [profileState('disconnected')];
@@ -540,6 +680,131 @@ suite('Nyala bootstrap contribution', () => {
 		await new Promise(resolve => setTimeout(resolve, 20));
 
 		assert.strictEqual(empty.style.display, '', 'a change after dispose does not reach the disposed view');
+	});
+
+	test('restores the tree only after manual reconnect and only describes expanded tables', async () => {
+		const storage = store.add(new InMemoryStorageService());
+		const connections = store.add(new FakeConnectionService());
+		const services = createWindowServices(connections, service => service.stub(IStorageService, storage));
+		const connected = profileState('connected', { handle: HANDLE });
+		connections.rows = [connected];
+		connections.catalogs.set('p_1', { tables: ['customers', 'unopened'], views: ['recent'], indexes: [] });
+		const first = renderConnectionsView(services);
+		await whenRows(first.container, 1);
+		for (const [index, count] of [[0, 4], [1, 6], [2, 7]]) {
+			first.container.querySelectorAll<HTMLElement>('.monaco-list-row .monaco-tl-twistie')[index].click();
+			await whenRows(first.container, count);
+		}
+		first.container.querySelectorAll<HTMLElement>('.monaco-list-row .label-name')[3].click();
+		assert.strictEqual(first.container.querySelector('.monaco-list-row.selected .label-name')?.textContent, 'id');
+		await storage.flush();
+		const raw = storage.get('nyala.connections.tree.v1', StorageScope.WORKSPACE);
+		assert.ok(raw);
+		assert.ok(!raw.includes('/tmp/') && !raw.includes('s_1') && !raw.includes('unopened'));
+		assert.strictEqual(storage.get('nyala.connections.tree.v1', StorageScope.PROFILE), undefined);
+		first.view.dispose();
+
+		connections.calls.length = 0;
+		connections.rows = [profileState('disconnected')];
+		const second = renderConnectionsView(services);
+		await whenRows(second.container, 2);
+		assert.deepStrictEqual(renderedRows(second.container).map(row => row.name), ['demo.sqlite', 'Not connected']);
+		assert.deepStrictEqual(connections.calls, ['refreshRuntime']);
+		await storage.flush();
+		connections.setRows([profileState('connecting')]);
+		connections.setRows([connected]);
+		await whenRows(second.container, 7);
+		await afterTreeUpdate();
+		assert.strictEqual(second.container.querySelector('.monaco-list-row.selected .label-name')?.textContent, 'id');
+		assert.deepStrictEqual(connections.calls, ['refreshRuntime', 'describe:customers']);
+	});
+
+	test('a collapsed group stays closed without fetching its previously expanded table', async () => {
+		const storage = store.add(new InMemoryStorageService());
+		const key = 'nyala.connections.tree.v1';
+		storage.store(key, { expanded: ['p_1', 'p_1:tables', 'p_1:tables:customers'] }, StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		const connections = store.add(new FakeConnectionService());
+		connections.rows = [profileState('connected', { handle: HANDLE })];
+		connections.catalogs.set('p_1', { tables: ['customers'], views: [], indexes: [] });
+		const services = createWindowServices(connections, service => service.stub(IStorageService, storage));
+		const first = renderConnectionsView(services);
+		await afterTreeUpdate();
+		assert.strictEqual(renderedRows(first.container).length, 6);
+		first.container.querySelectorAll<HTMLElement>('.monaco-list-row .monaco-tl-twistie')[1].click();
+		await afterTreeUpdate();
+		assert.strictEqual(renderedRows(first.container).length, 4);
+		first.view.dispose();
+		connections.calls.length = 0;
+		const second = renderConnectionsView(services);
+		await afterTreeUpdate();
+		assert.strictEqual(renderedRows(second.container).length, 4);
+		assert.deepStrictEqual(connections.calls, ['refreshRuntime']);
+		second.container.querySelectorAll<HTMLElement>('.monaco-list-row .monaco-tl-twistie')[1].click();
+		await afterTreeUpdate();
+		assert.strictEqual(renderedRows(second.container).length, 6);
+		assert.deepStrictEqual(connections.calls, ['refreshRuntime', 'describe:customers']);
+	});
+
+	test('object and column identities survive ordinal changes and cannot overlap', async () => {
+		const connections = store.add(new FakeConnectionService());
+		connections.rows = [profileState('connected', { handle: HANDLE })];
+		connections.catalogs.set('p_1', { tables: ['accounts', 'accounts:0'], views: [], indexes: [] });
+		const source = createDataSource(connections);
+		const [profile] = await source.getChildren(connections);
+		const [tables] = await source.getChildren(profile);
+		const [accounts, other] = await source.getChildren(tables);
+		const [id] = await source.getChildren(accounts);
+		assert.notStrictEqual(id.id, other.id);
+		connections.describe = async () => ({ columns: [{ ordinal: 4, name: 'id', nativeType: 'INTEGER', nullable: false }] });
+		connections.catalogs.set('p_1', { tables: ['accounts', 'accounts:0'], views: [], indexes: [] });
+		assert.strictEqual((await source.getChildren(accounts))[0].id, id.id);
+	});
+
+	test('anchors a long tree to the same row after reconnect, even when new tables sort first', async () => {
+		const storage: IStorageService = store.add(new InMemoryStorageService());
+		const key = 'nyala.connections.tree.v1';
+		const scroll = { id: 'p_1:tables:table_42', offset: 7 };
+		storage.store(key, { expanded: ['p_1', 'p_1:tables'], selection: 'p_1:tables:table_45', scroll }, StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		const connections = store.add(new FakeConnectionService());
+		connections.rows = [profileState('disconnected')];
+		const services = createWindowServices(connections, service => service.stub(IStorageService, storage));
+		const { container } = renderConnectionsView(services);
+		await whenRows(container, 2);
+		await storage.flush();
+		assert.deepStrictEqual(storage.getObject<{ scroll: unknown }>(key, StorageScope.WORKSPACE)?.scroll, scroll);
+		const tables = Array.from({ length: 80 }, (_, i) => 'table_' + i);
+		connections.catalogs.set('p_1', { tables, views: [], indexes: [] });
+		connections.setRows([profileState('connected', { handle: HANDLE })]);
+		await afterTreeUpdate();
+		assert.strictEqual(container.querySelector('.monaco-list-row.selected .label-name')?.textContent, 'table_45');
+		connections.catalogs.set('p_1', { tables: ['added', ...tables], views: [], indexes: [] });
+		connections.changes.fire();
+		await afterTreeUpdate();
+		await storage.flush();
+		assert.deepStrictEqual(storage.getObject<{ scroll: unknown }>(key, StorageScope.WORKSPACE)?.scroll, scroll);
+		assert.deepStrictEqual(connections.calls, ['refreshRuntime']);
+	});
+
+	test('refreshing a different profile reuses columns, and a deleted table is forgotten', async () => {
+		const storage = store.add(new InMemoryStorageService());
+		const key = 'nyala.connections.tree.v1';
+		storage.store(key, { expanded: ['p_1', 'p_1:tables', 'p_1:tables:customers'], selection: 'p_1:tables:customers:id' }, StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		const connections = store.add(new FakeConnectionService());
+		const connected = profileState('connected', { handle: HANDLE });
+		connections.rows = [connected];
+		connections.catalogs.set('p_1', { tables: ['customers'], views: [], indexes: [] });
+		const { container } = renderConnectionsView(createWindowServices(connections, service => service.stub(IStorageService, storage)));
+		await whenRows(container, 6);
+		const other = profileState('disconnected', { profile: { ...connected.profile, profileId: 'p_2' } });
+		connections.setRows([connected, other]);
+		await whenRows(container, 7);
+		assert.deepStrictEqual(connections.calls, ['refreshRuntime', 'describe:customers']);
+		connections.catalogs.set('p_1', { tables: [], views: [], indexes: [] });
+		connections.changes.fire();
+		await whenRows(container, 5);
+		await afterTreeUpdate();
+		await storage.flush();
+		assert.ok(!storage.get(key, StorageScope.WORKSPACE)?.includes('customers'));
 	});
 
 	test('reloading the window disposes the tree and the next window builds a fresh one', async () => {

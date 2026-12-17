@@ -99,6 +99,12 @@ Renderer 只能发 `NyalaRuntimeCommand` 里的命令：`getRuntimeState`、`con
 - Refresh 重新拉 catalog；Disconnect 关闭 session 并清空 catalog；runtime 换代自动变 `lost`。
 - 可访问性：`accessibilityProvider` 提供行与控件的 aria label；高度 22px、`indent: 8`，沿用 Workbench 主题，不自定义颜色。
 
+#### 7.1 连接树恢复（2026-12-17）
+
+`NyalaConnectionsTreeState` 通过 Workbench 的[本机工作区存储](../nyala-kickoff/docs/14-storage.md)记录展开项、单选项和视口首行在行内的偏移。节点路径由稳定的 Profile ID、分组、对象名和列名组成。名称按段编码，含冒号的表名不会与子节点冲突。列顺序变化或上方新增表时，仍按名称定位。
+
+初次加载只有连接和状态行。由[工作区恢复](0007-n202-query-editor-context.md)或用户发起连接，树通过 `collapseByDefault` 在目录可用后逐级展开。只对展开路径上的表和视图请求列。列缓存跟随各自的 catalog，刷新或重连更换目录时丢弃旧结果。断开、连接中、读取失败和折叠都保留未加载的子项记录。父级成功加载后清理已删除的节点。树的展开或选中不执行 SQL，也不改变查询标签的连接绑定。
+
 ## 未采纳的替代方案
 
 1. **Renderer 直接走 `utilityProcess`/`child_process`**：破坏 Electron sandbox 与 ADR 0004 的归属，且 Renderer 会拿到进程句柄（拒）。

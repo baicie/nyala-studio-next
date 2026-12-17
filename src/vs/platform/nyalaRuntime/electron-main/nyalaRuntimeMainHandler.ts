@@ -16,7 +16,7 @@ import { IProductService } from '../../product/common/productService.js';
 import { LoadReason } from '../../window/electron-main/window.js';
 import { IWindowsMainService } from '../../windows/electron-main/windows.js';
 import { INyalaRuntimeSupervisors, NyalaRuntimeChannel } from './nyalaRuntimeChannel.js';
-import { NYALA_RUNTIME_FEATURES } from '../common/nyalaRuntimeIpc.js';
+import { NYALA_RUNTIME_FEATURES, NYALA_RUNTIME_LOG_ID } from '../common/nyalaRuntimeIpc.js';
 import { createNyalaRuntimeEnvironment, findNyalaRuntimeExecutable, INyalaRuntimeLaunch, stageNyalaRuntimeExecutable } from '../node/nyalaRuntimeProcess.js';
 import { NyalaRuntimeSupervisor, NyalaRuntimeWindowSupervisors } from '../node/nyalaRuntimeSupervisor.js';
 
@@ -48,7 +48,7 @@ export class NyalaRuntimeMainHandler extends Disposable implements INyalaRuntime
 	) {
 		super();
 
-		this.logger = this._register(loggerService.createLogger('nyalaRuntime', { name: localize('nyalaRuntimeLog', "Nyala Runtime") }));
+		this.logger = this._register(loggerService.createLogger(NYALA_RUNTIME_LOG_ID, { name: localize('nyalaRuntimeLog', "Nyala Runtime") }));
 		this.supervisors = this._register(new NyalaRuntimeWindowSupervisors(windowId => this.createSupervisor(windowId), this.logger));
 
 		this._register(lifecycleMainService.onWillLoadWindow(e => {
@@ -86,6 +86,10 @@ export class NyalaRuntimeMainHandler extends Disposable implements INyalaRuntime
 		const found = await findNyalaRuntimeExecutable(this.environmentMainService.appRoot, this.environmentMainService.isBuilt, process.env, process.platform);
 		if (!found) {
 			return undefined;
+		}
+		// The signed app runs its embedded binary in place. Only developer builds need a staging copy.
+		if (this.environmentMainService.isBuilt) {
+			return { executable: found, args: [], env: createNyalaRuntimeEnvironment(process.env) };
 		}
 		// Run a copy, so that `cargo build` can replace the original while windows are open.
 		const executable = await this.staging.queue(async () => {

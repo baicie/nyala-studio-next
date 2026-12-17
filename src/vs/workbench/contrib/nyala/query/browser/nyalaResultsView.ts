@@ -1,0 +1,161 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import './media/nyalaResults.css';
+import { append, $, clearNode } from '../../../../../base/browser/dom.js';
+import { Button } from '../../../../../base/browser/ui/button/button.js';
+import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { defaultButtonStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
+import { localize } from '../../../../../nls.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
+import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
+import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
+import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
+import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
+import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
+import { NyalaResultsGrid } from './nyalaResultsGrid.js';
+import { IViewDescriptorService } from '../../../../common/views.js';
+import { ViewPane } from '../../../../browser/parts/views/viewPane.js';
+import { IViewletViewOptions } from '../../../../browser/parts/views/viewsViewlet.js';
+import { INyalaQueryResultsService, INyalaQueryResultsState } from '../common/nyalaQueryResultsService.js';
+
+export const NYALA_RESULTS_VIEW_ID = 'nyala.results.view';
+
+export class NyalaResultsView extends ViewPane {
+
+	static readonly ID = NYALA_RESULTS_VIEW_ID;
+
+	private content: HTMLElement | undefined;
+	private summary: HTMLElement | undefined;
+	private grid: NyalaResultsGrid | undefined;
+	private displayedResult: string | undefined;
+	private readonly controls = this._register(new DisposableStore());
+
+	constructor(
+		options: IViewletViewOptions,
+		@IThemeService themeService: IThemeService,
+		@IKeybindingService keybindingService: IKeybindingService,
+		@IContextMenuService contextMenuService: IContextMenuService,
+		@IConfigurationService configurationService: IConfigurationService,
+		@IContextKeyService contextKeyService: IContextKeyService,
+		@IViewDescriptorService viewDescriptorService: IViewDescriptorService,
+		@IInstantiationService instantiationService: IInstantiationService,
+		@IOpenerService openerService: IOpenerService,
+		@IHoverService hoverService: IHoverService,
+		@INyalaQueryResultsService private readonly resultsService: INyalaQueryResultsService,
+	) {
+		super(options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
+	}
+
+	protected override renderBody(container: HTMLElement): void {
+		super.renderBody(container);
+		const root = append(container, $('.nyala-results'));
+		this.content = root;
+		this.summary = append(root, $('.nyala-results-summary'));
+		this.grid = this._register(new NyalaResultsGrid(root, () => this.resultsService.nextPage()));
+		this._register(this.resultsService.onDidChange(() => this.update()));
+		this.update();
+	}
+
+	private update(): void {
+		const root = this.summary;
+		if (!root) {
+			return;
+		}
+		const state = this.resultsService.active;
+		const title = state.connectionName || localize('nyala.results.name', 'Results');
+		this.updateTitle(state.connectionName ? localize('nyala.results.title', 'Results — {0}', state.connectionName) : title);
+		this.grid?.update(state, title);
+		if (state.phase === 'loading' && state.rows.length && state.resultId === this.displayedResult) {
+			// Keep the toolbar and its focus stable during an automatic page request.
+			return;
+		}
+		this.displayedResult = state.resultId;
+		this.controls.clear();
+		clearNode(root);
+
+		if (state.phase === 'empty') {
+			append(root, $('p.nyala-results-empty')).textContent = localize('nyala.results.empty', 'Run a query to see its result here.');
+			return;
+		}
+
+		const toolbar = append(root, $('.nyala-results-toolbar'));
+		const source = append(toolbar, $('span.nyala-results-source'));
+		source.textContent = title;
+		source.title = title;
+		const status = append(toolbar, $('span.nyala-results-status'));
+		status.setAttribute('role', 'status');
+		if (state.hasMore || state.rowOffset) {
+			status.title = localize('nyala.results.window', 'The range shows the rows still available to scroll back to. The time measures initial execution. Run the query again to start over.');
+		}
+		const summary = statusText(state);
+		status.textContent = (state.phase === 'ready' || state.phase === 'stopped') && state.elapsedMs !== undefined
+			? localize('nyala.results.timedSummary', '· {0} · {1} ms', summary, state.elapsedMs)
+			: localize('nyala.results.summary', '· {0}', summary);
+		if (state.message) {
+			append(root, $('p.nyala-results-message')).textContent = state.message;
+		}
+		if (state.canCancel) {
+			const label = state.resultId ? localize('nyala.results.stop', 'Stop Reading') : localize('nyala.results.cancel', 'Cancel Query');
+			this.button(toolbar, label, () => this.resultsService.cancelActive());
+		}
+		if (state.phase !== 'ready' && state.phase !== 'stopped') {
+			return;
+		}
+		if (state.resultCount && state.resultIndex && state.resultCount > 1) {
+			append(toolbar, $('span')).textContent = localize('nyala.results.number', 'Result {0} of {1}', state.resultIndex, state.resultCount);
+			if (state.resultIndex < state.resultCount) {
+				this.button(toolbar, localize('nyala.results.nextResult', 'Next Result'), () => this.resultsService.nextResult());
+			}
+		}
+		if (state.hasMore) {
+			this.button(toolbar, localize('nyala.results.nextPage', 'Next Page'), () => this.grid?.nextPage());
+		}
+		if (state.phase === 'ready' && state.rows.length === 0) {
+			append(root, $('p.nyala-results-empty-rows')).textContent = localize('nyala.results.noRows', 'The query returned no rows.');
+		}
+	}
+
+	private button(container: HTMLElement, label: string, run: () => void): void {
+		const button = this.controls.add(new Button(container, { ...defaultButtonStyles, secondary: true, small: true }));
+		button.label = label;
+		this.controls.add(button.onDidClick(run));
+	}
+
+	protected override layoutBody(height: number, width: number): void {
+		super.layoutBody(height, width);
+		this.content?.style.setProperty('height', `${height}px`);
+		this.content?.style.setProperty('width', `${width}px`);
+	}
+}
+
+function statusText(state: INyalaQueryResultsState): string {
+	switch (state.phase) {
+		case 'running': return localize('nyala.results.running', 'Running query…');
+		case 'cancelling': return localize('nyala.results.cancelling', 'Cancellation requested…');
+		case 'loading': return localize('nyala.results.loading', 'Loading rows…');
+		case 'stopped': return state.rows.length
+			? localize('nyala.results.stoppedAt', 'Rows {0}\u2013{1} · Reading stopped', state.rowOffset + 1, state.rowOffset + state.rows.length)
+			: localize('nyala.results.stopped', 'Reading stopped');
+		case 'ready': {
+			const end = state.rowOffset + state.rows.length;
+			if (state.rowOffset && !state.hasMore && !state.message) {
+				return localize('nyala.results.lastRows', 'Rows {0}\u2013{1} · End', state.rowOffset + 1, end);
+			}
+			if (state.rowOffset || state.hasMore || state.message) {
+				return localize('nyala.results.range', 'Rows {0}\u2013{1}', state.rowOffset + 1, end);
+			}
+			return end === 1 ? localize('nyala.results.one', '1 row') : localize('nyala.results.total', '{0} rows', end);
+		}
+		case 'completed': return localize('nyala.results.completed', 'Query completed without a result set.');
+		case 'failed': return localize('nyala.results.failed', 'The query failed.');
+		case 'cancelled': return localize('nyala.results.cancelled', 'The query was cancelled.');
+		case 'unknown': return localize('nyala.results.unknown', 'The query outcome is unknown.');
+		case 'unavailable': return localize('nyala.results.unavailable', 'The result is unavailable.');
+		default: return localize('nyala.results.empty', 'Run a query to see its result here.');
+	}
+}

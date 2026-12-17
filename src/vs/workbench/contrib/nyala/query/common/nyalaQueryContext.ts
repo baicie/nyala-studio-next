@@ -245,6 +245,8 @@ export const INyalaQueryContextService = createDecorator<INyalaQueryContextServi
 
 export interface INyalaQueryContextService {
 	readonly _serviceBrand: undefined;
+	/** Fires with the query id when its tab is closed; the execution service abandons its runs. */
+	readonly onDidRelease: Event<string>;
 
 	/** The context of an existing query, if the tab is still alive. */
 	get(queryId: string): NyalaQueryContext | undefined;
@@ -261,8 +263,9 @@ export interface INyalaQueryContextService {
 	/**
 	 * Binds one tab to one profile. Connects the profile first when it has no session, adopts the
 	 * session when it already has one, and never touches another tab's context.
+	 * Workspace restoration may only adopt an existing session for an untouched tab.
 	 */
-	bind(context: NyalaQueryContext, profileId: string): Promise<INyalaQueryBindingResult>;
+	bind(context: NyalaQueryContext, profileId: string, source?: 'user' | 'restore'): Promise<INyalaQueryBindingResult>;
 
 	/** The live runtime state, so a tab can decide whether it may execute. */
 	readonly runtimeState: INyalaRuntimeState;

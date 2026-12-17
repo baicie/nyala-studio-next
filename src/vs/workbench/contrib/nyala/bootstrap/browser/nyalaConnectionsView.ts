@@ -3,12 +3,16 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { append, $ } from '../../../../../base/browser/dom.js';
+import { addDisposableListener, append, $, EventType, getWindow } from '../../../../../base/browser/dom.js';
+import { StandardMouseEvent } from '../../../../../base/browser/mouseEvent.js';
+import { ITreeContextMenuEvent } from '../../../../../base/browser/ui/tree/tree.js';
+import { connectionMenuActions } from './nyalaConnectionMenu.js';
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
+import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
@@ -18,6 +22,7 @@ import { ViewPane } from '../../../../browser/parts/views/viewPane.js';
 import { IViewletViewOptions } from '../../../../browser/parts/views/viewsViewlet.js';
 import { WorkbenchAsyncDataTree } from '../../../../../platform/list/browser/listService.js';
 import { INyalaConnectionService } from '../../connections/common/nyalaConnectionService.js';
+import { NyalaConnectionsTreeState } from '../../connections/browser/nyalaConnectionsTreeState.js';
 import { INyalaConnectionNode, NyalaConnectionDelegate, NyalaConnectionIdentityProvider, NyalaConnectionNodeKind, NyalaConnectionRenderer, NyalaConnectionsDataSource } from '../../connections/browser/nyalaConnectionsTree.js';
 
 export const NYALA_CONNECTIONS_VIEW_ID = 'nyala.connections';
@@ -28,6 +33,7 @@ export class NyalaConnectionsView extends ViewPane {
 
 	private tree: WorkbenchAsyncDataTree<INyalaConnectionService, INyalaConnectionNode> | undefined;
 	private readonly dataSource = new NyalaConnectionsDataSource();
+	private readonly treeState: NyalaConnectionsTreeState;
 
 	constructor(
 		options: IViewletViewOptions,
@@ -41,8 +47,10 @@ export class NyalaConnectionsView extends ViewPane {
 		@IOpenerService openerService: IOpenerService,
 		@IHoverService hoverService: IHoverService,
 		@INyalaConnectionService private readonly connectionService: INyalaConnectionService,
+		@IStorageService storageService: IStorageService,
 	) {
 		super(options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
+		this.treeState = this._register(new NyalaConnectionsTreeState(storageService));
 	}
 
 	protected override renderBody(container: HTMLElement): void {
@@ -67,19 +75,35 @@ export class NyalaConnectionsView extends ViewPane {
 					getWidgetAriaLabel: () => localize('nyala.connections.aria.widget', 'Nyala connections'),
 				},
 				identityProvider: new NyalaConnectionIdentityProvider(),
+				collapseByDefault: row => !this.treeState.isExpanded(row),
+				expandOnlyOnTwistieClick: row => (row.kind === NyalaConnectionNodeKind.Profile && this.treeState.isExpanded(row)) ||
+					this.configurationService.getValue('workbench.tree.expandMode') === 'doubleClick',
 				openOnSingleClick: true,
 			},
 		));
-		void this.tree.setInput(this.connectionService);
+		this._register(this.tree.onContextMenu(event => {
+			event.browserEvent.preventDefault();
+			event.browserEvent.stopPropagation();
+			if (event.element) {
+				this.tree?.setFocus([event.element]);
+				this.tree?.setSelection([event.element]);
+			}
+			this.showConnectionMenu(event.element, event.anchor);
+		}));
+		// The empty-state message and the space around the tree are outside its list.
+		this._register(addDisposableListener(container, EventType.CONTEXT_MENU, event => {
+			event.preventDefault();
+			event.stopPropagation();
+			this.showConnectionMenu(null, new StandardMouseEvent(getWindow(container), event));
+		}));
 		this.dataSource.attach(this.connectionService);
-		this.dataSource.setOnDidChange(() => this.tree?.rerender());
+		this.treeState.track(this.tree);
+		void this.refreshTree();
 		this._register(this.connectionService.onDidChangeConnections(() => {
-			this.dataSource.invalidate();
 			void this.refreshTree();
 			this.updateEmptyState(empty);
 		}));
 		this._register(this.connectionService.onDidChangeRuntime(() => {
-			this.dataSource.invalidate();
 			void this.refreshTree();
 		}));
 		this._register(this.tree.onDidOpen(event => {
@@ -111,9 +135,33 @@ export class NyalaConnectionsView extends ViewPane {
 		}
 	}
 
+	private showConnectionMenu(row: INyalaConnectionNode | null, anchor: ITreeContextMenuEvent<INyalaConnectionNode>['anchor']): void {
+		this.contextMenuService.showContextMenu({
+			getAnchor: () => anchor,
+			getActions: () => this.instantiationService.invokeFunction(connectionMenuActions, row),
+			onHide: cancelled => {
+				if (cancelled) {
+					this.tree?.domFocus();
+				}
+			}
+		});
+	}
+
 	/** Re-reads the rows; the input object keeps its identity, so this is a model refresh. */
 	private async refreshTree(): Promise<void> {
-		await this.tree?.updateChildren();
+		const tree = this.tree;
+		if (!tree) {
+			return;
+		}
+		if (tree.getInput()) {
+			this.treeState.beforeRefresh(tree);
+			await tree.updateChildren();
+		} else {
+			await tree.setInput(this.connectionService);
+		}
+		if (this.tree === tree) {
+			this.treeState.restore(tree);
+		}
 	}
 
 	private updateEmptyState(empty: HTMLElement): void {
@@ -126,6 +174,9 @@ export class NyalaConnectionsView extends ViewPane {
 	}
 
 	override dispose(): void {
+		if (this.tree) {
+			this.treeState.save(this.tree);
+		}
 		this.tree = undefined;
 		super.dispose();
 	}

@@ -1,5 +1,9 @@
 # Nyala · Code OSS 同步兼容性报告
 
+## 2026-12-17 · SQLite 试用分支
+
+在 1.151.0 上，Copilot CLI 插件发现会隐式请求已禁用的 Agent Host。见[补丁记录](patch-ledger.md)和 [ADR 0005](../docs/adr/0005-disabled-chat-runtime-egress.md)。上游版本和同步基线计数不变。PASS，旧安装版的新增日志检查检出 18 条记录，修复后的隐藏开发实例 31/31，未请求宿主。
+
 ## 2026-12-16 · 1.143.0 → 1.151.0
 
 `sync/code-oss-1.151.0` 从 `nyala/main` 直接合入 [Code OSS 1.151.0](https://github.com/microsoft/vscode/releases/tag/1.151.0)，保留两个父提交。版本依据见[上游发布说明](https://code.visualstudio.com/updates/v1_151)。本次同步按维护者要求通过 [PR #53](https://github.com/baicie/nyala-studio-next/pull/53) 交付，日常版本策略仍见[同步流程](../docs/nyala-kickoff/docs/26-branching-and-upstream-sync.md)。

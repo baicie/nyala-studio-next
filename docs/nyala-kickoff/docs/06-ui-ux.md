@@ -4,13 +4,21 @@
 
 ```text
 Title Bar: Product · Workspace/Connection Quick Picker
-Activity Bar: Connections | SQL Files | History | Search | Extensions | Agent(后续)
+Activity Bar: Connections | Explorer | Extensions
 Side Bar: Profile Groups > Connection > Catalog/Schema > Tables/Views > Columns/Indexes
 Editor Area: Query Tab / SQL file / Table Detail / Explain Compare
-Bottom Panel: Results / Messages / Query Plan / Problems / Output
+Bottom Panel: SQL Results | Output
 Secondary Side Bar: Inspector / Agent (按需)
 Status Bar: Active Profile/DB/Schema · READ ONLY · Query State · Elapsed
 ```
+
+左侧活动栏沿用 VS Code 原生图标和右键菜单，默认依次固定数据库连接、资源管理器、扩展。首次启动打开数据库连接。搜索、源代码管理、运行和调试保留命令与快捷键，可手动固定。升级时只迁移旧版默认顺序，保留已自定义的顺序和窗口单独设置。切换数据库或查询标签不会更改固定项。
+
+左下角默认只显示管理齿轮。右键单击齿轮并勾选 `Accounts` 可恢复账户入口。新配置和升级时尚未选择过账户显示方式的配置默认隐藏该入口，已有显示偏好继续生效。
+
+连接树右键菜单使用 Code OSS 原生菜单服务。空白处可以添加连接，连接行可以连接、断开、刷新、新建查询或复制名称与路径。表和视图可以生成 SELECT，索引和列可复制名称。所有操作都以右键指向的行所属连接为准。生成语句不触发执行。
+
+连接树按本机工作区自动记住展开的连接、分组和表或视图，以及选中行和滚动位置。重开工作台时自动重连上次保持连接的数据库，目录可用后恢复仍存在的节点。主动断开的库保持断开，可单击库名或右键选择 Connect。手动收起的分组保持收起。搜索和筛选条件不保存。
 
 ## 空状态
 
@@ -21,14 +29,21 @@ Status Bar: Active Profile/DB/Schema · READ ONLY · Query State · Elapsed
 
 ## Query Editor
 
+- 新建查询按窗口编号为 `Query 1`、`Query 2`。从表或视图生成 SELECT 时，标签显示对象名，重名时追加 ` (2)`、` (3)`。此操作不占用普通查询编号。关闭标签、编辑 SQL、切换连接均保留其他标签的名称。
+- ⌘S 首次保存为本地 `.sql` 文件，后续写回原文件。⇧⌘S 另存为。写入成功后分屏同步文件名和修改标记。取消或失败仍可继续编辑。关闭有修改的标签或退出时可保存、放弃或取消。
 - 顶部环境区：连接名称 + 环境标签 + 数据库 + Schema + 可写状态；运行期间固定此次执行的目标。
 - 执行键：选中 SQL 优先；未选中识别当前 Statement；显式 `Run File/Script` 为另一个入口。
-- 打开文件 `.sql` 时，不应假定文件绑定了某个连接；关联存储于用户工作区安全设置或临时上下文。
+- 默认重载后未关联文件的查询只恢复空白标签。在原生设置勾选 `nyala.query.restoreDrafts` 可按工作区以明文保留未存为文件的查询。恢复的草稿带有未保存标记。工作区会恢复仍打开的标签和原库的绑定。原库不可用时显示未连接，不会改用其他库。所有查询都要手动执行。用 ⌘O 重开已保存的 `.sql` 文件。
+- 通过命令面板运行 `Nyala: Clear Local SQL Drafts`，确认后删除当前工作区草稿，保留打开的正文。清空后若没有再次编辑，退出时仍会提示保存修改。
 - 编辑器状态 `unbound/ready/running/cancel-requested/error/closed`，与执行任务终态分别维护。
 - 查询错误对应行/列与错误区间（后端若没有精确区间，不伪造高亮范围）。
 
 ## Results
 
+- 底部面板默认只固定 `SQL Results` 和 `Output`，前者排第一。用户可通过原生右键菜单恢复其他面板。升级保留手动调整的顺序和窗口布局。
+- 桌面版 `Output` 每次启动或重载默认选择 `Nyala Runtime`。下拉菜单只列出 `Nyala Runtime` 和 `Show All Logs...`。后者打开原生通道列表，选中后显示对应日志及通道名。按 Esc 取消保留原通道。
+- SQLite 试用版的结果标题显示执行时的连接名、返回行数和本次执行耗时，例如 `Shop.sqlite · 7 rows · 12 ms`。分页时显示缓存行范围，运行时未提供耗时则省略该项。
+- [只读虚拟表格](11-result-grid.md)保留表头和绝对行号。向下滚动接近末尾时自动加载，也可按 `Next Page`。`Stop Reading` 停止读取并保留当前内容，标题提示 `Reading stopped`。缓存淘汰过早期行且读完后显示 `End`。
 - 一次执行可能有多个 ResultSet，按执行 ID/Result ID 组织；Result Header 显示 row count known/unknown、affected rows、duration、truncated。
 - 固定结果（Pinned）需要显式可用容量、磁盘/内存策略；普通结果可 LRU 释放。
 - 类型展示：NULL 与空字符串视觉区分；DECIMAL/BigInt 不丢精度；时间展示时区；BLOB 不默认直接渲染。
@@ -44,7 +59,7 @@ Status Bar: Active Profile/DB/Schema · READ ONLY · Query State · Elapsed
 
 ## UI 设计系统
 
-- 颜色优先 `--vscode-*`，自有色由主题 Token 派生。
+- 默认沿用 Code OSS 内置的 `Light 2026`。用户选择的主题优先，系统配色与高对比度设置继续由工作台处理。颜色优先 `--vscode-*`，自有色由主题 Token 派生。
 - 间距单位建议 4px 基线；密度可设置 compact/comfortable，但 MVP 固定一种。
 - Icon 优先 Codicon，SQL 领域自有 SVG 经过统一尺寸规范；不要混多套不一致的 icon 库。
 - Tree 的 hover、selected、focused、expanded、error 四类状态都需定义。

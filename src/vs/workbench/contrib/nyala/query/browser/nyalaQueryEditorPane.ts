@@ -8,9 +8,6 @@
 // connection state: the target comes from the input's `NyalaQueryContext`, and when that context
 // loses its binding the status line says so and offers the explicit "change connection" action.
 // The pane never picks a connection itself and never reads a global "active connection".
-//
-// There is no file behind a query tab in N-202: `save`/`saveAs` fail deliberately and the layout
-// stores only the query id, so nothing here writes SQL to disk. Draft persistence is N-206.
 
 import './media/nyalaQueryEditor.css';
 import { Dimension } from '../../../../../base/browser/dom.js';
@@ -83,6 +80,10 @@ export class NyalaQueryEditorPane extends AbstractTextCodeEditor<ICodeEditorView
 		if (token.isCancellationRequested || !(input instanceof NyalaQueryEditorInput)) {
 			return;
 		}
+		await input.resolve();
+		if (token.isCancellationRequested || this.input !== input || input.isDisposed()) {
+			return;
+		}
 		const control = this.editorControl;
 		if (!control) {
 			return;
@@ -126,6 +127,31 @@ export class NyalaQueryEditorPane extends AbstractTextCodeEditor<ICodeEditorView
 	/** The tab's text. Later query execution reads the model through this, not a second copy. */
 	getText(): string {
 		return this.editorControl?.getModel()?.getValue() ?? '';
+	}
+
+	/** Whether the editor has a selection, even one that only contains whitespace. */
+	hasSelection(): boolean {
+		const selection = this.editorControl?.getSelection();
+		return !!selection && !selection.isEmpty();
+	}
+
+	/** The current selection, or an empty string when nothing is selected. */
+	getSelectionText(): string {
+		const control = this.editorControl;
+		const model = control?.getModel();
+		const selection = control?.getSelection();
+		if (!control || !model || !selection || selection.isEmpty()) {
+			return '';
+		}
+		return model.getValueInRange(selection);
+	}
+
+	/** The cursor offset in the model, used to find the statement under it. */
+	getCursorOffset(): number {
+		const control = this.editorControl;
+		const model = control?.getModel();
+		const position = control?.getPosition();
+		return model && position ? model.getOffsetAt(position) : 0;
 	}
 
 	/**

@@ -1,7 +1,7 @@
 # ADR 0007 · N-202 Query EditorInput 与 QueryContext
 
 - 状态：Proposed（2026-11-03，`feat/n202-query-editor-context`，Draft PR 待审）
-- 日期：2026-11-03
+- 日期：2026-11-03。2026-12-16 在本地 SQLite 试用分支更新 N-206 文件保存约定。
 - 决策域：一个 SQL 查询标签页的身份、文本归属、执行目标与生命周期
 - 上位文档：[`docs/adr/0006-p2-workbench-runtime-bridge.md`](0006-p2-workbench-runtime-bridge.md) §4/§6.1（Profile 身份、连接尝试）、[`docs/nyala-kickoff/docs/05-workbench-integration.md`](../nyala-kickoff/docs/05-workbench-integration.md)（QueryEditor Input 身份）、[`docs/nyala-governance/06-sql-runtime-safety.md`](../nyala-governance/06-sql-runtime-safety.md)（禁止全局 `currentConnection`）
 
@@ -45,12 +45,14 @@ QueryEditorInput (queryId) --acquire()--> NyalaQueryDocument (one per query)
 `nyala-query://local/<queryId>`。
 
 - `authority` 固定为 `local`，`path` 只有 uuid，没有 query、没有 fragment。
-- 需要「哪个数据库」时**不**从 URI 读取：它来自上下文里的 Profile（标题与状态行走 `displayName` 与 `target.path`）。因此窗口标题、序列化布局、崩溃转储里都不会出现路径或凭据。
+- 需要「哪个数据库」时**不**从 URI 读取：它来自上下文里的 Profile（标题与状态行走 `displayName` 与 `target.path`）。查询 URI 和布局中不会写入数据库路径或凭据。
 - 打开时 `IEditorResolverService` 以 `RegisteredEditorPriority.exclusive` 注册 `nyala-query://local/**`，`createEditorInput` 只从 URI 里取 `queryId`，别的一律不接受。
+- 显示名由窗口内的 `NyalaQueryDocumentService` 在创建共享文档时分配。空白查询使用递增编号，生成 SELECT 时通过编辑器的 `label` 传入表名或视图名。名称冲突时跳过已用编号或追加数字后缀，分屏复用同一名称。显示名与 SQL 均不进入 URI 或序列化布局，重载后恢复的空白查询重新编号。
 
-### 3. 绑定是显式动作，失效是单向的
+### 3. 绑定指定的连接及其失效条件
 
-- 唯一的绑定入口是 `Nyala: Change Query Connection`（`nyala.query.changeConnection`），它对**当前激活标签页**操作，先 `quickInput.pick` 选 Profile，再 `INyalaQueryContextService.bind(context, profileId)`。
+- 修改当前标签页的目标时，用 `Nyala: Change Query Connection` 选中 Profile，再调用 `INyalaQueryContextService.bind(context, profileId)`。工具栏和命令面板的空白查询仍从未绑定状态开始。
+- 从连接树右键选 `New Query` 或 `Generate SELECT` 时，用户已指定行所属的 Profile。新标签页打开后，核对返回的 Input 与新生成的 queryId，只绑定这个 Input。已有标签页保持原绑定。生成 SELECT 只填充编辑器，对象名按 SQLite 的双引号规则转义，执行仍需用户明确触发。
 - `bind` 若目标 Profile 已有会话就采用它，没有就先 `connect`；`await` 之后重新读取该行，用**读到的** handle 整体绑定，避免把 `await` 之前的旧字段带进来。
 - 变更是单向的：`NyalaQueryContextService` 订阅 `onDidChangeConnections` 与 `onDidChangeRuntime`，只要出现以下任一情况就 `unbind`，绝不自动改绑：
   - runtime 换代（`generation` 变化）→ `runtime-restarted`；
@@ -80,7 +82,7 @@ QueryEditorInput (queryId) --acquire()--> NyalaQueryDocument (one per query)
 | 布局与主题 | Workbench 常规 CSS + `--vscode-*` 变量，未新增自定义颜色或全局选择器 |
 | 释放 | 全部走 `this._register` / `DisposableStore`；Document 的 `dispose` 顺序为监听器 → 模型销毁 → 上下文释放 → 通知服务摘除注册表项 |
 
-序列化只写 `{ queryId }`：会话、路径、凭据在结构上无法进入布局，查询正文也不写入（见 §6）。反序列化对 `queryId` 做 `[A-Za-z0-9_-]+` 校验，坏数据返回 `undefined` 而不是猜一个标签页。
+未保存文件的查询只序列化 `{ queryId }`，按 `[A-Za-z0-9_-]+` 校验。已保存的标签按 §6 记录本地 SQL 文件 URI。布局不写入 SQL 正文、数据库绑定、凭据或会话。
 
 ### 5. 生命周期
 
@@ -91,21 +93,34 @@ QueryEditorInput (queryId) --acquire()--> NyalaQueryDocument (one per query)
 - `NyalaQueryEditorPane` 在 `setInput` 切换、`clearInput`、`dispose` 三处都解除上一个上下文的 `onDidChangeBinding` 监听；`clearInput` 还把控件模型置空。Pane 不创建、不释放上下文。
 - 二次 `restoreProfiles`、重复 `bind`、对已释放上下文 `bind`、重复释放文档都被拒绝或幂等（见测试）。
 
-### 6. 保存、持久化与敏感 SQL
+### 6. N-206 手动保存和重开本地 SQL
 
-N-202 的查询标签页是**仅存在于当前窗口的 scratch buffer**。本 ADR 明确选择「没有保存」而不是「看起来能保存」：
+- `NyalaQueryDocument` 共享文件 URI、编码、文件版本和已保存的文本快照。执行仍只使用查询上下文里的显式绑定。文件 URI 不替换查询 URI。
+- 新查询具有 `Untitled` 能力。首次保存和另存为通过 `IFileDialogService.showSaveDialog` 选择本地 `.sql` 文件，由文件选择框确认覆盖。表名只用于建议文件名，不能改变目录。后续保存写回原文件。
+- `NyalaQueryDocumentService` 对窗口内的打开和写入排队，避免两个查询认领同一路径。已有查询占用目标或普通文本编辑器有未保存修改时拒绝另一个查询写入。写回原文件时向 `ITextFileService.write` 传递上次读取或写入获得的 `mtime` 和 `etag`。
+- 写入前捕获正文和 Monaco 的 `getAlternativeVersionId()`。写入成功后才更新文件、标签和已保存版本。写入期间继续键入会保留修改标记，撤销回已保存版本会消除标记。`revert()` 还原最后成功读取或写入的文本。
+- 取消选址、拒绝覆盖或写入失败保留原文件关联、修改、查询身份和连接。关闭标签、重载或退出时，工作台提供保存、放弃和取消选项。退出按共享文档去重，取消或保存失败会中止退出。
+- `*.sql` 的本地文件默认通过查询编辑器打开，仍可用 Open With 选择普通编辑器。窗口内再次打开同一文件复用现有文档。最后一个引用释放后再打开会读盘并创建全新未绑定的查询，不连接数据库，也不执行。
+- 2026-12-17 起，已保存标签按原生分组和顺序在本机布局中记录 `{ file }`，值为本地 SQL 文件 URI。显式关闭的标签留在布局之外。首次升级若旧版没有记录路径，需要用 ⌘O 打开一次。
+- 反序列化只接受本地 `.sql` 文件，不使用网络主机、查询参数、片段或任意协议。以新查询身份预留路径，分屏与重复打开共享文档。首次激活时通过 `ITextFileService` 读盘，恢复编码、版本和干净状态。未成功读取前拒绝保存，避免用空内容覆盖原文件。反序列化本身不会连接或执行。工作区恢复见 §8。
 
-- `capabilities` 为 `EditorInputCapabilities.Scratchpad`：标签页不进入「全部保存」，也不会被脏编辑器 LRU 清理当作可丢弃项；它没有文件后端。
-- `save()` / `saveAs()` 直接抛出本地化错误。工作台的保存命令因此显示一条明确通知（「此查询标签页尚未保存到文件……」），而不是沿用 `EditorInput.save()` 的默认实现——后者返回 `this`，会让 `Ctrl+S` 静默地「成功」而实际上什么都没发生。
-- 关闭脏标签页走 `IEditorCloseHandler`：提示「文本只存在于当前窗口，关闭后丢失」，只提供「关闭 / 取消」，不提供无法工作的「保存」按钮。
-- `revert()` 恢复打开时（或上次 `markSaved()` 时）的文本快照，并清除脏状态；这是真实行为，不是空操作。
-- **序列化只保存 `queryId`，不保存查询正文**。窗口布局会被工作台持久化并自动恢复，把 SQL 写进去等于一次静默、无开关、可能包含敏感字面量的落盘。N-202 不声称「不做草稿持久化」的同时又自动恢复全文。
-- 真正的持久化属于 N-206：那里应提供显式、可关闭的草稿策略（并可评估「保存为 `.sql` 文件」的文件后端）。届时必须同步更新本 ADR，并与 N-403 的查询历史/隐私设置保持一致。
-- `setText()` 保留为 N-206 恢复草稿的入口；当前没有生产调用者，测试覆盖其「恢复即已保存」的语义。
+#### macOS 最后一个窗口
 
-## 明确不做（N-202 范围）
+原生窗口身份决定工作台能否取得布局。关闭最后一个窗口而应用仍在运行时，点击 Dock 图标曾强制创建新工作区。仅靠编辑器反序列化无法恢复另一个工作区的布局。因此[主进程补丁](../../nyala/patch-ledger.md)在 Dock 激活且没有现存窗口时使用最后关闭的本地窗口状态，沿用 `window.restoreWindows`。无文件夹窗口复用原有备份 ID。有工作区时按上游规则重新解析文件夹或工作区。没有适用状态时打开空白窗口。显式新建、从 Finder 打开文件和正常冷启动仍走各自原有路径。
 
-不实现 N-203 的执行命令与快捷键（`Ctrl/Cmd+Enter`）、N-204/N-205 结果面板与网格、N-206 草稿持久化与 `.sql` 文件保存、N-207 桌面 E2E，也未引入 PostgreSQL/MySQL 或 Agent。`getExecutionBinding()` 与 `setText()` 是为这些后续任务留的最小接口，没有为它们预先造抽象。
+### 7. N-206 可选本地草稿
+
+- `nyala.query.restoreDrafts` 默认关闭。采用机器级设置，不随项目配置或设置同步启用。启用后按工作区保存未关联文件的查询，SQL 以明文保存在本机。详见[存储规则](../nyala-kickoff/docs/14-storage.md)。
+- `NyalaQueryDocumentService` 管理草稿生命周期，分屏沿用同一文档。布局还原后按查询 ID 填充未修改、未绑定的空文档。异常退出时布局可能还没记下该标签，这时通过原生编辑器服务补开。恢复的正文标为未保存。绑定在恢复草稿后处理，不自动执行。
+- 正常退出或重载前等待写入完成。只有当前版本已安全落盘的草稿可以跳过退出保存提示。清空后、写入失败或正在编辑已有文件时仍需确认。单独关闭修改过的标签始终确认，放弃后删除该草稿。
+- 没有打开文件夹时，工作台依靠备份判断异常退出后要恢复哪些窗口。在原生备份服务中为有草稿的空窗口保留无正文的 `nyala-drafts:/window` 标记，避免丢失工作区 ID。最后一份草稿移除时删除标记。
+
+### 8. 工作区自动重连与标签绑定（2026-12-17）
+
+- 工作台保存状态时，`NyalaWorkspaceConnections` 保存已连接的 Profile ID 和仍打开的标签所选 Profile ID，范围见[本机工作区存储](../nyala-kickoff/docs/14-storage.md)。用户断开后，不再记录该库。没有标签的活动库也会重连。
+- 重新启动、重载窗口或重开同一工作区时，先确定布局中已有的查询，填充可选草稿。运行时就绪后，每个仍存在的活动 Profile 只调用一次原有的 `connect`，沿用 Rust 只读连接流程。在启动过程中用户操作过的连接行优先。
+- 每次连接成功后，`bind(context, profileId, 'restore')` 只给未被用户操作的原始上下文绑定当前有效的新会话。已保存的文件按本地文件 URI 匹配，未保存的查询按查询 URI 匹配，分屏共享。关闭后新开的标签、仅从草稿捞回的正文和未绑定的标签不推断目标。
+- 文件丢失或连接失败时，对应 SQL 标签保留并显示未绑定，其他库独立恢复。启动恢复只尝试一次。运行期间断开、换代和手动换库仍遵循 §3。恢复不重放 SQL、事务或结果。
 
 ## 未采纳的替代方案
 
@@ -118,12 +133,14 @@ N-202 的查询标签页是**仅存在于当前窗口的 scratch buffer**。本 
 ## 后果与限制
 
 - 正面：两个标签页的执行目标在类型上就是两个对象；URI 无敏感信息；runtime 换代与连接断开都会让标签页显式变为未绑定；编辑器是原生标签页，Split、分组、恢复、关闭确认都走工作台既有行为。
-- 负面：新建标签页默认未绑定，用户必须多一步选择连接；`Change Query Connection` 每次都是显式操作；`Ctrl+S` 会以明确的通知失败，因为 N-202 还没有文件后端。
-- 已知缺口：没有「保存为 `.sql` 文件并保持绑定」的 Save As 流，也没有草稿持久化——关闭或重载窗口后文本即丢失（N-206）；没有执行命令（N-203）。
+- 从工具栏新建的查询和手动重新打开的已关闭文件需通过 `Change Query Connection` 选库。同一标签保存或另存后保留原来的绑定。
+- 已经关联文件的编辑需显式保存。无文件的查询可以按 §7 启用草稿恢复。
 
 ## 验证
 
-`src/vs/workbench/contrib/nyala/test/browser/nyalaQueryEditor.test.ts`（29 项，Chromium 实跑）与 `.../test/common/nyalaQueryContext.test.ts`（29 项，node runner）：
+- 2026-12-16 的[测试矩阵](../nyala-kickoff/docs/15-testing-performance.md)记录了 N-206 的 Chromium 和 macOS Electron 验证。覆盖取消、失败重试、保存中继续编辑、分屏、关闭确认、重开和手动选库执行。
+
+### N-202 初版验证记录
 
 - 两个标签页绑不同 Profile，各自 session 独立；重新绑定 A 不影响 B。
 - 同一 Profile 上两个查询是不同对象，释放其一不影响另一。
@@ -132,11 +149,11 @@ N-202 的查询标签页是**仅存在于当前窗口的 scratch buffer**。本 
 - 同一 `queryId` 的两个 Input 在绑定、切换、断开时都各自触发 `onDidChangeLabel`；切换期间两者的 `getExecutionBinding()` 均为 `undefined`，描述为「正在连接 B」，切换结束后同时变为 B。
 - 反复打开并关闭 10 个查询后，服务的 Document 订阅数等于存活文档数（2），全部释放后为 0；同 id 重新打开只保留新订阅。
 - 未绑定标签页不会采用别的 Profile 的连接；`getExecutionBinding()` 为 `undefined`。
-- URI 断言逐字段（scheme/authority/path/query/fragment）且断言不含路径与会话；序列化内容断言只含 `queryId`，不含正文、`alice`、`s_a`、`private.sqlite`。
+- URI 断言逐字段（scheme/authority/path/query/fragment）且断言不含路径与会话；无文件查询的序列化内容断言只含 `queryId`，不含正文、`alice`、`s_a`、`private.sqlite`。
 - 同一 `queryId` 的两个真实 Input 共享一个 Document、模型与上下文；关闭其一后另一个仍可编辑；两个 `queryId` 不共享；最后一个持有者释放后模型销毁、上下文释放、注册表清空；重复释放是空操作；已关闭文档拒绝交出模型。
 - 两个真实 Pane 分别显示同一 `queryId` 的两个 Input：文本与绑定一致，关闭一个标签页后另一个仍可编辑。
 - 每个 `queryId` 一个模型，语言为 `sql`；脏状态随 `markSaved` 变化；`revert()` 恢复打开时文本。
-- `save()`/`saveAs()` 以本地化错误失败；脏标签页的关闭确认只返回 `DONT_SAVE` 或 `CANCEL`，能力为 `Scratchpad`。
+- 初版的 `Scratchpad` 保存限制已在 N-206 中解除，现行约定见第 6 节。
 - Pane 切换输入后不再响应旧标签页的绑定变化。
 - 命令注册、标题菜单条目（仅 `resourceScheme === nyala-query` 时出现）与 `Nyala: New Query` 走 `IEditorService.openEditor` 均有断言。
 

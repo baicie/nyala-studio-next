@@ -565,11 +565,16 @@ export class CodeApplication extends Disposable {
 		app.on('activate', async (event, hasVisibleWindows) => {
 			this.logService.trace('app#activate');
 
-			// Mac only event: open new window when we get activated.
+			// Mac only event: resume the last closed workbench on Dock activation.
 			// Hidden windows never count as visible, and a new window
 			// would inherit the extension test arguments.
 			if (!hasVisibleWindows && !isHiddenWindowMode(this.environmentMainService)) {
-				await this.windowsMainService?.openEmptyWindow({ context: OpenContext.DOCK });
+				await this.windowsMainService?.open({
+					context: OpenContext.DOCK,
+					cli: this.environmentMainService.args,
+					forceNewWindow: true,
+					restoreLastClosedWindow: true
+				});
 			}
 		});
 

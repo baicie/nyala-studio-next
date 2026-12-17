@@ -6,6 +6,10 @@
 - 上位文档：[`docs/nyala-kickoff/docs/25-engineering-rules.md`](../nyala-kickoff/docs/25-engineering-rules.md)（红线 13、15）、[`docs/nyala-governance/03-architecture-ownership.md`](../nyala-governance/03-architecture-ownership.md)、[`docs/nyala-governance/08-security-privacy.md`](../nyala-governance/08-security-privacy.md)
 - 编号说明：`0004` 预留给 N-103 Runtime Supervisor，本 ADR 取 `0005`。
 
+## 2026-12-17 · Code OSS 1.151 插件发现
+
+`CopilotCliAgentPluginDiscovery` 注册后会在首屏请求本地 Agent Host 列举插件。禁用默认聊天代理的产品会在主进程拒绝请求，触发启动失败通知和重试。现在只在 `hasDefaultChatAgent(product)` 为真时注册此来源，保留其他来源和主进程拒绝逻辑。安装测试检查主进程和渲染进程日志中的连接请求、启动和重试。真实服务异常仍可见。
+
 ## 背景
 
 PR #26 关闭了运行时 Chat 与 Microsoft 认证之后，Windows 原生冒烟 `scripts/nyala/smoke-electron.ts` 为 FAIL 14/17，剩下的 3 项都是出口检查，来自两条与 Chat 设置无关的路径：

@@ -2,7 +2,7 @@
 
 > 文档版本：v1.0 · 2026-10-19 · **设计与 P0 Bootstrap 记录**
 > 初始化基线：`microsoft/vscode` tag `1.142.0`，SHA `d956e8a6ac5d904486557eea07e1d6bd62a4d36f`，`.nvmrc` = `24.18.0`；当前开发版本为 `0.0.1-dev.0`。
-> 当前进度、未完成项与跨机器恢复步骤：[PROGRESS.md](PROGRESS.md)。
+> [本机试用进度与恢复步骤](PROGRESS.md) · [开发路线图](docs/19-roadmap.md) · [当前 TODO](docs/20-backlog.md#todo)
 > 工程治理规范（提交与 PR、上游同步、证据与门禁、领域安全）：[docs/nyala-governance/INDEX.md](../nyala-governance/INDEX.md)。
 
 ## 一句话目标
@@ -54,7 +54,7 @@
 
 - 当前同步分支基线为 Code OSS **1.151.0**（Node 24.22.3、pnpm 12.26.0，SHA 见 [`nyala/upstream-base.json`](../../nyala/upstream-base.json)）；上方 1.142.0 内容是初始化历史，保留不改。
 - 新增 Agent 设计 [27](docs/27-agent-platform.md)–[30](docs/30-agent-security-evaluation.md)、SQL 工作台交互 [31](docs/31-sql-workspace-product.md)，以及 Proposed 的 [ADR-0007](docs/adr/0007-sql-first-task-first-workspace.md)、[ADR-0008](docs/adr/0008-optional-codex-app-server-adapter.md)。这些都是设计提案，**没有对应实现**；[ADR-0006](docs/adr/0006-no-default-ai.md)（Agent 不属于 SQL MVP）继续有效。
-- 下一步实施路径（2026-11-02 更新）：N-R01 的 Windows 部分、N-101/102、N-103 Supervisor、N-104 SQLite Session、N-105/N-106/N-109 与 N-108 取消均已合入。P1 剩余 **N-107 的流式游标**与被拒绝结果的事务语义（ADR 0002 后续项 11、14）；之后才进入 P2 的 Workbench 结果网格。不要把连接或 headless 查询能力当作 SQL 查询闭环。见 [路线图](docs/19-roadmap.md)、[Backlog](docs/20-backlog.md)与 [PROGRESS](PROGRESS.md)。
+- 2026-12-16 本机已进入 [SQLite 只读试用](../adr/0009-sqlite-preview.md)。2026-12-17 更新了大结果浏览、已保存 SQL 文件的标签恢复和[工作区自动重连、连接树和标签绑定恢复](docs/06-ui-ux.md)。可选本地草稿仍默认关闭。后续桌面验收按 [TODO](docs/20-backlog.md#todo) 逐轮交付。
 - 逐文件修订说明：[DESIGN-CHANGELOG-v1.1](DESIGN-CHANGELOG-v1.1.md)。
 
 ## 文档权威度

@@ -1,8 +1,35 @@
 # 19 · 详细路线图与阶段出口条件
 
-> 这是单人开发 + AI 辅助的规划区间，**不是进度承诺**。推荐先达成可运行的垂直闭环，短迭代、不多线并发。预计 P0–P4 约 12–24 有效周（取决于工作之外实际时间），每阶段按出口条件而非日期完成。
+> 2026-12-17 更新 · [当前试用版](../PROGRESS.md) · [可勾选的 TODO](20-backlog.md#todo) · [验证记录](15-testing-performance.md)
 
 ## 路线摘要
+
+**当前试用 N-201 / N-202 自动重连与查询绑定、N-107 / N-205 大结果浏览。** 重启后核对每个标签的库名、展开项、选中行和列表位置。在 SQLite 中向下滚动连续取数，核对行号、宽表横向滚动和停止读取。等待使用者反馈。
+
+| 阶段 | 交付内容 | 使用者如何验收 |
+|---|---|---|
+| P2 · 正在试用 | SQLite 连接树、独立查询标签、基础结果面板 | 在两个标签分别查询不同库，切换时结果不串库。可翻页、取消长查询并继续执行 |
+| P2 · 正在试用 | N-201 / N-202 工作区恢复 | 重启后恢复原来的活动连接、查询绑定和树位置。主动断开的库保持断开。连接失败时不改绑 |
+| P2 · 已交付 | N-206 保存并恢复 `.sql` 标签 | 按 ⌘S 选择位置。重开时读入仍然打开的文件，核对原库并手动执行 |
+| P2 · 已交付 | N-206 可选本地草稿，默认关闭 | 主动开启后重启可继续编辑。恢复后不自动执行，清空后重启不再出现 |
+| P2 · 正在试用 | N-107 流式游标、N-205 虚拟表格 | 浏览 10 万行 × 20 列和 100 列，按需取数，停止后保留当前窗口，记录内存峰值 |
+| P2 · 收尾 | N-207/208 桌面验收 | 验证键盘操作、读屏、取消和异常恢复 |
+| P3 | PostgreSQL 连接器、SQL 补全、执行计划与导出 | 从扩展侧栏安装连接器，在真实库补全列名、查看 EXPLAIN、取消长查询并导出 CSV 或 JSON |
+| P4 | MySQL 预览、事务、查询历史与升级恢复 | 提交时断线能识别结果未知，重连不重复提交。可关闭或清除历史，升级失败可回滚 |
+| P5 · 可选 | 数据库 AI 与 Codex 接入 | 用一条慢 SQL 核对索引建议，能追溯到表定义和执行计划节点，能拒绝建议或修改草稿 |
+| P6 | 1.0 发布候选 | macOS 和 Windows 均验证签名、安装、升级与回滚。同步 Code OSS 正式版本后复测核心查询流程 |
+
+每轮只选一个能独立试用的功能。先做后台测试，再按 [SQLite 试用约定](../../adr/0009-sqlite-preview.md) 打包安装，复测安装版。使用者确认后再推进下一轮。沿用 VS Code 的交互和设置，数据库操作参考 DBeaver，SQL 统一交给 Rust 运行时执行。
+
+### 数据库 AI 的边界
+
+第一步用已有的 SQL、Schema、索引和执行计划排查慢查询。每条结论标明依据和缺失的信息。后续再扩展到自然语言生成 SQL、Schema 问答、结果分析和报错排查。
+
+调用方向为 **Codex → 本地 MCP → Nyala**。首版工具只读取用户授权的证据快照，或创建待审草稿。用户在 Nyala 检查差异并决定是否执行。无 Codex 时手动查询照常可用。AI 不作为 SQL 工作台或 1.0 发行的前置条件。
+
+## 初期版本与投入估算（历史参考）
+
+下表保留最初的阶段编号与工期估算。试用版按上方路线和 [TODO](20-backlog.md#todo) 推进。
 
 | 阶段 | 版本/主题 | 主要成果 | 建议投入 | Exit Criteria |
 |---|---|---|---|---|
@@ -15,7 +42,7 @@
 | P6 | 1.0 候选 | 文档、发行、上游升级测试 | 由风险决定 | 上游升级 + 多 OS 质量门禁 |
 | EX | Tauri/瘦身实验 | 独立 PR/报告，不强制合入 | 独立时间盒 | 定量报告与 ADR |
 
-## v1.1 阶段状态（2026-10-29 快照，2026-11-01 更新）
+## v1.1 阶段状态（历史快照，截至 2026-11-01）
 
 > 状态以 Git/PR/真实测试为准，本表只是快照；证据来源为 [PROGRESS](../PROGRESS.md)、[`nyala/upstream-compatibility.md`](../../../nyala/upstream-compatibility.md) 和 PR #8/#11/#14–#18。本设计修订没有重新运行编译、Electron 冒烟或 SQL 执行。
 
@@ -53,7 +80,7 @@ Exit：空工作区 Electron 启动、原生编辑器/命令可用、Nyala 命�
 
 **P1.3** SQLite metadata + query execute SELECT1 + invalid SQL + read-only/DML guard。**已合入**（N-105/N-106/N-109，PR #37）：`metadata.listObjects/describe`、`query.execute/getState`、`result.fetchPage/release` 与只读强制在 Rust Runtime 内实现并有 headless 证据（DML / DDL / 带副作用语句均被 SQLite 只读模式拒绝）；剩余项见下一行。
 
-**P1.4** ResultHandle/fetchPage/release、cancel/timeout、异常子进程重启与未知执行状态。分页句柄、release、timeout 中断、分页的帧上限保护已随 P1.3 落地；`query.cancel` 对运行中执行的真实中断、`cancel_requested` 与 `unknown` 已随 PR #41（squash `e90619d396b`）合入；单行超过一帧的报错位置已由 PR #43（squash `db514f8837e`）修正；流式游标（N-107 剩余部分）仍待办。
+**P1.4** ResultHandle/fetchPage/release、cancel/timeout、异常子进程重启与未知执行状态。分页句柄、release、timeout 中断、分页的帧上限保护已随 P1.3 落地；`query.cancel` 对运行中执行的真实中断、`cancel_requested` 与 `unknown` 已随 PR #41（squash `e90619d396b`）合入；单行超过一帧的报错位置已由 PR #43（squash `db514f8837e`）修正；SQLite 只读流式游标已在本机分支进入试用。
 
 Exit：不通过 UI 也能跑集成测试；Rust 内核可复用，RPC 编解码/生命周期通过测试。
 
@@ -63,13 +90,13 @@ v1.1 细化：P1.1 的 Rust crate 独立于上游 `cli/`，帧格式、方法与
 
 **P2.1** SQL Connections Tree 与加载/错误/Refresh 状态。
 
-**P2.2** Query EditorInput/Pane、Context/Command/Keybindings、无文件 Draft/Restore。
+**P2.2** 查询编辑器、连接绑定和执行命令已进入试用。显式文件保存和可选本地草稿分别交付，详见[使用说明](../../adr/0009-sqlite-preview.md)。
 
-**P2.3** Result Grid：第一版列/行、NULL/错误/状态，分页；随后虚拟行列。
+**P2.3** [结果表格](11-result-grid.md)已支持虚拟行列、按需取数和有上限的缓存。
 
 **P2.4** UI 与 RPC 连通、E2E：SQLite Query 完整闭环、分屏独立连接、安全测试。
 
-Exit：本人可以在 Nyala 中完成真实 SQLite 查询，重启后草稿恢复，离线可用。
+验收时需离线完成 SQLite 查询与文件重开。只有主动开启草稿后才恢复未存盘的正文，恢复后核对上次绑定的数据库，手动执行。
 
 ## P3（0.2）拆分
 
@@ -97,7 +124,9 @@ Exit：错误/连接损坏/关闭/恢复行为明确，起码一个平台可持�
 
 P5 可在 SQL Lab 与最小 Agent 之间二选一，先证明一个真实工作流，不并发搞两条。P6 不能只看版本号：必须做真实上游 Tag 升级演练、安全扫描、许可审查与 E2E。
 
-## v1.1 Agent 轨道 A0–A5（设计提案，与 P 系列不同周期）
+## v1.1 Agent 轨道 A0–A5（历史提案）
+
+下表仅保留早期研究方案。当前接入方向见[数据库 AI 的边界](#数据库-ai-的边界)，不计划在 Nyala 内启动或管理 Codex。
 
 [ADR-0006](adr/0006-no-default-ai.md) 继续有效：Agent 不进入 SQL MVP 的交付门槛。下表只规定进入条件，相关 ADR [0007](adr/0007-sql-first-task-first-workspace.md)、[0008](adr/0008-optional-codex-app-server-adapter.md) 仍为 Proposed。
 

@@ -59,9 +59,9 @@ pub(crate) enum Event {
 		execution: String,
 		outcome: Outcome,
 	},
-	/// A `metadata.*` call finished on the worker. The answer carries the id of the request it
+	/// A metadata or cursor request finished on the worker. The answer carries the id of the request it
 	/// completes, so the loop can reply while a query keeps running on the same session.
-	Metadata {
+	Response {
 		session: String,
 		request: String,
 		result: Result<Value, RpcError>,
@@ -77,7 +77,7 @@ impl Event {
 			Event::Prepared { session, .. }
 			| Event::Started { session, .. }
 			| Event::Finished { session, .. }
-			| Event::Metadata { session, .. }
+			| Event::Response { session, .. }
 			| Event::WorkerGone { session } => session,
 		}
 	}

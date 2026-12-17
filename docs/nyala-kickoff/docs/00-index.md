@@ -20,8 +20,8 @@
 | 16 | [上游同步与瘦身](16-upstream-trimming.md) | Patch budget、升级策略 |
 | 17 | [发行与合规](17-release-compliance.md) | 品牌、签名、市场、许可证 |
 | 18 | [Tauri/AI 研究](18-experiments.md) | 实验验收、Agent 约束 |
-| 19 | [路线图](19-roadmap.md) | 版本、阶段、Exit Criteria |
-| 20 | [任务清单](20-backlog.md) | 任务依赖、验收、优先级 |
+| 19 | [开发路线图](19-roadmap.md) | 当前试用版、建议顺序与阶段验收场景 |
+| 20 | [TODO](20-backlog.md#todo) 与[任务清单](20-backlog.md) | 本轮试用、下版交付步骤、任务编号与依赖 |
 | 21 | [学习地图](21-learning-path.md) | 源码、练习与产出 |
 | 22 | [质量门禁](22-quality-gates.md) | Definition of Done、PR |
 | 23 | [风险清单](23-risks.md) | 风险矩阵与触发条件 |
@@ -33,6 +33,7 @@
 | 29 | [Codex Runtime Manager](29-agent-runtime-management.md) | v1.1 设计：可选 app-server、认证/安装/回滚（未实现） |
 | 30 | [Agent 安全与评价](30-agent-security-evaluation.md) | v1.1 设计：Query Authority、Policy、Evals（未实现） |
 | 31 | [SQL Workspace 产品体验](31-sql-workspace-product.md) | v1.1 设计：SQL-first 工作台交互原则 |
+| 32 | [N-203 实施拆分与验收矩阵](32-n203-execution-plan.md) | 执行命令、快照、取消、结果所有权、验收矩阵 |
 | ADR | [ADR 目录](adr/README.md) | 关键决策与变更历史；ADR-0006 继续有效，0007/0008 为 Proposed |
 
 ## 推荐维护流程

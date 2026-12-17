@@ -13,8 +13,9 @@ import { IIdentityProvider, IListVirtualDelegate } from '../../../../../base/bro
 import { IconLabel } from '../../../../../base/browser/ui/iconLabel/iconLabel.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
+import { hasKey } from '../../../../../base/common/types.js';
 import { localize } from '../../../../../nls.js';
-import { INyalaConnectionHandle, INyalaConnectionService, INyalaConnectionState } from '../common/nyalaConnectionService.js';
+import { INyalaCatalog, INyalaConnectionHandle, INyalaConnectionService, INyalaConnectionState } from '../common/nyalaConnectionService.js';
 
 export const enum NyalaConnectionNodeKind {
 	Profile,
@@ -47,7 +48,7 @@ const GROUPS: readonly { readonly group: NyalaConnectionGroup; readonly label: (
 /** The one row a profile has while it is not connected: what happened and what to do next. */
 function statusRow(state: INyalaConnectionState): INyalaConnectionNode {
 	const id = `${state.profile.profileId}:status`;
-	const detail = state.error ? ('data' in state.error ? state.error.data.safeDetail ?? state.error.message : state.error.message) : '';
+	const detail = state.error ? (hasKey(state.error, { data: true }) ? state.error.data.safeDetail ?? state.error.message : state.error.message) : '';
 	switch (state.status) {
 		case 'testing':
 			return { kind: NyalaConnectionNodeKind.Status, id, label: localize('nyala.connections.testing', 'Testing connection...'), description: state.profile.target.path, profileId: state.profile.profileId, icon: Codicon.loading };
@@ -66,7 +67,7 @@ function statusRow(state: INyalaConnectionState): INyalaConnectionNode {
 export function columnRows(profileId: string, objectRowId: string, columns: readonly { readonly ordinal: number; readonly name: string; readonly nativeType: string; readonly nullable: boolean; readonly primaryKey?: boolean }[]): INyalaConnectionNode[] {
 	return columns.map(column => ({
 		kind: NyalaConnectionNodeKind.Column,
-		id: `${objectRowId}:${column.ordinal}`,
+		id: `${objectRowId}:${encodeURIComponent(column.name)}`,
 		label: column.name,
 		description: column.primaryKey
 			? localize('nyala.connections.primaryKey', '{0}, primary key', column.nativeType)
@@ -88,20 +89,9 @@ export function handleOf(service: INyalaConnectionService, profileId: string | u
  */
 export class NyalaConnectionsDataSource implements IAsyncDataSource<INyalaConnectionService, INyalaConnectionNode> {
 
-	/** Columns already loaded, by object row id. */
-	private readonly columns = new Map<string, readonly INyalaConnectionNode[]>();
-	private readonly failures = new Map<string, string>();
-	private onChange: () => void = () => { };
-
-	/** Called once after an asynchronous load settled, so the view can re-render. */
-	setOnDidChange(onChange: () => void): void {
-		this.onChange = onChange;
-	}
-
-	invalidate(): void {
-		this.columns.clear();
-		this.failures.clear();
-	}
+	/** Refresh and reconnect replace only that profile's catalog. Never reuse a previous
+	 * session's columns or re-describe a different profile just because this tree changed. */
+	private readonly columns = new WeakMap<INyalaCatalog, Map<string, INyalaConnectionNode[]>>();
 
 	hasChildren(element: INyalaConnectionService | INyalaConnectionNode): boolean {
 		if (!isNode(element)) {
@@ -148,7 +138,7 @@ export class NyalaConnectionsDataSource implements IAsyncDataSource<INyalaConnec
 				const names = this.service?.catalog(element.profileId ?? '')?.[element.group ?? 'tables'] ?? [];
 				return names.map(name => ({
 					kind: NyalaConnectionNodeKind.Object,
-					id: `${element.id}:${name}`,
+					id: `${element.id}:${encodeURIComponent(name)}`,
 					label: name,
 					profileId: element.profileId,
 					group: element.group,
@@ -164,33 +154,34 @@ export class NyalaConnectionsDataSource implements IAsyncDataSource<INyalaConnec
 	}
 
 	private async columnsOf(element: INyalaConnectionNode): Promise<INyalaConnectionNode[]> {
-		const loaded = this.columns.get(element.id);
+		const profileId = element.profileId;
+		const catalog = profileId && this.service?.catalog(profileId);
+		const handle = catalog && handleOf(this.service, profileId);
+		if (!catalog || !handle || !element.objectName) {
+			return [];
+		}
+		let cache = this.columns.get(catalog);
+		if (!cache) {
+			cache = new Map();
+			this.columns.set(catalog, cache);
+		}
+		const loaded = cache.get(element.id);
 		if (loaded) {
-			return [...loaded];
+			return loaded;
 		}
-		const failure = this.failures.get(element.id);
-		if (failure) {
-			return [this.errorRow(element, failure)];
-		}
-		if (!this.service) {
-			return [];
-		}
-		const handle = handleOf(this.service, element.profileId);
-		if (!handle || !element.objectName) {
-			return [];
-		}
+
+		let rows: INyalaConnectionNode[];
 		try {
 			const described = await this.service.describe(handle, { name: element.objectName });
-			const rows = columnRows(element.profileId ?? '', element.id, described.columns);
-			this.columns.set(element.id, rows);
-			this.onChange();
-			return [...rows];
+			rows = columnRows(handle.profileId, element.id, described.columns);
 		} catch (error) {
-			const detail = error instanceof Error ? error.message : String(error);
-			this.failures.set(element.id, detail);
-			this.onChange();
-			return [this.errorRow(element, detail)];
+			rows = [this.errorRow(element, error instanceof Error ? error.message : String(error))];
 		}
+		if (this.service.catalog(handle.profileId) !== catalog) {
+			return [];
+		}
+		cache.set(element.id, rows);
+		return rows;
 	}
 
 	private errorRow(element: INyalaConnectionNode, detail: string): INyalaConnectionNode {
@@ -223,8 +214,10 @@ function isNode(value: INyalaConnectionService | INyalaConnectionNode): value is
 }
 
 export class NyalaConnectionDelegate implements IListVirtualDelegate<INyalaConnectionNode> {
+	static readonly ROW_HEIGHT = 22;
+
 	getHeight(): number {
-		return 22;
+		return NyalaConnectionDelegate.ROW_HEIGHT;
 	}
 	getTemplateId(): string {
 		return NyalaConnectionRenderer.TEMPLATE_ID;

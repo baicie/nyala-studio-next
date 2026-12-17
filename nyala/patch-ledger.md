@@ -1,9 +1,23 @@
 # Nyala P0 Patch Ledger
 
-2026-12-16 更新。同步分支基线为 Code OSS `1.151.0`（`b0a88f1ae0e77a6c2f8c67a67ff4f514ab307a97`），
+2026-12-17 更新。同步分支基线为 Code OSS `1.151.0`（`b0a88f1ae0e77a6c2f8c67a67ff4f514ab307a97`），
 直接来自 `1.143.0`（`2d0b7506a36c1d6db9a466440131a8e01eab2289`）。详见[同步报告](upstream-compatibility.md)。
 
 此 ledger 只登记产品差异；SQL Runtime 已有 `rust/` 下的 stdio 分帧、hello/health（N-101/N-102）、SQLite Profile/Session（N-104，PR #33，`195475b84b3`）、metadata、查询执行 + 结果句柄与只读强制（N-105/N-106/N-109），均不改上游文件；N-110 的 TS/Rust 生成声明同样不改上游文件（TS 侧新增 1 个 Nyala 源文件）。N-103 Supervisor 已随 PR #35（`24c3cc7aa23`）合入；P1 的 SQL 正确性加固随 PR #45（`673f8e4c6a0`）合入；P2 的 Runtime Bridge 与 N-201 Connections 随 PR #46（`4532c084134`）合入；PR #49（`563fc665f16`）补上会话所有权、Profile 身份与 `executionRollback` 语义；PR #50（`e6f94e042bc`）交付 N-202 查询编辑器与每查询上下文。Renderer 已能打开只读 SQLite 会话、浏览 schema 并编辑/绑定 SQL 标签页；执行命令与结果网格仍未交付（N-203/N-204）。
+
+## SQLite 只读试用版（PR #55）
+
+在 `build/lib/stylelint/vscode-known-variables.json` 的 `others` 中登记虚拟结果表格的三个布局变量 `--nyala-column-width`、`--nyala-gutter`、`--nyala-row-height`。上游同步后核对 `nyalaResultsGrid.ts` 与 `nyalaResults.css` 并运行 hygiene。结果表格不再使用这些变量时删除相应条目。
+
+`feat/sqlite-preview` 将 N-203 草稿和 [N-204 首版结果面板](../docs/adr/0009-sqlite-preview.md) 集成到上述基线。查询、结果面板和测试放在 Nyala 自有目录。对已跟踪的 `eslint.config.js` 补充 `contrib/nyala/*/common` 的依赖约束，禁止从通用层引入浏览器层。上游能识别这一级嵌套目录后移除该条目。下列计数仍对应主线同步基线。
+
+N-204 在 `src/vs/workbench/contrib/output/browser/outputView.ts` 增加视图标题的 `IActionViewItemService` 查询，未注册时回退至原有渲染。两项菜单及启动默认值由 `contrib/nyala/bootstrap/browser/nyalaOutput.ts` 提供。上游 Output 视图支持该扩展点后移除这处补丁。同步时核对 `output.activechannel`、`workbench.output.menu.switchOutput` 和 `workbench.action.showOutputChannels`，复跑 [Output 选择、取消和重载测试](../scripts/nyala/smoke-sqlite.ts)，结果见[测试矩阵](../docs/nyala-kickoff/docs/15-testing-performance.md)。
+
+2026-12-17 · [N-206 文件恢复](../docs/adr/0007-n202-query-editor-context.md)。macOS 关闭最后一个窗口后从 Dock 激活时，上游强制新建空工作区，导致已有的标签布局不可用。只在 `src/vs/code/electron-main/app.ts` 的激活路径发起 `restoreLastClosedWindow`。在 `src/vs/platform/windows/electron-main/` 中由 `windows.ts` 声明参数、`windowsStateHandler.ts` 提供最后关闭的窗口状态、`windowsMainService.ts` 复用原生恢复策略及无文件夹窗口的备份 ID。SQL 内容不进入主进程。同步时复核[关窗后重开、显式新建与禁用恢复](../docs/nyala-kickoff/docs/15-testing-performance.md)。
+
+桌面应用图标直接沿用 [Nyala Studio 原项目的图标](https://github.com/baicie/nyala-studio/tree/62583c2d4ed751d56702649f5e83f289071abae6/src-tauri/icons)。`resources/darwin/code.icns`、`resources/win32/code.ico`、`resources/linux/code.png` 分别对应原项目的 `icon.icns`、`icon.ico`、`icon.png`。同步时保留这三个应用图标，按 Git blob 核对原件，macOS 打包后按 `CFBundleIconFile` 核对安装包内的文件。
+
+2026-12-17 · [ADR 0005](../docs/adr/0005-disabled-chat-runtime-egress.md) 补充修复。试用分支在 `src/vs/workbench/contrib/chat/browser/chat.shared.contribution.ts` 注册 Copilot CLI 插件发现前核对产品是否配置了默认聊天代理。上游能自行跳过不可用的本地宿主后移除这处判断。同步时复跑 SQLite 冒烟中的启动日志检查。
 
 ## 计数口径
 

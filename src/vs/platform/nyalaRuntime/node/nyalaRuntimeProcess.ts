@@ -12,8 +12,9 @@ import { toErrorMessage } from '../../../base/common/errorMessage.js';
 import { Emitter } from '../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { basename, dirname, isAbsolute, join } from '../../../base/common/path.js';
-import { IProcessEnvironment } from '../../../base/common/platform.js';
+import { IProcessEnvironment, OperatingSystem } from '../../../base/common/platform.js';
 import { generateUuid } from '../../../base/common/uuid.js';
+import { getAppBundleRoot } from '../../environment/common/environmentService.js';
 import { ILogger } from '../../log/common/log.js';
 import { encodeNyalaFrame, NYALA_FRAME_MAX_BYTES, NYALA_PRE_HELLO_FRAME_MAX_BYTES, NyalaFrameDecoder, NyalaFrameError, NyalaRuntimeClientErrors, NyalaRuntimeError, NyalaRuntimeMessage, parseNyalaRuntimeMessage } from '../common/nyalaRuntimeProtocol.js';
 
@@ -25,10 +26,18 @@ export const NYALA_RUNTIME_PATH_ENV = 'NYALA_RUNTIME_PATH';
 /**
  * Finds the `nyala-runtime` executable of a development build: `NYALA_RUNTIME_PATH` when it names
  * an existing file by absolute path, otherwise the newer of `rust/target/{debug,release}` under
- * `appRoot`. Built applications get `undefined`: shipping the runtime with a package is not
- * implemented yet (`docs/adr/0004-runtime-supervisor.md`).
+ * `appRoot`. The macOS bundle owns its runtime even if a development environment is inherited.
+ * Missing or invalid bundled executables must never fall back to a developer's build.
  */
 export async function findNyalaRuntimeExecutable(appRoot: string, isBuilt: boolean, env: IProcessEnvironment, platform: NodeJS.Platform): Promise<string | undefined> {
+	if (platform === 'darwin') {
+		const contents = getAppBundleRoot(appRoot, OperatingSystem.Macintosh, false);
+		if (contents !== appRoot) {
+			const runtime = join(contents, 'MacOS', 'nyala-runtime');
+			const stat = await fs.lstat(runtime).catch(() => undefined);
+			return stat?.isFile() && hasExecuteBits(stat.mode) ? runtime : undefined;
+		}
+	}
 	if (isBuilt) {
 		return undefined;
 	}

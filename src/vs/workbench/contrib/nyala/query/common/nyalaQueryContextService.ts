@@ -15,6 +15,7 @@
 //     longer exists (runtime restart, disconnect, failed runtime);
 //   - never carry a session across a runtime generation.
 
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
 import { localize } from '../../../../../nls.js';
@@ -26,6 +27,9 @@ import { INyalaQueryBindingResult, INyalaQueryContextService, NyalaQueryContext 
 export class NyalaQueryContextService extends Disposable implements INyalaQueryContextService {
 
 	declare readonly _serviceBrand: undefined;
+
+	private readonly _onDidRelease = this._register(new Emitter<string>());
+	readonly onDidRelease: Event<string> = this._onDidRelease.event;
 
 	private readonly contexts = new Map<string, NyalaQueryContext>();
 	/**
@@ -87,9 +91,10 @@ export class NyalaQueryContextService extends Disposable implements INyalaQueryC
 		// the same id: dropping the intent makes every outstanding call stale.
 		this.intents.delete(queryId);
 		context.dispose();
+		this._onDidRelease.fire(queryId);
 	}
 
-	async bind(context: NyalaQueryContext, profileId: string): Promise<INyalaQueryBindingResult> {
+	async bind(context: NyalaQueryContext, profileId: string, source: 'user' | 'restore' = 'user'): Promise<INyalaQueryBindingResult> {
 		// Only a context this service owns may be bound through it; a stray object could otherwise
 		// hold a handle nobody reconciles.
 		if (this.contexts.get(context.queryId) !== context) {
@@ -101,6 +106,13 @@ export class NyalaQueryContextService extends Disposable implements INyalaQueryC
 			// A profile that does not exist is a bad request, not a reason to disturb a working
 			// binding: nothing has been switched away from yet.
 			return { ok: false, message: localize('nyala.query.bind.unknownProfile', 'That connection does not exist.') };
+		}
+
+		// Startup may only adopt a freshly opened session for an untouched tab. Even a
+		// manual choice still waiting for its own connection takes precedence.
+		if (source === 'restore' && (this.intents.has(context.queryId) || context.isBound ||
+			context.unboundReason !== 'never-bound' || row.status !== 'connected' || !row.handle)) {
+			return { ok: false, message: supersededMessage() };
 		}
 
 		const want = this.claimIntent(context);

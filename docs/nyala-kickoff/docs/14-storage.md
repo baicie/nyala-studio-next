@@ -5,6 +5,7 @@
 | 内容 | 位置/机制 | 安全语义 |
 |---|---|---|
 | 窗口布局、Workbench UI | 原生 IStorageService | 保持 VS Code 默认行为 |
+| 连接树位置 | `IStorageService` 的 WORKSPACE / MACHINE | 仅本机当前工作区，按节点记忆，独立于 SQL 草稿设置 |
 | Nyala ConnectionProfile | Rust Local Store（可 SQLite） | 含非敏感字段与 secretRef |
 | Password/Token/Private Key | OS Keychain / Credential Manager 等 | 不保存在普通 SQLite/JSON |
 | SQL Draft | 带版本的本地草稿存储 | 可含敏感查询，应允许关闭保存/清空 |
@@ -16,12 +17,27 @@
 
 `profileId`, `displayName`, `driver`, `target`, `defaultDatabase`, `sslOptions`, `connectTimeoutMs`, `environmentTag`, `secretRef`, `createdAt`, `updatedAt`；任何原生完整 DSN 包含密码的情况需拆分并脱敏。
 
+## 连接树位置
+
+`nyala.connections.tree.v1` 保存展开节点 ID、选中节点 ID、视口顶部节点 ID 和行内像素偏移。ID 可能包含可还原的对象名和列名，按普通布局数据保存在本机。此键不存数据库路径、凭据、会话、SQL 文本、结果或目录快照。损坏的记录可忽略。展开项与重连名单分开记录，详见 [ADR 0006](../../adr/0006-p2-workbench-runtime-bridge.md)。
+
+## 工作区连接及标签绑定
+
+`nyala.connections.restore.v1` 使用 `IStorageService` 的 WORKSPACE / MACHINE 范围。记录已连接的 Profile ID 和打开的查询到 Profile ID 的映射。已保存标签使用本地 SQL 文件 URI，文件路径在本机可见。未关联文件的标签使用查询 URI。此键不保存数据库路径、会话句柄、凭据、SQL 正文和结果。没有活动连接时清除此键。
+
+重开同一工作区时只匹配现有连接配置，使用新会话。旧版没有此记录时首次需手动选库。不会尝试根据文件名、SQL 或最近使用的库推断绑定。
+
+## SQL 文件标签恢复
+
+本机工作区的编辑器布局按标签记录已保存的本地 `.sql` 文件 URI，路径可见。恢复时读盘，手动关闭的标签不保留。无文件的查询只记录查询 ID。布局不包含 SQL 正文、连接、口令或结果。详见 [ADR 0007](../../adr/0007-n202-query-editor-context.md)。
+
 ## Draft 恢复
 
-- 内容变更写 DraftStore（防抖）；存 SchemaVersion / QueryId / DocumentVersion。
-- 重启时恢复编辑器 Tab 与内容，但**不自动重放 SQL**、不恢复在执行中的 Transaction 为可操作状态。
-- 若曾处于执行状态，显示 `Interrupted`/`Unknown` 历史信息；需要用户重新执行。
-- 对 `.sql` 文件采用原生 VS Code 文件保存语义，不另外制造可能冲突的 autosave 逻辑。
+- 机器级设置 `nyala.query.restoreDrafts` 默认关闭。主动开启后，未关联文件的非空查询保存在本机 `User/workspaceStorage/<workspaceId>/nyala-query-drafts/<queryId>.json`。每个文档一份，分屏共享。正文为明文，SQL 中的敏感字面量也会保留。
+- 文件仅含 `schemaVersion: 1`、`queryId`、`documentVersion` 和 `text`。停止输入 750 毫秒后写入，本机磁盘使用原子替换。退出前等候待写内容。异常退出只能恢复最后一次写入成功的版本。
+- 恢复时校验文件名、查询 ID、格式及版本，跳过符号链接，遇到损坏或未知版本时提示并保留原文件。草稿文件只恢复正文，不记录绑定、结果或事务。工作区另外恢复之前打开的标签绑定，不会自动执行。空窗口的原生备份只含[窗口标记](../../adr/0007-n202-query-editor-context.md)。
+- 保存为文件、清空正文或关闭最后一个引用后删除对应草稿。命令 `Nyala: Clear Local SQL Drafts` 取消定时写入，等正在写入的操作结束后清除当前工作区目录。再次编辑才会生成新草稿。关闭设置清除打开的工作区草稿，其他工作区可单独清空。
+- 已关联 `.sql` 文件的修改仍由显式保存流程处理。查询历史中的 `Interrupted`/`Unknown` 状态留到历史功能实现。
 
 ## History
 

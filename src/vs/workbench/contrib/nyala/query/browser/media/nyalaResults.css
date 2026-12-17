@@ -1,0 +1,131 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.nyala-results {
+	display: flex;
+	flex-direction: column;
+	box-sizing: border-box;
+	height: 100%;
+	overflow: hidden;
+	padding: 8px 12px;
+	color: var(--vscode-foreground);
+	background: var(--vscode-panel-background);
+}
+
+.nyala-results-toolbar {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 24px;
+	flex-shrink: 0;
+	margin-bottom: 6px;
+	color: var(--vscode-descriptionForeground);
+}
+
+.nyala-results-source {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--vscode-foreground);
+}
+
+.nyala-results-status {
+	margin-right: auto;
+	white-space: nowrap;
+}
+
+.nyala-results-toolbar .monaco-button {
+	width: auto;
+	flex-shrink: 0;
+}
+
+
+.nyala-results-empty,
+.nyala-results-empty-rows {
+	margin: 0 0 6px;
+	color: var(--vscode-descriptionForeground);
+}
+
+.nyala-results-message {
+	margin: 0 0 8px;
+	color: var(--vscode-errorForeground);
+	white-space: pre-wrap;
+}
+
+.nyala-results-table-container {
+	min-height: 30px;
+	flex: 1;
+	overflow-anchor: none;
+	overscroll-behavior: contain;
+	user-select: text;
+	-webkit-user-select: text;
+	overflow: auto;
+	outline: none;
+	border: 1px solid var(--vscode-editorWidget-border);
+}
+
+.nyala-results-table-container:focus {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.nyala-results-table {
+	position: relative;
+	min-width: 100%;
+	font: inherit;
+	font-variant-numeric: tabular-nums;
+	white-space: pre;
+}
+
+.nyala-results-header,
+.nyala-results-row {
+	position: absolute;
+	width: 100%;
+	height: var(--nyala-row-height);
+}
+
+.nyala-results-header {
+	position: sticky;
+	top: 0;
+	z-index: 2;
+	background: var(--vscode-editorWidget-background);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.nyala-results-column,
+.nyala-results-cell,
+.nyala-results-index {
+	position: absolute;
+	top: 0;
+	box-sizing: border-box;
+	width: var(--nyala-column-width);
+	height: var(--nyala-row-height);
+	line-height: calc(var(--nyala-row-height) - 1px);
+	padding: 0 12px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	border-right: 1px solid var(--vscode-editorWidget-border);
+	border-bottom: 1px solid var(--vscode-editorWidget-border);
+}
+
+.nyala-results-index {
+	position: sticky;
+	left: 0;
+	z-index: 1;
+	width: var(--nyala-gutter);
+	color: var(--vscode-descriptionForeground);
+	background: var(--vscode-editorWidget-background);
+	text-align: right;
+	user-select: none;
+}
+
+.nyala-results-row:hover .nyala-results-cell {
+	background: var(--vscode-list-hoverBackground);
+}
+
+.nyala-results-null {
+	color: var(--vscode-descriptionForeground);
+	font-style: italic;
+}

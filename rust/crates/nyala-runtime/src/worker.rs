@@ -7,10 +7,9 @@
 //! statements and reports what it found (N-106, N-108).
 //!
 //! rusqlite's `Connection` is `Send` but not `Sync`, so at most one thread may use it at a time.
-//! A session therefore moves its `Database` into a [`Worker`] thread and the request loop keeps
-//! only an interrupt handle, which SQLite accepts from any thread. That is what lets
-//! `query.cancel` reach a statement while it runs: the loop calls `sqlite3_interrupt`, the worker's
-//! step fails with `SQLITE_INTERRUPT`, and the execution ends as `cancelled` (`query.rs`).
+//! A session moves its `Database` into a [`Worker`] thread. Each running job observes its own
+//! stop flag through SQLite's progress handler. The request loop also keeps an interrupt handle
+//! for session shutdown and for writable sessions, which never have paused cursors.
 //!
 //! A worker runs one command at a time, because one connection does: a `query.execute` that
 //! arrives while another execution runs waits in the command queue. It reports the first
@@ -37,8 +36,11 @@ use crate::events::{self, Event};
 use crate::sqlite::{ConnectionInterrupt, Database};
 use crate::value::cell;
 
-/// Rows one result may hold. Collection stops here rather than silently truncating
-/// (`nyala/rpc/README.md` §7); a larger result needs the streaming cursor of N-107.
+mod cursor;
+use cursor::Cursor;
+pub(crate) use cursor::Stream;
+
+/// Buffer limit for statements that cannot safely be suspended (e.g. INSERT RETURNING).
 pub const MAX_RESULT_ROWS: usize = 10_000;
 
 /// Approximate bytes one result may hold, counted as the length of the text and blob cells plus
@@ -191,8 +193,7 @@ impl Request {
 				return Err(invalid("cancelTokenId must be a non-empty string"));
 			}
 		}
-		// `maxInitialRows` caps the rows one execution collects, so a client that asks for fewer
-		// rows gets the memory bound it asked for instead of the runtime's default.
+		// Read-only cursors bound their initial window. Writers still have a hard result cap.
 		let max_rows = usize::try_from(max_initial_rows).unwrap_or(MAX_RESULT_ROWS);
 		Ok(Request {
 			sql: sql.to_owned(),
@@ -258,6 +259,7 @@ impl Job {
 pub(crate) struct Collected {
 	pub(crate) columns: Vec<Value>,
 	pub(crate) rows: Vec<Vec<Value>>,
+	pub(crate) stream: Option<Stream>,
 }
 
 impl std::fmt::Debug for Collected {
@@ -302,10 +304,17 @@ pub(crate) enum MetadataCall {
 /// What the request loop asks a session worker to do.
 enum Command {
 	Execute(Job),
+	Fetch {
+		request: String,
+		control: Arc<cursor::Control>,
+		token: Option<String>,
+		limit: usize,
+	},
+	Reap,
 	Metadata {
 		call: MetadataCall,
 		params: Map<String, Value>,
-		/// The request the answer completes; it travels back in [`Event::Metadata`].
+		/// The request the answer completes; it travels back in [`Event::Response`].
 		request: String,
 	},
 	Shutdown {
@@ -377,6 +386,33 @@ impl Worker {
 	/// Hands one execution to the worker. `Err` means the worker is gone.
 	pub(crate) fn execute(&self, job: Job) -> Result<(), RpcError> {
 		self.send(Command::Execute(job))
+	}
+
+	/// Resumes a cursor on the session thread. Never block the request loop on SQLite.
+	pub(crate) fn fetch(
+		&self,
+		stream: &Stream,
+		request: &str,
+		token: Option<String>,
+		limit: usize,
+	) -> Result<(), RpcError> {
+		if stream.0.busy.swap(true, Ordering::SeqCst) {
+			return Err(invalid("a page is already being read"));
+		}
+		let result = self.send(Command::Fetch {
+			request: request.to_owned(),
+			control: Arc::clone(&stream.0),
+			token,
+			limit,
+		});
+		if result.is_err() {
+			stream.0.busy.store(false, Ordering::SeqCst);
+		}
+		result
+	}
+
+	pub(crate) fn reap(&self) {
+		let _ = self.send(Command::Reap);
 	}
 
 	/// Runs one `metadata.*` call on the connection and reports the answer to the request loop.
@@ -461,10 +497,65 @@ fn worker_loop(
 	session: &str,
 	events: &events::Sender,
 ) {
-	while let Ok(command) = commands.recv() {
+	loop {
+		let Some(ack) = serve_session(&database, &commands, session, events) else {
+			let _ = database.close();
+			return;
+		};
+		match database.close() {
+			Ok(()) => {
+				let _ = ack.send(Ok(()));
+				return;
+			}
+			Err((open, error)) => {
+				database = open;
+				let _ = ack.send(Err(error));
+			}
+		}
+	}
+}
+
+// Scope all borrowed statements inside this call so shutdown finalizes them before SQLite closes.
+fn serve_session(
+	database: &Database,
+	commands: &mpsc::Receiver<Command>,
+	session: &str,
+	events: &events::Sender,
+) -> Option<mpsc::Sender<Result<(), RpcError>>> {
+	let mut cursors: Vec<Cursor<'_>> = Vec::new();
+	loop {
+		cursors.retain(Cursor::alive);
+		let command = if cursors.is_empty() {
+			commands.recv().ok()?
+		} else {
+			match commands.recv_timeout(Duration::from_secs(1)) {
+				Ok(command) => command,
+				Err(mpsc::RecvTimeoutError::Timeout) => continue,
+				Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+			}
+		};
+		cursors.retain(Cursor::alive);
 		match command {
+			Command::Reap => {}
+			Command::Fetch {
+				request,
+				control,
+				token,
+				limit,
+			} => {
+				let result = Cursor::fetch(database, &mut cursors, &control, token, limit);
+				control.busy.store(false, Ordering::SeqCst);
+				events::report(
+					events,
+					Event::Response {
+						session: session.to_owned(),
+						request,
+						result,
+					},
+				);
+			}
 			Command::Execute(job) => {
-				if let Err(error) = prepare(&database, &job) {
+				if let Err(error) = prepare(database, &job) {
 					events::report(
 						events,
 						Event::Prepared {
@@ -504,7 +595,7 @@ fn worker_loop(
 						execution: execution.clone(),
 					},
 				);
-				let outcome = run(&database, &job);
+				let outcome = run_session(database, &job, &mut cursors);
 				events::report(
 					events,
 					Event::Finished {
@@ -525,29 +616,16 @@ fn worker_loop(
 				};
 				events::report(
 					events,
-					Event::Metadata {
+					Event::Response {
 						session: session.to_owned(),
 						request,
 						result,
 					},
 				);
 			}
-			Command::Shutdown { ack } => match database.close() {
-				Ok(()) => {
-					let _ = ack.send(Ok(()));
-					return;
-				}
-				Err((open, error)) => {
-					// The connection is still open, so the worker keeps serving and the session
-					// stays usable, exactly as `connection.close` reports it.
-					database = open;
-					let _ = ack.send(Err(error));
-				}
-			},
+			Command::Shutdown { ack } => return Some(ack),
 		}
 	}
-	// Every command sender is gone: close the connection on the way out.
-	let _ = database.close();
 }
 
 /// Prepares the first statement of the job and checks the statement-count rules, without running
@@ -577,6 +655,11 @@ fn prepare(database: &Database, job: &Job) -> Result<(), RpcError> {
 	Ok(())
 }
 
+#[cfg(test)]
+fn run(database: &Database, job: &Job) -> Outcome {
+	run_session(database, job, &mut Vec::new())
+}
+
 /// Arms the timeout, runs the statements and disarms it again.
 ///
 /// When the script ends in an error or a stop, a transaction it opened is rolled back before the
@@ -590,13 +673,13 @@ fn prepare(database: &Database, job: &Job) -> Result<(), RpcError> {
 /// the error): a failure whose statements all changed nothing or were undone says `rolled_back`,
 /// and one that may have committed is reported as `unknown` instead of being claimed as rolled
 /// back (ADR 0002 follow-up 14).
-fn run(database: &Database, job: &Job) -> Outcome {
+fn run_session<'db>(database: &'db Database, job: &Job, cursors: &mut Vec<Cursor<'db>>) -> Outcome {
 	let started = Instant::now();
 	let autocommit = database.connection().is_autocommit();
 	let mut results = Vec::new();
 	let result = match arm(database, started + job.request.timeout, job.stop()) {
 		Ok(()) => {
-			let result = run_statements(database, job, &mut results);
+			let result = run_statements(database, job, &mut results, cursors);
 			disarm(database);
 			result
 		}
@@ -644,10 +727,11 @@ fn run(database: &Database, job: &Job) -> Outcome {
 /// transaction — a script's own `BEGIN`/`COMMIT` is the client's, not the runtime's — so wrapping
 /// every script here would change the semantics of exactly the scripts that manage transactions
 /// (`README.md` §5; ADR 0002 follow-up 14).
-fn run_statements(
-	database: &Database,
+fn run_statements<'db>(
+	database: &'db Database,
 	job: &Job,
 	results: &mut Vec<Collected>,
+	cursors: &mut Vec<Cursor<'db>>,
 ) -> Result<(), (State, RpcError)> {
 	let request = &job.request;
 	let mut batch = Batch::new(database.connection(), &request.sql);
@@ -678,7 +762,7 @@ fn run_statements(
 			));
 		}
 		let read_only = statement.readonly();
-		match step(statement, job, results) {
+		match step(statement, job, results, cursors) {
 			Ok(()) => completed_write |= !read_only,
 			// A write statement that fails after it started stepping may have committed some of
 			// its rows: `INSERT … RETURNING` stopped by the row limit or a cancel does (proven by
@@ -717,10 +801,11 @@ fn run_statements(
 }
 
 /// Runs one prepared statement and collects its result, if it produced columns.
-fn step(
-	mut statement: Statement<'_>,
+fn step<'db>(
+	mut statement: Statement<'db>,
 	job: &Job,
 	results: &mut Vec<Collected>,
+	cursors: &mut Vec<Cursor<'db>>,
 ) -> Result<(), (State, RpcError)> {
 	let request = &job.request;
 	let mut columns = column_objects(&statement);
@@ -737,6 +822,25 @@ fn step(
 			}
 			return Err((State::Failed, query_error(error, request.read_only)));
 		}
+		return Ok(());
+	}
+
+	if request.read_only && statement.readonly() {
+		if results.len() >= job.spare_results {
+			return Err((
+				State::Failed,
+				RpcError::with_detail(
+					ErrorKind::ResourceLimit,
+					"the session cannot hold another result",
+				),
+			));
+		}
+		let collected = Cursor::open(statement, job, results.len(), cursors).map_err(|error| {
+			Stop::load(&job.stop)
+				.outcome()
+				.unwrap_or((State::Failed, error))
+		})?;
+		results.push(collected);
 		return Ok(());
 	}
 
@@ -811,7 +915,11 @@ fn step(
 			),
 		));
 	}
-	results.push(Collected { columns, rows });
+	results.push(Collected {
+		columns,
+		rows,
+		stream: None,
+	});
 	Ok(())
 }
 

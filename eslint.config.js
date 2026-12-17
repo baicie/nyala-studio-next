@@ -1922,6 +1922,18 @@ export default [
 				},
 				{
 					'target': 'src/vs/workbench/contrib/nyala/*/~',
+					'layer': 'common',
+					'restrictions': [
+						'vs/base/~',
+						'vs/platform/*/~',
+						'vs/editor/~',
+						'vs/workbench/~',
+						'vs/workbench/services/*/~',
+						'vs/workbench/contrib/nyala/*/~'
+					]
+				},
+				{
+					'target': 'src/vs/workbench/contrib/nyala/*/~',
 					'layer': 'browser',
 					'restrictions': [
 						'vs/base/~',
