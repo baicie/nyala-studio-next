@@ -42,7 +42,7 @@ import { CodeWindow } from './windowImpl.js';
 import { IOpenConfiguration, IOpenEmptyConfiguration, IWindowsCountChangedEvent, IWindowsMainService, OpenContext, getLastFocused } from './windows.js';
 import { findWindowOnExtensionDevelopmentPath, findWindowOnFile, findWindowOnRequestedPath, findWindowOnWorkspaceOrFolder } from './windowsFinder.js';
 import { IFolderLocationsMainService, IValidatedFolderLocation } from './folderLocationsMainService.js';
-import { IWindowState, WindowsStateHandler } from './windowsStateHandler.js';
+import { IWindowsState, IWindowState, WindowsStateHandler } from './windowsStateHandler.js';
 import { IRecent } from '../../workspaces/common/workspaces.js';
 import { hasWorkspaceFileExtension, IAnyWorkspaceIdentifier, ISingleFolderWorkspaceIdentifier, isSingleFolderWorkspaceIdentifier, isWorkspaceIdentifier, IWorkspaceIdentifier, toWorkspaceIdentifier } from '../../workspace/common/workspace.js';
 import { createEmptyWorkspaceIdentifier, getSingleFolderWorkspaceIdentifier, getWorkspaceIdentifier } from '../../workspaces/node/workspaces.js';
@@ -421,7 +421,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
 
 			// Empty windows with backups are always restored
 			emptyWindowsWithBackupsToRestore.push(...this.backupMainService.getEmptyWindowBackups());
-		} else {
+		} else if (!openConfig.restoreLastClosedWindow) {
 			emptyWindowsWithBackupsToRestore.length = 0;
 		}
 
@@ -905,6 +905,17 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
 			pathsToOpen = [EMPTY_WINDOW];
 		}
 
+		// Reuse only the last local workspace, including the backup ID of a folderless
+		// window. Do not replay launch arguments or restore unrelated startup windows.
+		else if (openConfig.restoreLastClosedWindow) {
+			const last = this.getWindowCount() === 0 ? this.windowsStateHandler.lastClosedWindow : undefined;
+			pathsToOpen = last && !last.remoteAuthority ? await this.doGetPathsFromLastSession({ openedWindows: [], lastActiveWindow: last }) : [];
+			if (!pathsToOpen.length) {
+				pathsToOpen.push(EMPTY_WINDOW);
+			}
+			isRestoringPaths = true;
+		}
+
 		// Extract paths: from CLI
 		else if (openConfig.cli._.length || openConfig.cli['folder-uri'] || openConfig.cli['file-uri']) {
 			pathsToOpen = await this.doExtractPathsFromCLI(openConfig.cli);
@@ -1074,7 +1085,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
 		return undefined;
 	}
 
-	private async doGetPathsFromLastSession(): Promise<IPathToOpen[]> {
+	private async doGetPathsFromLastSession(state: IWindowsState = this.windowsStateHandler.state): Promise<IPathToOpen[]> {
 		const restoreWindowsSetting = this.getRestoreWindowsSetting();
 
 		switch (restoreWindowsSetting) {
@@ -1094,10 +1105,10 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
 				// Collect previously opened windows
 				const lastSessionWindows: IWindowState[] = [];
 				if (restoreWindowsSetting !== 'one') {
-					lastSessionWindows.push(...this.windowsStateHandler.state.openedWindows);
+					lastSessionWindows.push(...state.openedWindows);
 				}
-				if (this.windowsStateHandler.state.lastActiveWindow) {
-					lastSessionWindows.push(this.windowsStateHandler.state.lastActiveWindow);
+				if (state.lastActiveWindow) {
+					lastSessionWindows.push(state.lastActiveWindow);
 				}
 
 				const pathsToOpen = await Promise.all(lastSessionWindows.map(async lastSessionWindow => {

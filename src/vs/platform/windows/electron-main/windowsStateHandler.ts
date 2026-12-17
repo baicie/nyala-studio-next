@@ -85,6 +85,8 @@ export class WindowsStateHandler extends Disposable {
 
 	private lastClosedState: IWindowState | undefined = undefined;
 
+	get lastClosedWindow(): IWindowState | undefined { return this.lastClosedState; }
+
 	private shuttingDown = false;
 
 	constructor(

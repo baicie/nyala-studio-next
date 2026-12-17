@@ -109,6 +109,8 @@ export interface IOpenConfiguration extends IBaseOpenConfiguration {
 	readonly forceNewTabbedWindow?: boolean;
 	readonly forceReuseWindow?: boolean;
 	readonly forceEmpty?: boolean;
+	/** macOS Dock activation, distinct from an explicit New Window or a Finder open. */
+	readonly restoreLastClosedWindow?: boolean;
 	readonly diffMode?: boolean;
 	readonly mergeMode?: boolean;
 	addMode?: boolean;
