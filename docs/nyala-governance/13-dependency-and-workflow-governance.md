@@ -1,6 +1,10 @@
 # 13 · Dependabot、上游 Workflow、Action 权限治理
 
-## 现状（2026-10-29）
+## 当前策略（2026-12-17）
+
+暂时关闭 GitHub Actions、Dev Containers 和 npm 的 Dependabot 定期版本更新 PR。要恢复某一项，在 [Dependabot 配置](../../.github/dependabot.yml) 中将对应的 `open-pull-requests-limit` 从 `0` 改回 `1`。原有检查周期、分组和依赖范围均保留。漏洞告警和自动安全更新由仓库设置单独管理。
+
+## 历史背景（2026-10-29）
 
 - `.github/workflows` 有约 18 个上游/产品自动化条目；除 Nyala Baseline 外，还会触发 Copilot、Telemetry、Monaco、CodeQL、Component Fixtures 等上游工作流。
 - `.github/dependabot.yml` 包含 `github-actions` weekly、`devcontainers` weekly、`@vscode/markdown-editor` daily；已经带来若干与当前 SQL 主线不直接相关的 PR。
