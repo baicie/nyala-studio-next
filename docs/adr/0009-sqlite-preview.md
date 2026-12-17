@@ -5,7 +5,7 @@
 ## 在本机试用
 
 1. 从「应用程序」打开 **Nyala Studio**。安装版默认使用 `~/Library/Application Support/.nyala-studio/`。本机示例库 `Shop.sqlite` 和 `Example.sql` 保留在 `~/Library/Application Support/Nyala Studio SQLite Preview/` 下，那里也保留了[开发版启动脚本](../../scripts/nyala/start-sqlite-preview.command)使用的独立配置。
-2. 在左侧数据库视图右键连接，选 **New Query** 新建绑定该库的标签页。在表或视图上选 **Generate SELECT** 可生成一条最多读取 100 行的语句。也可以右键空白处添加 SQLite 文件。通过工具栏打开空白查询后，用 **Change Connection** 选择目标库。
+2. 在左侧数据库视图右键连接，选 **New Query** 新建绑定该库的标签页。在表或视图上选 **Generate SELECT** 生成 `SELECT * FROM "对象名";`，保留标识符转义，等待手动执行。也可以右键空白处添加 SQLite 文件。通过工具栏打开空白查询后，用 **Change Connection** 选择目标库。
 3. 在示例库执行 `SELECT * FROM order_details ORDER BY id DESC LIMIT 128;`。按 **⌘Enter** 运行光标所在语句或选中的单条语句，按 **⇧⌘Enter** 运行整个脚本。用 **Next Page** 看剩余 28 行，用 **Next Result** 切换到脚本的下一组结果。执行中可点 **Cancel Query**。
 4. 在普通查询或生成的 SELECT 中按 **⌘S**，选择本地 `.sql` 文件。成功后标签显示文件名。再次按 ⌘S 写回原文件，按 **⇧⌘S** 另存为。取消或写入失败后可继续编辑。
 5. 退出或重载后，用 **⌘O** 打开保存的文件。确认标签显示未连接，再用 **Change Connection** 选库并按 **⌘Enter** 手动执行。打开和选库本身都不会运行 SQL。
@@ -22,7 +22,7 @@ WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<100000)
 SELECT x FROM n;
 ```
 
-- 向下滚动接近末尾时会继续读取，也可以按 **Next Page** 跳到下一批。看行号和标题确认位置。**Generate SELECT** 保留显式的 `LIMIT 100`，要试更大的表可自行调整。
+- 向下滚动接近末尾时会继续读取，也可以按 **Next Page** 跳到下一批。看行号和标题确认位置。**Generate SELECT** 不附加行数限制，首批最多展示 100 行。已保存或手写的 `LIMIT` 仍按原文执行。
 - 按 **Stop Reading** 释放游标，保留已显示的窗口。SQLite 游标可能持有读锁，影响其他连接写入。读完或关闭查询也会释放。游标从创建起最多保留 5 分钟，翻页不会延长有效期。
 - 只向前取数，能往回滚动的范围以标题为准。查看已移出的早期行需要手动重新执行，数据可能随之变化。
 

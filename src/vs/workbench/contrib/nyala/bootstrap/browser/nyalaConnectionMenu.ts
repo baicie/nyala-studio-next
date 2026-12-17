@@ -34,7 +34,7 @@ async function openQuery(accessor: ServicesAccessor, profileId: string, objectNa
 		return;
 	}
 	if (objectName !== undefined) {
-		input.setText(`SELECT * FROM "${objectName.replaceAll('"', '""')}" LIMIT 100;`);
+		input.setText(`SELECT * FROM "${objectName.replaceAll('"', '""')}";`);
 	}
 	const result = await contexts.bind(input.getContext(), profileId);
 	if (!result.ok) {

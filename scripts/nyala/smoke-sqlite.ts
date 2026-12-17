@@ -772,7 +772,7 @@ async function main(): Promise<void> {
 			await checkQueryTabs(page, ['Query 1', 'Query 2', 'source_marker']);
 			await focusEditor(page);
 			const result = await executeAndWait(page, context.queryId, undefined, `${modifier}+Enter`);
-			check(result.sql === 'SELECT * FROM "source_marker" LIMIT 100;', `sql: ${result.sql}`);
+			check(result.sql === 'SELECT * FROM "source_marker";', `sql: ${result.sql}`);
 			await expectResult(page, 'label', 'A');
 			return 'SQL ran only on explicit execution and returned A';
 		});
@@ -822,7 +822,7 @@ async function main(): Promise<void> {
 			const generated = join(evidenceDir, 'fixtures', 'source_marker.sql');
 			await page.locator('.part.editor .tab .label-name').filter({ hasText: /^source_marker$/ }).click();
 			await chooseSqlFile(page, 's', generated);
-			await expectSavedFile(page, generated, 'SELECT * FROM "source_marker" LIMIT 100;');
+			await expectSavedFile(page, generated, 'SELECT * FROM "source_marker";');
 			await page.locator('.part.editor .tab .label-name').filter({ hasText: /^Query 1$/ }).click();
 			const multiline = 'SELECT \'中文\';\nSELECT 1;';
 			await replaceEditorText(page, multiline);
