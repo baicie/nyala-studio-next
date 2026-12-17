@@ -15,6 +15,8 @@ N-204 在 `src/vs/workbench/contrib/output/browser/outputView.ts` 增加视图�
 
 桌面应用图标直接沿用 [Nyala Studio 原项目的图标](https://github.com/baicie/nyala-studio/tree/62583c2d4ed751d56702649f5e83f289071abae6/src-tauri/icons)。`resources/darwin/code.icns`、`resources/win32/code.ico`、`resources/linux/code.png` 分别对应原项目的 `icon.icns`、`icon.ico`、`icon.png`。同步时保留这三个应用图标，按 Git blob 核对原件，macOS 打包后按 `CFBundleIconFile` 核对安装包内的文件。
 
+2026-12-17 · [ADR 0005](../docs/adr/0005-disabled-chat-runtime-egress.md) 补充修复。试用分支在 `src/vs/workbench/contrib/chat/browser/chat.shared.contribution.ts` 注册 Copilot CLI 插件发现前核对产品是否配置了默认聊天代理。上游能自行跳过不可用的本地宿主后移除这处判断。同步时复跑 SQLite 冒烟中的启动日志检查。
+
 ## 计数口径
 
 `nyala/upstream-base.json` 的 `patchCount` 为 `89`，其中 66 个已跟踪的上游文件发生修改，另有 23

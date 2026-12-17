@@ -1016,6 +1016,14 @@ async function main(): Promise<void> {
 		check(errors.length === 0, errors.slice(0, 5).join('\n'));
 		return `${logFiles.length} log file(s) scanned; 0 Nyala errors`;
 	});
+	await step('No startup requests to the disabled Agent Host', async () => {
+		const requests = logFiles
+			.filter(path => ['main.log', 'renderer.log'].includes(basename(path)))
+			.flatMap(path => readFileSync(path, 'utf8').split(/\r?\n/))
+			.filter(line => /AgentHostProcessManager: (?:failed to start|agent host started)|AgentHost:renderer.*Acquiring MessagePort|CopilotCliAgentPluginDiscovery.*Failed to read runtime plugin inventory/i.test(line));
+		check(requests.length === 0, `Unexpected Agent Host activity in ${requests.length} log entries`);
+		return 'no local Agent Host requests or Copilot runtime inventory failures';
+	});
 }
 
 const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).stdout.trim();
