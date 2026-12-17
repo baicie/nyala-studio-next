@@ -8,9 +8,6 @@
 // connection state: the target comes from the input's `NyalaQueryContext`, and when that context
 // loses its binding the status line says so and offers the explicit "change connection" action.
 // The pane never picks a connection itself and never reads a global "active connection".
-//
-// There is no file behind a query tab in N-202: `save`/`saveAs` fail deliberately and the layout
-// stores only the query id, so nothing here writes SQL to disk. Draft persistence is N-206.
 
 import './media/nyalaQueryEditor.css';
 import { Dimension } from '../../../../../base/browser/dom.js';
@@ -81,6 +78,10 @@ export class NyalaQueryEditorPane extends AbstractTextCodeEditor<ICodeEditorView
 		this.stopWatching();
 		await super.setInput(input, options, context, token);
 		if (token.isCancellationRequested || !(input instanceof NyalaQueryEditorInput)) {
+			return;
+		}
+		await input.resolve();
+		if (token.isCancellationRequested || this.input !== input || input.isDisposed()) {
 			return;
 		}
 		const control = this.editorControl;

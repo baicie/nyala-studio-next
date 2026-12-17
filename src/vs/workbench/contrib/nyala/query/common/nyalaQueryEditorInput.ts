@@ -50,7 +50,7 @@ export class NyalaQueryEditorInput extends EditorInput {
 	readonly document: NyalaQueryDocument;
 
 	override get capabilities(): EditorInputCapabilities {
-		return this.document.file ? EditorInputCapabilities.None : EditorInputCapabilities.Untitled;
+		return this.document.fileResource ? EditorInputCapabilities.None : EditorInputCapabilities.Untitled;
 	}
 
 	override readonly closeHandler: IEditorCloseHandler = {
@@ -107,6 +107,15 @@ export class NyalaQueryEditorInput extends EditorInput {
 
 	override isDirty(): boolean {
 		return !this.document.isDisposed && this.document.isDirty;
+	}
+
+	/** Read restored files lazily, before attaching an editable model to the pane. */
+	override async resolve(): Promise<null> {
+		const resource = this.document.fileResource;
+		if (resource && !this.document.file) {
+			await this.documentService.openFile(resource, this.document);
+		}
+		return null;
 	}
 
 	/** The model of this query, shared with every other input for it. */

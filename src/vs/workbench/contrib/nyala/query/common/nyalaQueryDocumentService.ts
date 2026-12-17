@@ -53,7 +53,8 @@ export interface INyalaQueryDocumentService {
 	/** The document, if this window currently has that query open. */
 	peek(queryId: string): NyalaQueryDocument | undefined;
 
-	openFile(resource: URI): Promise<NyalaQueryDocument>;
+	restoreFile(resource: URI): NyalaQueryDocument;
+	openFile(resource: URI, restoring?: NyalaQueryDocument): Promise<NyalaQueryDocument>;
 	save(document: NyalaQueryDocument, saveAs: boolean): Promise<boolean>;
 }
 
@@ -141,7 +142,7 @@ export class NyalaQueryDocumentService extends Disposable implements INyalaQuery
 		}
 	}
 
-	get(queryId: string, label?: string): NyalaQueryDocument {
+	get(queryId: string, label?: string, restoredFile?: URI): NyalaQueryDocument {
 		if (this._store.isDisposed) {
 			throw new CancellationError();
 		}
@@ -149,7 +150,7 @@ export class NyalaQueryDocumentService extends Disposable implements INyalaQuery
 		if (existing) {
 			return existing;
 		}
-		const document = new NyalaQueryDocument(queryId, this.createName(label), this.modelService, this.languageService, this.contextService);
+		const document = new NyalaQueryDocument(queryId, this.createName(label), this.modelService, this.languageService, this.contextService, restoredFile);
 		// The listener drops the registry entry — but only the one that still belongs to this
 		// document: a listener of the disposal may already have opened the same query again, in
 		// which case that new document's listener and entry must survive.
@@ -192,22 +193,34 @@ export class NyalaQueryDocumentService extends Disposable implements INyalaQuery
 
 	private owner(resource: URI): NyalaQueryDocument | undefined {
 		for (const document of this.documents.values()) {
-			if (this.uriIdentity.extUri.isEqual(document.file?.resource, resource)) {
+			if (this.uriIdentity.extUri.isEqual(document.fileResource, resource)) {
 				return document;
 			}
 		}
 		return undefined;
 	}
 
-	openFile(resource: URI): Promise<NyalaQueryDocument> {
+	/** Layout deserialization is synchronous. Reserve one unbound document per local SQL file. */
+	restoreFile(resource: URI): NyalaQueryDocument {
+		this.validateFile(resource);
+		return this.owner(resource) ?? this.get(generateUuid(), basename(resource), resource);
+	}
+
+	openFile(resource: URI, restoring?: NyalaQueryDocument): Promise<NyalaQueryDocument> {
 		return this.fileOperations.queue(async () => {
 			this.validateFile(resource);
 			const existing = this.owner(resource);
-			if (existing) {
+			if (restoring && restoring !== existing) {
+				throw new CancellationError();
+			}
+			if (existing?.file) {
 				return existing;
 			}
 			const { value, mtime, etag, encoding } = await this.files.read(resource, { acceptTextOnly: true });
-			const document = this.get(generateUuid(), basename(resource));
+			if (restoring?.isDisposed) {
+				throw new CancellationError();
+			}
+			const document = this.owner(resource) ?? this.get(generateUuid(), basename(resource));
 			document.setText(value, { resource, mtime, etag, encoding });
 			return document;
 		});
@@ -222,7 +235,7 @@ export class NyalaQueryDocumentService extends Disposable implements INyalaQuery
 	/** Serialize file ownership changes so two queries cannot claim the same path concurrently. */
 	save(document: NyalaQueryDocument, saveAs: boolean): Promise<boolean> {
 		return this.fileOperations.queue(async () => {
-			if (document.isDisposed) {
+			if (document.isDisposed || (document.fileResource && !document.file)) {
 				return false;
 			}
 			const previous = document.file;

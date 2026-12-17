@@ -98,7 +98,7 @@ export class NyalaQueryDrafts extends Disposable {
 		if (!this.enabled || this.stopping) {
 			return;
 		}
-		if (document.file || !document.hasText) {
+		if (document.fileResource || !document.hasText) {
 			this.retire(document, state);
 		} else {
 			state.scheduler.schedule();
@@ -138,7 +138,7 @@ export class NyalaQueryDrafts extends Disposable {
 
 	isBackedUp(document: NyalaQueryDocument): boolean {
 		const version = this.tracked.get(document)?.storedVersion;
-		return this.enabled && version !== undefined && !document.file && !document.isDisposed && document.getModel().getVersionId() === version;
+		return this.enabled && version !== undefined && !document.fileResource && !document.isDisposed && document.getModel().getVersionId() === version;
 	}
 
 	async flush(): Promise<void> {
@@ -228,7 +228,7 @@ export class NyalaQueryDrafts extends Disposable {
 					continue;
 				}
 				const document = await open(id);
-				if (!current() || !document || document.queryId !== id || document.isDisposed || document.file || document.hasText || document.isDirty ||
+				if (!current() || !document || document.queryId !== id || document.isDisposed || document.fileResource || document.hasText || document.isDirty ||
 					document.context.isBound || document.context.bindingState === 'switching') {
 					continue;
 				}

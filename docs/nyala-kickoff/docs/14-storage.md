@@ -16,6 +16,10 @@
 
 `profileId`, `displayName`, `driver`, `target`, `defaultDatabase`, `sslOptions`, `connectTimeoutMs`, `environmentTag`, `secretRef`, `createdAt`, `updatedAt`；任何原生完整 DSN 包含密码的情况需拆分并脱敏。
 
+## SQL 文件标签恢复
+
+本机工作区的编辑器布局按标签记录已保存的本地 `.sql` 文件 URI，路径可见。恢复时读盘，手动关闭的标签不保留。无文件的查询只记录查询 ID。布局不包含 SQL 正文、连接、口令或结果。详见 [ADR 0007](../../adr/0007-n202-query-editor-context.md)。
+
 ## Draft 恢复
 
 - 机器级设置 `nyala.query.restoreDrafts` 默认关闭。主动开启后，未关联文件的非空查询保存在本机 `User/workspaceStorage/<workspaceId>/nyala-query-drafts/<queryId>.json`。每个文档一份，分屏共享。正文为明文，SQL 中的敏感字面量也会保留。

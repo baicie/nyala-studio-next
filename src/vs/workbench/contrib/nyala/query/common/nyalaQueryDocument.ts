@@ -71,6 +71,7 @@ export class NyalaQueryDocument extends Disposable {
 		private readonly modelService: IModelService,
 		private readonly languageService: ILanguageService,
 		private readonly contextService: INyalaQueryContextService,
+		private readonly restoredFile?: URI,
 	) {
 		super();
 		this.resource = nyalaQueryResource(queryId);
@@ -83,7 +84,12 @@ export class NyalaQueryDocument extends Disposable {
 	}
 
 	get name(): string {
-		return this.savedFile ? basename(this.savedFile.resource) : this.initialName;
+		return this.fileResource ? basename(this.fileResource) : this.initialName;
+	}
+
+	/** A restored tab reserves its path before the pane reads the file and obtains its version. */
+	get fileResource(): URI | undefined {
+		return this.savedFile?.resource ?? this.restoredFile;
 	}
 
 	get file(): INyalaQueryFile | undefined {

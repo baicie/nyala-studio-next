@@ -879,9 +879,23 @@ async function main(): Promise<void> {
 			return 'two shortcuts, cancel, reopen, Window, back to Nyala Runtime, leave Window active for reload';
 		});
 
-		await step('A2 Reload restores profiles and the tree reconnects', async page => {
+		const editorLines = page.locator('.part.editor .monaco-editor:visible .view-line');
+		const visibleSql = async () => (await editorLines.allTextContents()).join('\n').replaceAll('\u00a0', ' ');
+		const restoredTabs = ['copy.sql', basename(sqlPath), 'source_marker.sql', 'Query 1', 'Query 2'];
+		await step('N-206 restore saved SQL tabs in order without connecting or executing', async page => {
 			await reloadWindow(page);
-			await checkQueryTabs(page, ['Query 1', 'Query 2']);
+			await checkQueryTabs(page, restoredTabs);
+			const contexts = await api<ISmokeContext[]>(page, 'contexts');
+			check(contexts.every(context => !context.canExecute && !context.profileId), 'a restored tab retained its connection');
+			check(!(await api<ISmokeExecution[]>(page, 'executions')).length, 'restoring a file ran a query');
+			await page.locator('.part.editor .tab .label-name').filter({ hasText: basename(sqlPath) }).click();
+			await until('restored SQL text', async () => await visibleSql() === savedSql, 10_000);
+			check(!await page.locator('.part.editor .tab.active.dirty').isVisible(), 'a restored file was dirty');
+			await page.screenshot({ path: join(evidenceDir, 'screenshots', 'restored-files.png'), scale: 'css', animations: 'disabled' });
+			return 'three saved files and two untitled tabs, SQL restored before Open File';
+		});
+
+		await step('A2 Reload restores profiles and the tree reconnects', async page => {
 			await checkActivityBar(page);
 			const activity = page.locator('.part.activitybar .action-item a.action-label[aria-label^="Nyala Connections"]');
 			if (await activity.getAttribute('aria-selected') !== 'true' && !await page.locator('.nyala-connections-empty').isVisible() && !await page.locator(TREE).isVisible()) {
@@ -901,6 +915,7 @@ async function main(): Promise<void> {
 
 		await step('N-206 reopen SQL unbound and execute only after explicitly choosing A', async page => {
 			await chooseSqlFile(page, 'o', sqlPath);
+			await checkQueryTabs(page, restoredTabs);
 			const reopened = await until('the saved local query to open', async () =>
 				(await api<ISmokeContext[]>(page, 'contexts')).find(c => c.title.startsWith(basename(sqlPath))), 10_000);
 			check(!reopened.canExecute && !reopened.profileId && reopened.queryId !== queryB, 'reopened with stale query identity or connection');
@@ -935,8 +950,6 @@ async function main(): Promise<void> {
 		const draftFiles = () => readdirSync(user, { recursive: true, encoding: 'utf8' })
 			.filter(path => path.includes('nyala-query-drafts') && path.endsWith('.json')).map(path => join(user, path));
 		const draftText = 'SELECT \'草稿\' AS note;';
-		const editorLines = page.locator('.part.editor .monaco-editor:visible .view-line');
-		const visibleSql = async () => (await editorLines.allTextContents()).join('\n').replaceAll('\u00a0', ' ');
 		await step('N-206 opt in, flush on reload and restore unbound without running SQL', async page => {
 			const queryId = await newQuery(page);
 			await selectConnection(page, basename(databaseA));
@@ -966,9 +979,10 @@ async function main(): Promise<void> {
 			await focusEditor(page);
 			await page.keyboard.press(`${modifier}+w`);
 			await buttons.filter({ hasText: /^Don.t Save$/ }).click({ timeout: 5_000 });
-			await checkQueryTabs(page, ['Query 1', 'Query 2']);
+			// The draft was restored to the left of both untitled tabs, taking the first number.
+			await checkQueryTabs(page, ['copy.sql', 'source_marker.sql', 'Query 2', 'Query 3']);
 			await reloadWindow(page);
-			await checkQueryTabs(page, ['Query 1', 'Query 2']);
+			await checkQueryTabs(page, restoredTabs.filter(name => name !== basename(sqlPath)));
 			check(!draftFiles().length && !(await visibleSql()).includes('草稿'), 'cleared draft returned');
 			return 'the editor kept its text, saved SQL was untouched and the discarded draft stayed gone';
 		});

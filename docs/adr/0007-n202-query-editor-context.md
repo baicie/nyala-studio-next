@@ -45,7 +45,7 @@ QueryEditorInput (queryId) --acquire()--> NyalaQueryDocument (one per query)
 `nyala-query://local/<queryId>`。
 
 - `authority` 固定为 `local`，`path` 只有 uuid，没有 query、没有 fragment。
-- 需要「哪个数据库」时**不**从 URI 读取：它来自上下文里的 Profile（标题与状态行走 `displayName` 与 `target.path`）。因此窗口标题、序列化布局、崩溃转储里都不会出现路径或凭据。
+- 需要「哪个数据库」时**不**从 URI 读取：它来自上下文里的 Profile（标题与状态行走 `displayName` 与 `target.path`）。查询 URI 和布局中不会写入数据库路径或凭据。
 - 打开时 `IEditorResolverService` 以 `RegisteredEditorPriority.exclusive` 注册 `nyala-query://local/**`，`createEditorInput` 只从 URI 里取 `queryId`，别的一律不接受。
 - 显示名由窗口内的 `NyalaQueryDocumentService` 在创建共享文档时分配。空白查询使用递增编号，生成 SELECT 时通过编辑器的 `label` 传入表名或视图名。名称冲突时跳过已用编号或追加数字后缀，分屏复用同一名称。显示名与 SQL 均不进入 URI 或序列化布局，重载后恢复的空白查询重新编号。
 
@@ -82,7 +82,7 @@ QueryEditorInput (queryId) --acquire()--> NyalaQueryDocument (one per query)
 | 布局与主题 | Workbench 常规 CSS + `--vscode-*` 变量，未新增自定义颜色或全局选择器 |
 | 释放 | 全部走 `this._register` / `DisposableStore`；Document 的 `dispose` 顺序为监听器 → 模型销毁 → 上下文释放 → 通知服务摘除注册表项 |
 
-序列化只写 `{ queryId }`：会话、路径、凭据在结构上无法进入布局，查询正文也不写入（见 §6）。反序列化对 `queryId` 做 `[A-Za-z0-9_-]+` 校验，坏数据返回 `undefined` 而不是猜一个标签页。
+未保存文件的查询只序列化 `{ queryId }`，按 `[A-Za-z0-9_-]+` 校验。已保存的标签按 §6 记录本地 SQL 文件 URI。布局不写入 SQL 正文、数据库绑定、凭据或会话。
 
 ### 5. 生命周期
 
@@ -101,7 +101,8 @@ QueryEditorInput (queryId) --acquire()--> NyalaQueryDocument (one per query)
 - 写入前捕获正文和 Monaco 的 `getAlternativeVersionId()`。写入成功后才更新文件、标签和已保存版本。写入期间继续键入会保留修改标记，撤销回已保存版本会消除标记。`revert()` 还原最后成功读取或写入的文本。
 - 取消选址、拒绝覆盖或写入失败保留原文件关联、修改、查询身份和连接。关闭标签、重载或退出时，工作台提供保存、放弃和取消选项。退出按共享文档去重，取消或保存失败会中止退出。
 - `*.sql` 的本地文件默认通过查询编辑器打开，仍可用 Open With 选择普通编辑器。窗口内再次打开同一文件复用现有文档。最后一个引用释放后再打开会读盘并创建全新未绑定的查询，不连接数据库，也不执行。
-- 查询布局只为无文件的标签保存 `queryId`。已保存文件在重启后通过 ⌘O 手动打开，避免还原同名空标签。查询序列化器不写入文件路径、SQL、连接或会话。工作台原生最近打开记录仍由 Code OSS 管理。
+- 2026-12-17 起，已保存标签按原生分组和顺序在本机布局中记录 `{ file }`，值为本地 SQL 文件 URI。显式关闭的标签留在布局之外。首次升级若旧版没有记录路径，需要用 ⌘O 打开一次。
+- 反序列化只接受本地 `.sql` 文件，不使用网络主机、查询参数、片段或任意协议。以新查询身份预留路径，分屏与重复打开共享文档。首次激活时通过 `ITextFileService` 读盘，恢复编码、版本和干净状态。未成功读取前拒绝保存，避免用空内容覆盖原文件。恢复不会连接或执行。
 
 ### 7. N-206 可选本地草稿
 
@@ -122,7 +123,7 @@ QueryEditorInput (queryId) --acquire()--> NyalaQueryDocument (one per query)
 
 - 正面：两个标签页的执行目标在类型上就是两个对象；URI 无敏感信息；runtime 换代与连接断开都会让标签页显式变为未绑定；编辑器是原生标签页，Split、分组、恢复、关闭确认都走工作台既有行为。
 - 从工具栏新建的查询和从文件重开的查询都需通过 `Change Query Connection` 选库。同一标签保存或另存后保留原来的绑定。
-- 目前仅显式保存本地 SQL 文件。未保存的编辑没有崩溃恢复能力。
+- 已经关联文件的编辑需显式保存。无文件的查询可以按 §7 启用草稿恢复。
 
 ## 验证
 
@@ -137,7 +138,7 @@ QueryEditorInput (queryId) --acquire()--> NyalaQueryDocument (one per query)
 - 同一 `queryId` 的两个 Input 在绑定、切换、断开时都各自触发 `onDidChangeLabel`；切换期间两者的 `getExecutionBinding()` 均为 `undefined`，描述为「正在连接 B」，切换结束后同时变为 B。
 - 反复打开并关闭 10 个查询后，服务的 Document 订阅数等于存活文档数（2），全部释放后为 0；同 id 重新打开只保留新订阅。
 - 未绑定标签页不会采用别的 Profile 的连接；`getExecutionBinding()` 为 `undefined`。
-- URI 断言逐字段（scheme/authority/path/query/fragment）且断言不含路径与会话；序列化内容断言只含 `queryId`，不含正文、`alice`、`s_a`、`private.sqlite`。
+- URI 断言逐字段（scheme/authority/path/query/fragment）且断言不含路径与会话；无文件查询的序列化内容断言只含 `queryId`，不含正文、`alice`、`s_a`、`private.sqlite`。
 - 同一 `queryId` 的两个真实 Input 共享一个 Document、模型与上下文；关闭其一后另一个仍可编辑；两个 `queryId` 不共享；最后一个持有者释放后模型销毁、上下文释放、注册表清空；重复释放是空操作；已关闭文档拒绝交出模型。
 - 两个真实 Pane 分别显示同一 `queryId` 的两个 Input：文本与绑定一致，关闭一个标签页后另一个仍可编辑。
 - 每个 `queryId` 一个模型，语言为 `sql`；脏状态随 `markSaved` 变化；`revert()` 恢复打开时文本。

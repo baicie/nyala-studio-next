@@ -8,10 +8,10 @@
 // and the two commands a user needs to reach the tab. Everything here uses the workbench's own
 // registries; there is no second tab system and no replacement for `IEditorService`.
 //
-// The layout restores just the query id. Opt-in draft recovery is separate and never binds a
-// session or writes SQL into the layout (ADR 0007, section 6).
+// The layout stores a local file URI or an untitled query id. Draft text is kept separately.
 
 import { Disposable, DisposableMap, DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { EditorPaneDescriptor, IEditorPaneRegistry } from '../../../../browser/editor.js';
@@ -63,26 +63,35 @@ Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane
 	[new SyncDescriptor(NyalaQueryEditorInput)]
 );
 
-/**
- * Only untitled tabs have a placeholder. Files are reopened explicitly through File > Open,
- * so no path, SQL or connection is serialized and no empty copy of a saved file is restored.
- */
+/** Restore tab placement without persisting SQL, credentials or the execution target. */
 export class NyalaQueryEditorSerializer implements IEditorSerializer {
 
 	canSerialize(editorInput: EditorInput): boolean {
-		return editorInput instanceof NyalaQueryEditorInput && !editorInput.document.file;
+		return editorInput instanceof NyalaQueryEditorInput;
 	}
 
 	serialize(editorInput: EditorInput): string | undefined {
-		if (!(editorInput instanceof NyalaQueryEditorInput) || !this.canSerialize(editorInput)) {
+		if (!(editorInput instanceof NyalaQueryEditorInput)) {
 			return undefined;
 		}
-		return JSON.stringify({ queryId: editorInput.queryId });
+		const file = editorInput.document.fileResource;
+		return JSON.stringify(file ? { file: file.toString() } : { queryId: editorInput.queryId });
 	}
 
 	deserialize(instantiationService: IInstantiationService, serializedEditor: string): EditorInput | undefined {
 		try {
-			const data = JSON.parse(serializedEditor) as { queryId?: unknown };
+			const data = JSON.parse(serializedEditor) as { queryId?: unknown; file?: unknown };
+			if (data.file !== undefined) {
+				if (typeof data.file !== 'string' || !data.file.startsWith('file:///')) {
+					return undefined;
+				}
+				const resource = URI.parse(data.file, true);
+				if (resource.authority || resource.query || resource.fragment || resource.path.startsWith('//') || resource.path.includes('\\') || resource.path.includes('\0')) {
+					return undefined;
+				}
+				const document = instantiationService.invokeFunction(accessor => accessor.get(INyalaQueryDocumentService).restoreFile(resource));
+				return instantiationService.createInstance(NyalaQueryEditorInput, document.queryId, undefined);
+			}
 			const queryId = typeof data.queryId === 'string' ? data.queryId : undefined;
 			if (!queryId || !/^[A-Za-z0-9_-]+$/.test(queryId)) {
 				return undefined;

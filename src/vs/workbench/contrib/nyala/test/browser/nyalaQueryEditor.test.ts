@@ -900,7 +900,66 @@ suite('Nyala query editor', () => {
 		assert.deepStrictEqual([input.getContext().binding?.profileId, other.getContext().binding?.profileId], ['p_a', 'p_b']);
 		assert.strictEqual(input.resource.toString(), 'nyala-query://local/q_a');
 		const serializer = new NyalaQueryEditorSerializer();
-		assert.strictEqual(serializer.serialize(input), undefined);
+		assert.deepStrictEqual(JSON.parse(serializer.serialize(input)!), { file: second.toString() });
+	});
+
+	test('restored SQL tabs share a fresh unbound document and load the latest file once on activation', async () => {
+		const file = URI.file('/tmp/客户 #1.sql');
+		const serializer = new NyalaQueryEditorSerializer();
+		const original = createInput('before');
+		connections.rows = [connectedRow('p_a', 's_a')];
+		await contextService.bind(original.getContext(), 'p_a');
+		original.setText('SELECT 1;');
+		dialogs.showSaveDialog = async () => file;
+		files.write = async resource => createFileStat(resource);
+		await original.save(1);
+		const serialized = serializer.serialize(original);
+		assert.ok(serialized);
+		assert.deepStrictEqual(JSON.parse(serialized), { file: file.toString() });
+		original.dispose();
+
+		let reads = 0;
+		files.read = async resource => {
+			reads++;
+			return { ...createFileStat(resource), value: 'SELECT 2;', encoding: 'utf8' };
+		};
+		const restored = serializer.deserialize(instantiationService, serialized);
+		const split = serializer.deserialize(instantiationService, serialized);
+		assert.ok(restored instanceof NyalaQueryEditorInput && split instanceof NyalaQueryEditorInput);
+		store.add(restored);
+		store.add(split);
+		assert.strictEqual(restored.document, split.document);
+		assert.notStrictEqual(restored.queryId, original.queryId);
+		assert.deepStrictEqual([restored.getName(), restored.isDirty(), restored.getContext().isBound, reads], ['客户 #1.sql', false, false, 0]);
+		assert.strictEqual(serializer.serialize(restored), serialized);
+		const { pane } = createPane();
+		await Promise.all([pane.setInput(restored, undefined, {}, CancellationToken.None), split.resolve()]);
+		assert.deepStrictEqual([pane.getText(), split.getModel().getValue(), restored.isDirty(), reads], ['SELECT 2;', 'SELECT 2;', false, 1]);
+		assert.strictEqual(await documentService.openFile(file), restored.document);
+		assert.strictEqual(reads, 1);
+	});
+
+	test('unreadable restored files cannot be overwritten by an empty buffer and can be retried', async () => {
+		const file = URI.file('/tmp/offline.sql');
+		const input = new NyalaQueryEditorSerializer().deserialize(instantiationService, JSON.stringify({ file: file.toString() }));
+		assert.ok(input instanceof NyalaQueryEditorInput);
+		store.add(input);
+		let writes = 0;
+		files.write = async resource => { writes++; return createFileStat(resource); };
+		files.read = async () => { throw new Error('offline'); };
+		await assert.rejects(input.resolve(), /offline/);
+		assert.strictEqual(await input.save(1), undefined);
+		assert.strictEqual(writes, 0);
+		files.read = async resource => ({ ...createFileStat(resource), value: 'SELECT 4;', encoding: 'utf8' });
+		await input.resolve();
+		assert.strictEqual(input.getModel().getValue(), 'SELECT 4;');
+	});
+
+	test('invalid or remote layout entries cannot restore a local file', () => {
+		const serializer = new NyalaQueryEditorSerializer();
+		for (const file of ['https://example.org/a.sql', 'file://server/a.sql', 'file:///tmp/a.txt', 'file:///a.sql?query', 'file:///a.sql#fragment', '', 123]) {
+			assert.strictEqual(serializer.deserialize(instantiationService, JSON.stringify({ file })), undefined);
+		}
 	});
 
 	test('cancelling a destination or failing to write leaves SQL and connection available for retry', async () => {
