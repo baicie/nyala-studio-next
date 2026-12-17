@@ -106,6 +106,17 @@ suite('Nyala runtime channel', function () {
 		assert.strictEqual(supervisors.byWindow.size, 0);
 	});
 
+	test('the read-only preview rejects writable targets before testing or opening a connection', async () => {
+		const channel = new NyalaRuntimeChannel(new FakeSupervisors(), store.add(new TestRuntimeLogger()));
+		for (const command of ['connection.test', 'connection.open']) {
+			const answer = await channel.call<INyalaRuntimeCallResult>('window:1', command, { driver: 'sqlite', path: '/tmp/x.sqlite', readOnly: false });
+			assert.strictEqual(answer.ok, false);
+			if (!answer.ok) {
+				assert.strictEqual(answer.error.data.kind, 'INVALID_PARAMS');
+			}
+		}
+	});
+
 	test('each window reaches only its own runtime', async function () {
 		if (!launch) {
 			this.skip();

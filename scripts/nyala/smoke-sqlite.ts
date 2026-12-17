@@ -505,7 +505,7 @@ async function checkLargeGrid(page: Page, launcher: ChildProcess, query: string,
 				if (performance.now() - started > 150_000 || document.querySelector('.nyala-results-message')) {
 					throw new Error('Grid stopped at ' + end + ': ' + summary);
 				}
-				const range = /Rows (\d+)–(\d+)/.exec(summary);
+				const range = /Rows (\d+)\u2013(\d+)/.exec(summary);
 				if (!range || Number(range[2]) === end) {
 					continue;
 				}
@@ -560,7 +560,7 @@ async function main(): Promise<void> {
 	mkdirSync(join(evidenceDir, 'fixtures'), { recursive: true });
 	const databaseA = createFixture('fixture-a.sqlite', 'A');
 	const databaseB = createFixture('fixture-b.sqlite', 'B');
-	const sqlPath = join(evidenceDir, 'fixtures', '客户查询.sql');
+	const sqlPath = join(evidenceDir, 'fixtures', '\u5ba2\u6237\u67e5\u8be2.sql');
 	const savedSql = 'SELECT label FROM source_marker;';
 	check(!(await isPortOpen()), `port ${port} is already serving CDP; refusing to drive another application`);
 
@@ -718,7 +718,7 @@ async function main(): Promise<void> {
 			const before = await api<ISmokeExecution>(page, 'execution', [queryB]);
 			const execution = await executeAndWait(page, queryB, before.requestId, `${modifier}+Enter`);
 			await expectResult(page, 'x', '1');
-			const duration = await checkResultsPanel(page, basename(databaseB), 'Rows 1–100');
+			const duration = await checkResultsPanel(page, basename(databaseB), 'Rows 1\u2013100');
 			await page.getByRole('button', { name: 'Next Page', exact: true }).click({ timeout: 8_000 });
 			await until('last row in the continuous result', async () => (await texts(page, '.nyala-results-cell')).at(-1) === '105', 8_000);
 			check(await checkResultsPanel(page, basename(databaseB), '105 rows') === duration, 'paging changed the execution duration');
@@ -736,7 +736,7 @@ async function main(): Promise<void> {
 			const execution = await executeAndWait(page, queryB, before.requestId, `${modifier}+Enter`);
 			await expectResult(page, 'x', '1');
 			await page.locator('.nyala-results-table-container').evaluate(element => { element.scrollTop = element.scrollHeight; });
-			await page.locator('.nyala-results-status').filter({ hasText: 'Rows 1–600' }).waitFor({ timeout: 10_000 });
+			await page.locator('.nyala-results-status').filter({ hasText: 'Rows 1\u2013600' }).waitFor({ timeout: 10_000 });
 			await page.getByRole('button', { name: 'Stop Reading', exact: true }).click({ timeout: 5_000 });
 			await page.locator('.nyala-results-status').filter({ hasText: 'Reading stopped' }).waitFor({ timeout: 5_000 });
 			check((await texts(page, '.nyala-results-cell')).includes('100'), 'stop discarded the previous viewport');
@@ -824,7 +824,7 @@ async function main(): Promise<void> {
 			await chooseSqlFile(page, 's', generated);
 			await expectSavedFile(page, generated, 'SELECT * FROM "source_marker";');
 			await page.locator('.part.editor .tab .label-name').filter({ hasText: /^Query 1$/ }).click();
-			const multiline = 'SELECT \'中文\';\nSELECT 1;';
+			const multiline = 'SELECT \'\u4e2d\u6587\';\nSELECT 1;';
 			await replaceEditorText(page, multiline);
 			const copy = join(evidenceDir, 'fixtures', 'copy.sql');
 			await chooseSqlFile(page, 'Shift+s', copy);
@@ -968,7 +968,7 @@ async function main(): Promise<void> {
 
 		const draftFiles = () => readdirSync(user, { recursive: true, encoding: 'utf8' })
 			.filter(path => path.includes('nyala-query-drafts') && path.endsWith('.json')).map(path => join(user, path));
-		const draftText = 'SELECT \'草稿\' AS note;';
+		const draftText = 'SELECT \'\u8349\u7a3f\' AS note;';
 		await step('N-206 restore a draft on A, keep B disconnected and run no SQL', async page => {
 			await pickTreeAction(page, basename(databaseB), 'Disconnect');
 			await until('explicit disconnect of B', async () => (await api<ISmokeConnection[]>(page, 'connections')).some(c => c.displayName === basename(databaseB) && c.status === 'disconnected'));
@@ -1005,7 +1005,7 @@ async function main(): Promise<void> {
 			await checkQueryTabs(page, ['copy.sql', 'source_marker.sql', 'Query 2', 'Query 3']);
 			await reloadWindow(page);
 			await checkQueryTabs(page, restoredTabs.filter(name => name !== basename(sqlPath)));
-			check(!draftFiles().length && !(await visibleSql()).includes('草稿'), 'cleared draft returned');
+			check(!draftFiles().length && !(await visibleSql()).includes('\u8349\u7a3f'), 'cleared draft returned');
 			return 'the editor kept its text, saved SQL was untouched and the discarded draft stayed gone';
 		});
 	} finally {

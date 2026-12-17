@@ -4,7 +4,7 @@
 
 ## 在本机试用
 
-1. 从「应用程序」打开 **Nyala Studio**。安装版默认使用 `~/Library/Application Support/.nyala-studio/`。本机示例库 `Shop.sqlite` 和 `Example.sql` 保留在 `~/Library/Application Support/Nyala Studio SQLite Preview/` 下，那里也保留了[开发版启动脚本](../../scripts/nyala/start-sqlite-preview.command)使用的独立配置。
+1. 从「应用程序」打开 **Nyala Studio**。安装版默认使用 `~/Library/Application Support/.nyala-studio/`。本机示例库 `Shop.sqlite` 和 `Example.sql` 保留在 `~/Library/Application Support/Nyala Studio SQLite Preview/` 下，那里也保留了[开发版启动脚本](../../scripts/nyala/start-sqlite-preview.sh)使用的独立配置。
 2. 在左侧数据库视图右键连接，选 **New Query** 新建绑定该库的标签页。在表或视图上选 **Generate SELECT** 生成 `SELECT * FROM "对象名";`，保留标识符转义，等待手动执行。也可以右键空白处添加 SQLite 文件。通过工具栏打开空白查询后，用 **Change Connection** 选择目标库。
 3. 在示例库执行 `SELECT * FROM order_details ORDER BY id DESC LIMIT 128;`。按 **⌘Enter** 运行光标所在语句或选中的单条语句，按 **⇧⌘Enter** 运行整个脚本。用 **Next Page** 看剩余 28 行，用 **Next Result** 切换到脚本的下一组结果。执行中可点 **Cancel Query**。
 4. 在普通查询或生成的 SELECT 中按 **⌘S**，选择本地 `.sql` 文件。成功后标签显示文件名。再次按 ⌘S 写回原文件，按 **⇧⌘S** 另存为。取消或写入失败后可继续编辑。
@@ -34,6 +34,8 @@ SELECT x FROM n;
 
 ## 范围和资源所有权
 
+- 主进程在测试和打开连接时校验 `readOnly: true`。只读会话通过 SQLite 进度回调取消指定查询，其他标签页可以继续读取同一会话上的游标。关闭会话时才中断整个连接。
+- 同一标签页再次执行时，立即清除上一轮的 SQL 快照并释放无人使用的结果。仍被面板持有的结果在最后一个使用者释放后回收。
 - 编辑器按 [N-206 保存约定](0007-n202-query-editor-context.md)显式读写本地 SQL 文件，数据库连接只在当前查询上下文中有效。所有 SQL 通过 Rust 运行时只读执行。执行超时 30 秒。初始读取最多 200 行，之后沿同一游标继续。
 - 工作台原生结果面板跟随查询标签。每个窗口最多保留两个查询的结果状态，[虚拟表格](../nyala-kickoff/docs/11-result-grid.md)为当前结果保留最近至多 4,000 行，按估算值限制在 16 MiB 以内。执行阶段可以取消，取数阶段可以停止。
 - 底部默认依次固定 SQL Results 和 Output。结果标题从执行快照取连接名，显示返回行数或缓存行范围。耗时取自 Rust 的 `query.stateChanged` 终态通知或 `query.getState` 校准结果中的 `elapsedMs`。耗时统计到结果句柄就绪。一次脚本的多个结果共用同一耗时，翻页不重新计时，重新执行时清除旧值。

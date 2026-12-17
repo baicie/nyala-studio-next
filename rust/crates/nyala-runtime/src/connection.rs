@@ -158,9 +158,7 @@ impl Sessions {
 			"capabilities": {
 				"driver": DRIVER,
 				"readOnly": target.read_only,
-				// A timeout ends the running statement from inside SQLite's VM, and `query.cancel`
-				// interrupts it through `sqlite3_interrupt`; both are cooperative, because SQLite
-				// finishes its own VM step before it gives up. See `query.rs`.
+				// SQLite observes the execution's stop flag and deadline during VM progress.
 				"cancel": "cooperative",
 				// v1 has no transaction.* methods.
 				"supportsTransactions": false,
@@ -419,7 +417,7 @@ impl Sessions {
 		Err(invalid("executionId is unknown"))
 	}
 
-	/// `query.cancel`. `interrupt` tells the caller to stop the statement on the worker.
+	/// `query.cancel` stops one execution without invalidating other live result cursors.
 	pub(crate) fn cancel(
 		&mut self,
 		params: &Map<String, Value>,
@@ -427,9 +425,13 @@ impl Sessions {
 		let id = Self::id_param(params, "executionId", "query.cancel")?;
 		match self.owner(id) {
 			Some(index) => {
-				let outcome = self.open[index].executions.cancel(params)?;
-				if outcome.interrupt {
-					self.open[index].worker.interrupt();
+				let session = &mut self.open[index];
+				let outcome = session.executions.cancel(params)?;
+				// sqlite3_interrupt stays active until every statement on the connection ends.
+				// Read-only sessions can have paused cursors, so use only the job's progress
+				// handler there. Writable sessions never stream and can interrupt immediately.
+				if outcome.interrupt && !session.read_only {
+					session.worker.interrupt();
 				}
 				Ok(outcome)
 			}
@@ -1121,6 +1123,75 @@ mod tests {
 		let next = sessions.open(&target(&path, true)).unwrap();
 		// The refused open did not use up a generation.
 		assert_eq!(next["sessionGeneration"], MAX_OPEN_SESSIONS as u64 + 1);
+	}
+
+	#[test]
+	fn cancelling_a_statement_preserves_a_paused_cursor_on_the_same_session() {
+		let dir = TempDir::new("cancel-isolation");
+		let path = dir.database("db.sqlite");
+		let (mut sessions, reports) = paired();
+		let opened = sessions.open(&target(&path, true)).unwrap();
+		let mut select = query(&opened,
+			"WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<20) SELECT x FROM n");
+		select.insert("maxInitialRows".into(), json!(2));
+		let first = sessions.begin_execution(&select).unwrap().execution;
+		let id = complete(&mut sessions, &reports, &first);
+		let mut page = params(json!({"resultId": id, "limit": 4}));
+		let read_page = || {
+			let Input::Event(Event::Response { result, .. }) =
+				reports.recv_timeout(Duration::from_secs(3)).unwrap()
+			else {
+				panic!("expected a page");
+			};
+			result.unwrap()
+		};
+		sessions.start_fetch(&page, "first").unwrap();
+		let initial = read_page();
+		assert_eq!(initial["rows"][1][0]["text"], "2");
+		page.insert("cursor".into(), initial["nextCursor"].clone());
+		let other = sessions.begin_execution(&query(&opened,
+			"WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) SELECT count(*) FROM n"))
+			.unwrap().execution;
+		loop {
+			let Input::Event(event) = reports.recv_timeout(Duration::from_secs(3)).unwrap() else {
+				panic!("expected a worker report");
+			};
+			if let Event::Prepared {
+				session,
+				execution,
+				error,
+			} = &event
+			{
+				sessions
+					.prepared(session, execution, error.clone())
+					.unwrap()
+					.result
+					.unwrap();
+			}
+			let started = matches!(event, Event::Started { .. });
+			let finished = matches!(event, Event::Finished { .. });
+			sessions.apply_event(event);
+			if started {
+				sessions
+					.cancel(&params(json!({"executionId": other})))
+					.unwrap();
+			}
+			if finished {
+				break;
+			}
+		}
+		let state = sessions
+			.get_state(&params(json!({"executionId": other})))
+			.unwrap();
+		assert_eq!(state["state"], "cancelled");
+		sessions.start_fetch(&page, "resume").unwrap();
+		assert_eq!(read_page()["rows"][3][0]["text"], "6");
+		let next = sessions
+			.begin_execution(&query(&opened, "SELECT 42"))
+			.unwrap()
+			.execution;
+		complete(&mut sessions, &reports, &next);
+		sessions.release(&params(json!({"resultId": id}))).unwrap();
 	}
 
 	#[test]

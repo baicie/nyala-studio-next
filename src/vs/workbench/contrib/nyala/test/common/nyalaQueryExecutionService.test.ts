@@ -715,6 +715,29 @@ suite('Nyala query execution service', () => {
 		});
 	});
 
+	test('rerunning a query releases unleased script results while preserving the leased page', async () => {
+		await running();
+		bridge.queryChanges.fire(stateEvent('ex_1', 'completed', 3, { resultIds: ['rs_1', 'rs_2'] }));
+		await bridge.flush();
+		const lease = service.acquireResult('ex_1', 'rs_1')!;
+
+		const { promise, request } = await start('q_1', 'SELECT 2;');
+		request.answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId: 'ex_2', state: 'queued', sequence: 1 } });
+		await promise;
+		const oldSql = service.getExecutionById('ex_1')?.snapshot.sql;
+		const releases = () => bridge.pending(NyalaRuntimeCommand.ResultRelease).map(entry => entry.params);
+		const beforeDispose = releases();
+		lease.dispose();
+		await bridge.flush();
+
+		assert.deepStrictEqual({ oldSql, beforeDispose, afterDispose: releases(), previous: service.getExecutionById('ex_1') }, {
+			oldSql: '',
+			beforeDispose: [{ resultId: 'rs_2' }],
+			afterDispose: [{ resultId: 'rs_2' }, { resultId: 'rs_1' }],
+			previous: undefined,
+		});
+	});
+
 	test('closing a finished query detaches it, drops the SQL text, and frees unleased results', async () => {
 		await boundTab('q_1');
 		await running('q_1', 'ex_1');

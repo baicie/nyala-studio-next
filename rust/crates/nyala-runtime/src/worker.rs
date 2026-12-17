@@ -7,10 +7,9 @@
 //! statements and reports what it found (N-106, N-108).
 //!
 //! rusqlite's `Connection` is `Send` but not `Sync`, so at most one thread may use it at a time.
-//! A session therefore moves its `Database` into a [`Worker`] thread and the request loop keeps
-//! only an interrupt handle, which SQLite accepts from any thread. That is what lets
-//! `query.cancel` reach a statement while it runs: the loop calls `sqlite3_interrupt`, the worker's
-//! step fails with `SQLITE_INTERRUPT`, and the execution ends as `cancelled` (`query.rs`).
+//! A session moves its `Database` into a [`Worker`] thread. Each running job observes its own
+//! stop flag through SQLite's progress handler. The request loop also keeps an interrupt handle
+//! for session shutdown and for writable sessions, which never have paused cursors.
 //!
 //! A worker runs one command at a time, because one connection does: a `query.execute` that
 //! arrives while another execution runs waits in the command queue. It reports the first

@@ -5,7 +5,9 @@
 
 此 ledger 只登记产品差异；SQL Runtime 已有 `rust/` 下的 stdio 分帧、hello/health（N-101/N-102）、SQLite Profile/Session（N-104，PR #33，`195475b84b3`）、metadata、查询执行 + 结果句柄与只读强制（N-105/N-106/N-109），均不改上游文件；N-110 的 TS/Rust 生成声明同样不改上游文件（TS 侧新增 1 个 Nyala 源文件）。N-103 Supervisor 已随 PR #35（`24c3cc7aa23`）合入；P1 的 SQL 正确性加固随 PR #45（`673f8e4c6a0`）合入；P2 的 Runtime Bridge 与 N-201 Connections 随 PR #46（`4532c084134`）合入；PR #49（`563fc665f16`）补上会话所有权、Profile 身份与 `executionRollback` 语义；PR #50（`e6f94e042bc`）交付 N-202 查询编辑器与每查询上下文。Renderer 已能打开只读 SQLite 会话、浏览 schema 并编辑/绑定 SQL 标签页；执行命令与结果网格仍未交付（N-203/N-204）。
 
-## 本地 SQLite 试用分支（待确认）
+## SQLite 只读试用版（PR #55）
+
+在 `build/lib/stylelint/vscode-known-variables.json` 的 `others` 中登记虚拟结果表格的三个布局变量 `--nyala-column-width`、`--nyala-gutter`、`--nyala-row-height`。上游同步后核对 `nyalaResultsGrid.ts` 与 `nyalaResults.css` 并运行 hygiene。结果表格不再使用这些变量时删除相应条目。
 
 `feat/sqlite-preview` 将 N-203 草稿和 [N-204 首版结果面板](../docs/adr/0009-sqlite-preview.md) 集成到上述基线。查询、结果面板和测试放在 Nyala 自有目录。对已跟踪的 `eslint.config.js` 补充 `contrib/nyala/*/common` 的依赖约束，禁止从通用层引入浏览器层。上游能识别这一级嵌套目录后移除该条目。下列计数仍对应主线同步基线。
 

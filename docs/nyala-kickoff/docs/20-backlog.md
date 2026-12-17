@@ -6,6 +6,7 @@
 
 ### 当前轮 · SQLite 只读试用
 
+- [x] **N-203 / N-204 查询隔离。** [合并前回归](15-testing-performance.md)已覆盖同库跨标签取消、重跑脚本释放旧结果、主进程拒绝可写连接。
 - [x] 在 macOS arm64 安装 `73f1f0ccd0a`。双库查询、翻页、取消、标签命名和重载已通过[本地验证](15-testing-performance.md)。
 - [x] **N-201 连接树恢复。** 已安装 macOS arm64 版 `e0eeaed1ccc`，安装后隐藏窗口 30/30。按本机工作区记住展开项、选中项和滚动位置。重开后由用户连接，忽略已删除对象。见 [ADR 0006](../../adr/0006-p2-workbench-runtime-bridge.md) 和[测试矩阵](15-testing-performance.md)。
 - [x] **N-201 / N-202 自动重连和绑定。** 已安装 macOS arm64 版 `7e08cc1b345`，安装后隐藏窗口 31/31。[工作区恢复](../../adr/0007-n202-query-editor-context.md)只重新连接上次活动的库。已打开的 SQL 标签按原库绑定，断开、关闭、切换或连接失败时不改绑。未配置聊天代理时跳过 Copilot CLI 插件发现。

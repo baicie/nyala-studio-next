@@ -199,8 +199,13 @@ function validate(command: NyalaRuntimeCommand, params: unknown): object {
 	try {
 		switch (command) {
 			case NyalaRuntimeCommand.TestConnection:
-			case NyalaRuntimeCommand.OpenConnection:
-				return connectionTarget(params);
+			case NyalaRuntimeCommand.OpenConnection: {
+				const target = connectionTarget(params);
+				if (!target.readOnly) {
+					throw new NyalaRequestError('The SQLite preview only allows read-only connections');
+				}
+				return target;
+			}
 			case NyalaRuntimeCommand.CloseConnection:
 				return sessionRef(params);
 			case NyalaRuntimeCommand.ListObjects:

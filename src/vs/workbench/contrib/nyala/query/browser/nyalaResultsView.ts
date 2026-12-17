@@ -139,15 +139,15 @@ function statusText(state: INyalaQueryResultsState): string {
 		case 'cancelling': return localize('nyala.results.cancelling', 'Cancellation requested…');
 		case 'loading': return localize('nyala.results.loading', 'Loading rows…');
 		case 'stopped': return state.rows.length
-			? localize('nyala.results.stoppedAt', 'Rows {0}–{1} · Reading stopped', state.rowOffset + 1, state.rowOffset + state.rows.length)
+			? localize('nyala.results.stoppedAt', 'Rows {0}\u2013{1} · Reading stopped', state.rowOffset + 1, state.rowOffset + state.rows.length)
 			: localize('nyala.results.stopped', 'Reading stopped');
 		case 'ready': {
 			const end = state.rowOffset + state.rows.length;
 			if (state.rowOffset && !state.hasMore && !state.message) {
-				return localize('nyala.results.lastRows', 'Rows {0}–{1} · End', state.rowOffset + 1, end);
+				return localize('nyala.results.lastRows', 'Rows {0}\u2013{1} · End', state.rowOffset + 1, end);
 			}
 			if (state.rowOffset || state.hasMore || state.message) {
-				return localize('nyala.results.range', 'Rows {0}–{1}', state.rowOffset + 1, end);
+				return localize('nyala.results.range', 'Rows {0}\u2013{1}', state.rowOffset + 1, end);
 			}
 			return end === 1 ? localize('nyala.results.one', '1 row') : localize('nyala.results.total', '{0} rows', end);
 		}

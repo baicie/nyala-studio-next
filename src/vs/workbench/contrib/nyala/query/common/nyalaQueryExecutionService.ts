@@ -273,7 +273,7 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 		const previous = this.byQuery.get(queryId);
 		this.byQuery.set(queryId, record);
 		if (previous) {
-			this.pruneExecution(previous);
+			this.settleOwnerless(previous);
 		}
 		this.logService.trace(`Nyala: query ${queryId} execution requested (${mode})`);
 		this._onDidChangeExecution.fire(record);
