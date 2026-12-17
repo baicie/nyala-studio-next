@@ -14,7 +14,7 @@ import { mainWindow } from '../../../../../base/browser/window.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../../base/common/errors.js';
-import { DeferredPromise } from '../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -38,6 +38,8 @@ import { NyalaQueryDrafts } from '../../query/common/nyalaQueryDrafts.js';
 import { NYALA_QUERY_SCHEME, nyalaQueryResource, queryIdOf } from '../../query/common/nyalaQueryResource.js';
 import { INyalaCatalog, INyalaConnectionHandle, INyalaConnectionService, INyalaConnectionState } from '../../connections/common/nyalaConnectionService.js';
 import { IEditorGroup } from '../../../../services/editor/common/editorGroupsService.js';
+import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
+import { NyalaWorkspaceConnections } from '../../query/browser/nyalaWorkspaceConnections.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { EditorExtensions, EditorInputCapabilities, EditorResourceAccessor, IEditorFactoryRegistry } from '../../../../common/editor.js';
 import { ConfirmResult, IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
@@ -830,6 +832,132 @@ suite('Nyala query editor', () => {
 	//#endregion
 
 	//#region Persistence and disposal
+
+	const workspaceKey = 'nyala.connections.restore.v1';
+
+	function offline(profileId: string): INyalaConnectionState {
+		return { profile: connectedRow(profileId, '').profile, status: 'disconnected' };
+	}
+
+	async function startWorkspace(storage: IStorageService, editors: EditorInput[]) {
+		instantiationService.stub(IStorageService, storage);
+		instantiationService.stub(IEditorService, new class extends mock<IEditorService>() {
+			override get editors(): EditorInput[] { return editors; }
+		}());
+		const workspace = store.add(instantiationService.createInstance(NyalaWorkspaceConnections));
+		await timeout(0);
+		return workspace;
+	}
+
+	test('a workspace reconnects each active database once, including one without tabs, with fresh sessions', async () => {
+		const storage = store.add(new InMemoryStorageService());
+		connections.rows = [connectedRow('p_a', 'old_session'), connectedRow('p_b', 'unused'), offline('p_off')];
+		const first = createInput('q_first');
+		const other = createInput('q_other');
+		first.setText('SELECT private_text');
+		await contextService.bind(first.getContext(), 'p_a');
+		await contextService.bind(other.getContext(), 'p_a');
+		const previous = await startWorkspace(storage, [first, other]);
+		await storage.flush();
+		const raw = storage.get(workspaceKey, StorageScope.WORKSPACE)!;
+		assert.deepStrictEqual(JSON.parse(raw), {
+			profiles: ['p_a', 'p_b'],
+			bindings: { [first.resource.toString()]: 'p_a', [other.resource.toString()]: 'p_a' }
+		});
+		assert.strictEqual(storage.get(workspaceKey, StorageScope.PROFILE), undefined);
+		previous.dispose();
+		first.dispose();
+		other.dispose();
+
+		const restored = createInput('q_first');
+		const second = createInput('q_other');
+		connections.rows = [offline('p_a'), offline('p_b'), offline('p_off')];
+		connections.runtimeState = { generation: 2, status: 'starting' };
+		await startWorkspace(storage, [restored, second, createInput('q_first')]);
+		assert.deepStrictEqual(connections.calls, []);
+		connections.setRuntime({ generation: 2, status: 'ready' });
+		await timeout(0);
+		assert.deepStrictEqual(connections.calls, ['connect:p_a', 'connect:p_b']);
+		assert.strictEqual(restored.getContext().sessionId, 's_1');
+		assert.strictEqual(second.getContext().sessionId, 's_1');
+		assert.strictEqual(second.getContext().runtimeGeneration, 2);
+		await connections.disconnect('p_a');
+		await connections.disconnect('p_b');
+		await storage.flush();
+		assert.strictEqual(storage.get(workspaceKey, StorageScope.WORKSPACE), undefined);
+		connections.setRuntime({ generation: 3, status: 'ready' });
+		assert.strictEqual(connections.calls.length, 4);
+	});
+
+	test('closed tabs, a missing profile and a failed reconnect cannot bind to another live database', async () => {
+		const storage = store.add(new InMemoryStorageService());
+		const inputs = ['missing', 'failed', 'ok'].map(id => createInput(id));
+		storage.store(workspaceKey, {
+			profiles: ['missing', 'failed', 'ok'],
+			bindings: Object.fromEntries(inputs.map(input => [input.resource.toString(), input.queryId]))
+		}, StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		connections.rows = [offline('failed'), offline('ok')];
+		const connect = connections.connect.bind(connections);
+		connections.connect = async id => {
+			if (id === 'failed') {
+				connections.setRow({ ...offline(id), status: 'error', error: { message: 'file unavailable' } });
+			} else {
+				await connect(id);
+			}
+		};
+		await startWorkspace(storage, inputs);
+		assert.deepStrictEqual(inputs.map(tab => tab.getContext().profileId), [undefined, undefined, 'ok']);
+		assert.deepStrictEqual(connections.calls, ['connect:ok']);
+		inputs[2].dispose();
+		assert.strictEqual(createInput('ok').getContext().profileId, undefined);
+	});
+
+	test('switching manually and closing tabs take precedence over a delayed reconnect', async () => {
+		const storage = store.add(new InMemoryStorageService());
+		const switched = createInput('switch');
+		const closed = createInput('close');
+		storage.store(workspaceKey, {
+			profiles: ['p_a'],
+			bindings: { [switched.resource.toString()]: 'p_a', [closed.resource.toString()]: 'p_a' }
+		}, StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		connections.rows = [offline('p_a'), offline('p_b')];
+		const a = new DeferredPromise<void>();
+		const b = new DeferredPromise<void>();
+		const connect = connections.connect.bind(connections);
+		connections.connect = async id => {
+			await (id === 'p_a' ? a : b).p;
+			await connect(id);
+		};
+		await startWorkspace(storage, [switched, closed]);
+		const manual = contextService.bind(switched.getContext(), 'p_b');
+		closed.dispose();
+		const replacement = createInput('close');
+		await a.complete();
+		await timeout(0);
+		assert.strictEqual(switched.getContext().profileId, undefined);
+		assert.strictEqual(replacement.getContext().profileId, undefined);
+		await b.complete();
+		assert.ok((await manual).ok);
+		assert.strictEqual(switched.getContext().profileId, 'p_b');
+	});
+
+	test('a pending startup reconnect cannot reopen a manually disconnected database or run after disposal', async () => {
+		const storage = store.add(new InMemoryStorageService());
+		storage.store(workspaceKey, { profiles: ['p_a'], bindings: {} }, StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		connections.rows = [offline('p_a')];
+		connections.runtimeState = { generation: 0, status: 'starting' };
+		const workspace = await startWorkspace(storage, []);
+		await connections.connect('p_a');
+		await connections.disconnect('p_a');
+		connections.setRuntime({ generation: 1, status: 'ready' });
+		assert.deepStrictEqual(connections.calls, ['connect:p_a', 'disconnect:p_a']);
+		workspace.dispose();
+		connections.runtimeState = { generation: 1, status: 'starting' };
+		const closed = await startWorkspace(storage, []);
+		closed.dispose();
+		connections.setRuntime({ generation: 2, status: 'ready' });
+		assert.deepStrictEqual(connections.calls, ['connect:p_a', 'disconnect:p_a']);
+	});
 
 	test('the serializer stores the query id only, never the text, a session, path or credential', () => {
 		connections.rows = [connectedRow('p_a', 's_a', '/home/alice/private.sqlite')];

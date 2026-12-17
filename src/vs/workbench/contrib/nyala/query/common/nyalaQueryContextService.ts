@@ -94,7 +94,7 @@ export class NyalaQueryContextService extends Disposable implements INyalaQueryC
 		this._onDidRelease.fire(queryId);
 	}
 
-	async bind(context: NyalaQueryContext, profileId: string): Promise<INyalaQueryBindingResult> {
+	async bind(context: NyalaQueryContext, profileId: string, source: 'user' | 'restore' = 'user'): Promise<INyalaQueryBindingResult> {
 		// Only a context this service owns may be bound through it; a stray object could otherwise
 		// hold a handle nobody reconciles.
 		if (this.contexts.get(context.queryId) !== context) {
@@ -106,6 +106,13 @@ export class NyalaQueryContextService extends Disposable implements INyalaQueryC
 			// A profile that does not exist is a bad request, not a reason to disturb a working
 			// binding: nothing has been switched away from yet.
 			return { ok: false, message: localize('nyala.query.bind.unknownProfile', 'That connection does not exist.') };
+		}
+
+		// Startup may only adopt a freshly opened session for an untouched tab. Even a
+		// manual choice still waiting for its own connection takes precedence.
+		if (source === 'restore' && (this.intents.has(context.queryId) || context.isBound ||
+			context.unboundReason !== 'never-bound' || row.status !== 'connected' || !row.handle)) {
+			return { ok: false, message: supersededMessage() };
 		}
 
 		const want = this.claimIntent(context);

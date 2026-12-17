@@ -42,6 +42,7 @@ import { INyalaQueryDocumentService, NyalaQueryDocumentService } from '../common
 import { NyalaQueryEditorInput } from '../common/nyalaQueryEditorInput.js';
 import { NYALA_QUERY_SCHEME, nyalaQueryResource, queryIdOf } from '../common/nyalaQueryResource.js';
 import { NyalaQueryEditorPane } from './nyalaQueryEditorPane.js';
+import { NyalaWorkspaceConnections } from './nyalaWorkspaceConnections.js';
 // The execution commands register themselves; this import keeps them in the same contribution.
 import './nyalaQueryDrafts.contribution.js';
 import './nyalaQueryExecution.contribution.js';
@@ -53,6 +54,7 @@ export const NYALA_CHANGE_CONNECTION_COMMAND_ID = 'nyala.query.changeConnection'
 
 registerSingleton(INyalaQueryContextService, NyalaQueryContextService, InstantiationType.Delayed);
 registerSingleton(INyalaQueryDocumentService, NyalaQueryDocumentService, InstantiationType.Delayed);
+registerWorkbenchContribution2(NyalaWorkspaceConnections.ID, NyalaWorkspaceConnections, WorkbenchPhase.AfterRestored);
 
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(
 	EditorPaneDescriptor.create(

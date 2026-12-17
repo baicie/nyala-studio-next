@@ -566,7 +566,7 @@ async function main(): Promise<void> {
 
 	const user = join(evidenceDir, 'user-data', 'User');
 	mkdirSync(user, { recursive: true });
-	writeFileSync(join(user, 'settings.json'), JSON.stringify({ 'files.simpleDialog.enable': true, 'window.dialogStyle': 'custom', 'window.menuStyle': 'custom', 'workbench.secondarySideBar.defaultVisibility': 'hidden', 'chat.disableAIFeatures': true }));
+	writeFileSync(join(user, 'settings.json'), JSON.stringify({ 'files.simpleDialog.enable': true, 'window.dialogStyle': 'custom', 'window.menuStyle': 'custom', 'workbench.secondarySideBar.defaultVisibility': 'hidden' }));
 	const launcher = launch();
 	let browser: Browser | undefined;
 	try {
@@ -844,6 +844,8 @@ async function main(): Promise<void> {
 
 		await step('N-201 Reconnect A to its expanded table and select a column', async page => {
 			await pickTreeAction(page, basename(databaseA), 'Connect');
+			await connectionRow(page, 'label');
+			await selectConnection(page, basename(databaseA));
 			await (await connectionRow(page, 'label')).locator('.label-name').click();
 			return 'source_marker expanded without clicking any twisties, label selected';
 		});
@@ -888,11 +890,15 @@ async function main(): Promise<void> {
 		const editorLines = page.locator('.part.editor .monaco-editor:visible .view-line');
 		const visibleSql = async () => (await editorLines.allTextContents()).join('\n').replaceAll('\u00a0', ' ');
 		const restoredTabs = ['copy.sql', basename(sqlPath), 'source_marker.sql', 'Query 1', 'Query 2'];
-		await step('N-206 restore saved SQL tabs in order without connecting or executing', async page => {
+		await step('N-206 restore SQL tabs and their own connections without executing', async page => {
 			await reloadWindow(page);
 			await checkQueryTabs(page, restoredTabs);
-			const contexts = await api<ISmokeContext[]>(page, 'contexts');
-			check(contexts.every(context => !context.canExecute && !context.profileId), 'a restored tab retained its connection');
+			const contexts = await until('A and B query bindings after reload', async () => {
+				const tabs = await api<ISmokeContext[]>(page, 'contexts');
+				return tabs.some(c => c.title.startsWith('copy.sql') && c.connectionName === basename(databaseA) && c.canExecute) &&
+					tabs.some(c => c.title.startsWith(basename(sqlPath)) && c.connectionName === basename(databaseB) && c.canExecute) ? tabs : undefined;
+			}, 15_000);
+			check(contexts.filter(c => c.profileId || c.canExecute).length === 2, 'unexpected binding on a tab unbound before reload');
 			check(!(await api<ISmokeExecution[]>(page, 'executions')).length, 'restoring a file ran a query');
 			await page.locator('.part.editor .tab .label-name').filter({ hasText: basename(sqlPath) }).click();
 			await until('restored SQL text', async () => await visibleSql() === savedSql, 10_000);
@@ -901,7 +907,7 @@ async function main(): Promise<void> {
 			return 'three saved files and two untitled tabs, SQL restored before Open File';
 		});
 
-		await step('N-201 A2 Reload restores the tree only after manual reconnect', async page => {
+		await step('N-201 A2 Reload restores active connections, tree and column selection', async page => {
 			await checkActivityBar(page);
 			const activity = page.locator('.part.activitybar .action-item a.action-label[aria-label^="Nyala Connections"]');
 			if (await activity.getAttribute('aria-selected') !== 'true' && !await page.locator('.nyala-connections-empty').isVisible() && !await page.locator(TREE).isVisible()) {
@@ -910,13 +916,11 @@ async function main(): Promise<void> {
 			const profile = await connectionRow(page, basename(databaseA));
 			check(await profile.getAttribute('aria-expanded') === 'true', 'profile expansion was lost on reload');
 			const connections = await api<ISmokeConnection[]>(page, 'connections');
-			check(connections.length === 2 && connections.every(item => item.status === 'disconnected' && !item.tables.length), 'reload opened a session or loaded a catalog');
-			await pickTreeAction(page, basename(databaseA), 'Connect');
+			check(connections.length === 2 && connections.every(item => item.status === 'connected' && item.tables.includes('source_marker')), 'missing reconnected catalog');
 			await until('previously selected column', async () =>
 				(await texts(page, `${TREE_ROW}.selected .label-name`)).some(name => name.trim() === 'label'), 10_000);
-			check((await api<ISmokeConnection[]>(page, 'connections')).some(item => item.displayName === basename(databaseB) && item.status === 'disconnected'), 'B reconnected unexpectedly');
 			await page.screenshot({ path: join(evidenceDir, 'screenshots', 'tree-restored.png'), scale: 'css', animations: 'disabled' });
-			return 'both profiles offline on reload, A restored through the selected column, B stayed offline';
+			return 'both profiles reconnected, A restored through the selected column';
 		});
 
 		await step('Reload defaults to Nyala Runtime after viewing Window', async page => {
@@ -925,21 +929,24 @@ async function main(): Promise<void> {
 			return 'the Output label and editor both point to the runtime log';
 		});
 
-		await step('N-206 reopen SQL unbound and execute only after explicitly choosing A', async page => {
+		await step('N-206 restore B, execute on B and switch to A', async page => {
 			await chooseSqlFile(page, 'o', sqlPath);
 			await checkQueryTabs(page, restoredTabs);
 			const reopened = await until('the saved local query to open', async () =>
 				(await api<ISmokeContext[]>(page, 'contexts')).find(c => c.title.startsWith(basename(sqlPath))), 10_000);
-			check(!reopened.canExecute && !reopened.profileId && reopened.queryId !== queryB, 'reopened with stale query identity or connection');
+			check(reopened.canExecute && reopened.connectionName === basename(databaseB) && reopened.queryId !== queryB, 'missing restored binding to B');
 			check((await api<ISmokeExecution[]>(page, 'executions')).length === 0, 'opening SQL ran a query');
-			await selectConnection(page, basename(databaseA));
-			check((await api<ISmokeExecution[]>(page, 'executions')).length === 0, 'binding the file ran a query');
 			await focusEditor(page);
-			const result = await executeAndWait(page, reopened.queryId, undefined, `${modifier}+Enter`);
+			const restored = await executeAndWait(page, reopened.queryId, undefined, `${modifier}+Enter`);
+			check(restored.profileName === basename(databaseB), 'restored query used the wrong database');
+			await expectResult(page, 'label', 'B');
+			await selectConnection(page, basename(databaseA));
+			await focusEditor(page);
+			const result = await executeAndWait(page, reopened.queryId, restored.requestId, `${modifier}+Enter`);
 			check(result.sql === savedSql && result.profileName === basename(databaseA), 'wrong reopened SQL or database');
 			await expectResult(page, 'label', 'A');
 			await page.screenshot({ path: join(evidenceDir, 'screenshots', 'save-query.png'), scale: 'css', animations: 'disabled' });
-			return 'file saved on B reopened without a binding, explicit query returned A';
+			return 'restored file returned B, manual switch returned A';
 		});
 
 		await step('N-206 cancel closing an edited SQL file, then save on close', async page => {
@@ -962,7 +969,9 @@ async function main(): Promise<void> {
 		const draftFiles = () => readdirSync(user, { recursive: true, encoding: 'utf8' })
 			.filter(path => path.includes('nyala-query-drafts') && path.endsWith('.json')).map(path => join(user, path));
 		const draftText = 'SELECT \'草稿\' AS note;';
-		await step('N-206 opt in, flush on reload and restore unbound without running SQL', async page => {
+		await step('N-206 restore a draft on A, keep B disconnected and run no SQL', async page => {
+			await pickTreeAction(page, basename(databaseB), 'Disconnect');
+			await until('explicit disconnect of B', async () => (await api<ISmokeConnection[]>(page, 'connections')).some(c => c.displayName === basename(databaseB) && c.status === 'disconnected'));
 			const queryId = await newQuery(page);
 			await selectConnection(page, basename(databaseA));
 			await replaceEditorText(page, 'SELECT 123;');
@@ -974,12 +983,13 @@ async function main(): Promise<void> {
 			await replaceEditorText(page, draftText);
 			await reloadWindow(page);
 			await until('restored draft text', async () => await visibleSql() === draftText, 10_000);
-			const restored = (await api<ISmokeContext[]>(page, 'contexts')).find(c => c.queryId === queryId);
-			check(restored && !restored.canExecute && !restored.profileId, 'restored a connection with the draft');
+			await until('restored draft binding to A', async () => (await api<ISmokeContext[]>(page, 'contexts')).some(c =>
+				c.queryId === queryId && c.canExecute && c.connectionName === basename(databaseA)), 15_000);
+			check((await api<ISmokeConnection[]>(page, 'connections')).some(c => c.displayName === basename(databaseB) && c.status === 'disconnected'), 'reconnected B after explicit disconnect');
 			check(!(await api<ISmokeExecution[]>(page, 'executions')).length, 'draft restoration executed SQL');
 			check(await page.locator('.part.editor .tab.active.dirty').isVisible(), 'recovered text must remain unsaved');
 			await page.screenshot({ path: join(evidenceDir, 'screenshots', 'draft-restored.png'), scale: 'css', animations: 'disabled' });
-			return 'disabled by default, latest SQL restored dirty with no binding or executions';
+			return 'latest draft restored dirty on A, B stayed offline, zero executions';
 		});
 
 		await step('N-206 clear drafts without changing the editor or saved files', async page => {

@@ -10,11 +10,8 @@ import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.j
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
-import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
-import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { INyalaQueryDocumentService } from '../common/nyalaQueryDocumentService.js';
 import { NYALA_RESTORE_DRAFTS } from '../common/nyalaQueryDrafts.js';
-import { nyalaQueryResource } from '../common/nyalaQueryResource.js';
 
 Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
 	id: 'nyala',
@@ -25,31 +22,10 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: false,
 			scope: ConfigurationScope.MACHINE,
 			ignoreSync: true,
-			description: localize('nyala.query.restoreDrafts', 'Save untitled SQL queries in plain text on this computer and restore them when you reopen the same workspace. SQL may contain sensitive data. Restoring a draft never connects or runs SQL. Turning this off clears drafts in open workspaces.'),
+			description: localize('nyala.query.restoreDrafts', 'Save untitled SQL queries in plain text on this computer and restore them when you reopen the same workspace. SQL may contain sensitive data. The workspace can reconnect previously active databases. No SQL runs automatically. Turning this off clears drafts in open workspaces.'),
 		},
 	},
 });
-
-class NyalaQueryDraftRestoreContribution implements IWorkbenchContribution {
-	static readonly ID = 'workbench.contrib.nyalaQueryDraftRestore';
-
-	constructor(
-		@INyalaQueryDocumentService documents: INyalaQueryDocumentService,
-		@IEditorService editors: IEditorService,
-	) {
-		void documents.drafts.restore(async queryId => {
-			if (!documents.peek(queryId)) {
-				await editors.openEditor({
-					resource: nyalaQueryResource(queryId),
-					options: { pinned: true, inactive: !!editors.activeEditor, preserveFocus: true }
-				});
-			}
-			return documents.peek(queryId);
-		});
-	}
-}
-
-registerWorkbenchContribution2(NyalaQueryDraftRestoreContribution.ID, NyalaQueryDraftRestoreContribution, WorkbenchPhase.AfterRestored);
 
 registerAction2(class extends Action2 {
 	constructor() {

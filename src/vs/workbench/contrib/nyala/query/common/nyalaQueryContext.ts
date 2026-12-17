@@ -263,8 +263,9 @@ export interface INyalaQueryContextService {
 	/**
 	 * Binds one tab to one profile. Connects the profile first when it has no session, adopts the
 	 * session when it already has one, and never touches another tab's context.
+	 * Workspace restoration may only adopt an existing session for an untouched tab.
 	 */
-	bind(context: NyalaQueryContext, profileId: string): Promise<INyalaQueryBindingResult>;
+	bind(context: NyalaQueryContext, profileId: string, source?: 'user' | 'restore'): Promise<INyalaQueryBindingResult>;
 
 	/** The live runtime state, so a tab can decide whether it may execute. */
 	readonly runtimeState: INyalaRuntimeState;

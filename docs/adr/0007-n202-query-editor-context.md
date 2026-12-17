@@ -49,7 +49,7 @@ QueryEditorInput (queryId) --acquire()--> NyalaQueryDocument (one per query)
 - 打开时 `IEditorResolverService` 以 `RegisteredEditorPriority.exclusive` 注册 `nyala-query://local/**`，`createEditorInput` 只从 URI 里取 `queryId`，别的一律不接受。
 - 显示名由窗口内的 `NyalaQueryDocumentService` 在创建共享文档时分配。空白查询使用递增编号，生成 SELECT 时通过编辑器的 `label` 传入表名或视图名。名称冲突时跳过已用编号或追加数字后缀，分屏复用同一名称。显示名与 SQL 均不进入 URI 或序列化布局，重载后恢复的空白查询重新编号。
 
-### 3. 绑定是显式动作，失效是单向的
+### 3. 绑定指定的连接及其失效条件
 
 - 修改当前标签页的目标时，用 `Nyala: Change Query Connection` 选中 Profile，再调用 `INyalaQueryContextService.bind(context, profileId)`。工具栏和命令面板的空白查询仍从未绑定状态开始。
 - 从连接树右键选 `New Query` 或 `Generate SELECT` 时，用户已指定行所属的 Profile。新标签页打开后，核对返回的 Input 与新生成的 queryId，只绑定这个 Input。已有标签页保持原绑定。生成 SELECT 只填充编辑器，对象名按 SQLite 的双引号规则转义，执行仍需用户明确触发。
@@ -102,7 +102,7 @@ QueryEditorInput (queryId) --acquire()--> NyalaQueryDocument (one per query)
 - 取消选址、拒绝覆盖或写入失败保留原文件关联、修改、查询身份和连接。关闭标签、重载或退出时，工作台提供保存、放弃和取消选项。退出按共享文档去重，取消或保存失败会中止退出。
 - `*.sql` 的本地文件默认通过查询编辑器打开，仍可用 Open With 选择普通编辑器。窗口内再次打开同一文件复用现有文档。最后一个引用释放后再打开会读盘并创建全新未绑定的查询，不连接数据库，也不执行。
 - 2026-12-17 起，已保存标签按原生分组和顺序在本机布局中记录 `{ file }`，值为本地 SQL 文件 URI。显式关闭的标签留在布局之外。首次升级若旧版没有记录路径，需要用 ⌘O 打开一次。
-- 反序列化只接受本地 `.sql` 文件，不使用网络主机、查询参数、片段或任意协议。以新查询身份预留路径，分屏与重复打开共享文档。首次激活时通过 `ITextFileService` 读盘，恢复编码、版本和干净状态。未成功读取前拒绝保存，避免用空内容覆盖原文件。恢复不会连接或执行。
+- 反序列化只接受本地 `.sql` 文件，不使用网络主机、查询参数、片段或任意协议。以新查询身份预留路径，分屏与重复打开共享文档。首次激活时通过 `ITextFileService` 读盘，恢复编码、版本和干净状态。未成功读取前拒绝保存，避免用空内容覆盖原文件。反序列化本身不会连接或执行。工作区恢复见 §8。
 
 #### macOS 最后一个窗口
 
@@ -111,9 +111,16 @@ QueryEditorInput (queryId) --acquire()--> NyalaQueryDocument (one per query)
 ### 7. N-206 可选本地草稿
 
 - `nyala.query.restoreDrafts` 默认关闭。采用机器级设置，不随项目配置或设置同步启用。启用后按工作区保存未关联文件的查询，SQL 以明文保存在本机。详见[存储规则](../nyala-kickoff/docs/14-storage.md)。
-- `NyalaQueryDocumentService` 管理草稿生命周期，分屏沿用同一文档。布局还原后按查询 ID 填充未修改、未绑定的空文档。异常退出时布局可能还没记下该标签，这时通过原生编辑器服务补开。恢复的正文标为未保存，不自动绑定或执行。
+- `NyalaQueryDocumentService` 管理草稿生命周期，分屏沿用同一文档。布局还原后按查询 ID 填充未修改、未绑定的空文档。异常退出时布局可能还没记下该标签，这时通过原生编辑器服务补开。恢复的正文标为未保存。绑定在恢复草稿后处理，不自动执行。
 - 正常退出或重载前等待写入完成。只有当前版本已安全落盘的草稿可以跳过退出保存提示。清空后、写入失败或正在编辑已有文件时仍需确认。单独关闭修改过的标签始终确认，放弃后删除该草稿。
 - 没有打开文件夹时，工作台依靠备份判断异常退出后要恢复哪些窗口。在原生备份服务中为有草稿的空窗口保留无正文的 `nyala-drafts:/window` 标记，避免丢失工作区 ID。最后一份草稿移除时删除标记。
+
+### 8. 工作区自动重连与标签绑定（2026-12-17）
+
+- 工作台保存状态时，`NyalaWorkspaceConnections` 保存已连接的 Profile ID 和仍打开的标签所选 Profile ID，范围见[本机工作区存储](../nyala-kickoff/docs/14-storage.md)。用户断开后，不再记录该库。没有标签的活动库也会重连。
+- 重新启动、重载窗口或重开同一工作区时，先确定布局中已有的查询，填充可选草稿。运行时就绪后，每个仍存在的活动 Profile 只调用一次原有的 `connect`，沿用 Rust 只读连接流程。在启动过程中用户操作过的连接行优先。
+- 每次连接成功后，`bind(context, profileId, 'restore')` 只给未被用户操作的原始上下文绑定当前有效的新会话。已保存的文件按本地文件 URI 匹配，未保存的查询按查询 URI 匹配，分屏共享。关闭后新开的标签、仅从草稿捞回的正文和未绑定的标签不推断目标。
+- 文件丢失或连接失败时，对应 SQL 标签保留并显示未绑定，其他库独立恢复。启动恢复只尝试一次。运行期间断开、换代和手动换库仍遵循 §3。恢复不重放 SQL、事务或结果。
 
 ## 未采纳的替代方案
 
@@ -126,7 +133,7 @@ QueryEditorInput (queryId) --acquire()--> NyalaQueryDocument (one per query)
 ## 后果与限制
 
 - 正面：两个标签页的执行目标在类型上就是两个对象；URI 无敏感信息；runtime 换代与连接断开都会让标签页显式变为未绑定；编辑器是原生标签页，Split、分组、恢复、关闭确认都走工作台既有行为。
-- 从工具栏新建的查询和从文件重开的查询都需通过 `Change Query Connection` 选库。同一标签保存或另存后保留原来的绑定。
+- 从工具栏新建的查询和手动重新打开的已关闭文件需通过 `Change Query Connection` 选库。同一标签保存或另存后保留原来的绑定。
 - 已经关联文件的编辑需显式保存。无文件的查询可以按 §7 启用草稿恢复。
 
 ## 验证
