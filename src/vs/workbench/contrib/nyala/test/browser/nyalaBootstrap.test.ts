@@ -18,7 +18,7 @@ import { CommandsRegistry } from '../../../../../platform/commands/common/comman
 import { INotificationService, NotificationMessage } from '../../../../../platform/notification/common/notification.js';
 import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
-import { InMemoryStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
+import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { ActivitybarPart } from '../../../../browser/parts/activitybar/activitybarPart.js';
 import { AccountsActivityActionViewItem, isAccountsActionVisible } from '../../../../browser/parts/globalCompositeBar.js';
 import { getPinnedViewContainers } from '../../../../browser/parts/paneCompositeBar.js';
@@ -219,6 +219,11 @@ async function whenRows(container: HTMLElement, expected: number): Promise<void>
 	} finally {
 		disposables.dispose();
 	}
+}
+
+// Rows render before updateChildren resolves and restores selection and scroll.
+function afterTreeUpdate(): Promise<void> {
+	return new Promise(resolve => mainWindow.requestAnimationFrame(() => resolve()));
 }
 
 suite('Nyala panel defaults', () => {
@@ -675,6 +680,131 @@ suite('Nyala bootstrap contribution', () => {
 		await new Promise(resolve => setTimeout(resolve, 20));
 
 		assert.strictEqual(empty.style.display, '', 'a change after dispose does not reach the disposed view');
+	});
+
+	test('restores the tree only after manual reconnect and only describes expanded tables', async () => {
+		const storage = store.add(new InMemoryStorageService());
+		const connections = store.add(new FakeConnectionService());
+		const services = createWindowServices(connections, service => service.stub(IStorageService, storage));
+		const connected = profileState('connected', { handle: HANDLE });
+		connections.rows = [connected];
+		connections.catalogs.set('p_1', { tables: ['customers', 'unopened'], views: ['recent'], indexes: [] });
+		const first = renderConnectionsView(services);
+		await whenRows(first.container, 1);
+		for (const [index, count] of [[0, 4], [1, 6], [2, 7]]) {
+			first.container.querySelectorAll<HTMLElement>('.monaco-list-row .monaco-tl-twistie')[index].click();
+			await whenRows(first.container, count);
+		}
+		first.container.querySelectorAll<HTMLElement>('.monaco-list-row .label-name')[3].click();
+		assert.strictEqual(first.container.querySelector('.monaco-list-row.selected .label-name')?.textContent, 'id');
+		await storage.flush();
+		const raw = storage.get('nyala.connections.tree.v1', StorageScope.WORKSPACE);
+		assert.ok(raw);
+		assert.ok(!raw.includes('/tmp/') && !raw.includes('s_1') && !raw.includes('unopened'));
+		assert.strictEqual(storage.get('nyala.connections.tree.v1', StorageScope.PROFILE), undefined);
+		first.view.dispose();
+
+		connections.calls.length = 0;
+		connections.rows = [profileState('disconnected')];
+		const second = renderConnectionsView(services);
+		await whenRows(second.container, 2);
+		assert.deepStrictEqual(renderedRows(second.container).map(row => row.name), ['demo.sqlite', 'Not connected']);
+		assert.deepStrictEqual(connections.calls, ['refreshRuntime']);
+		await storage.flush();
+		connections.setRows([profileState('connecting')]);
+		connections.setRows([connected]);
+		await whenRows(second.container, 7);
+		await afterTreeUpdate();
+		assert.strictEqual(second.container.querySelector('.monaco-list-row.selected .label-name')?.textContent, 'id');
+		assert.deepStrictEqual(connections.calls, ['refreshRuntime', 'describe:customers']);
+	});
+
+	test('a collapsed group stays closed without fetching its previously expanded table', async () => {
+		const storage = store.add(new InMemoryStorageService());
+		const key = 'nyala.connections.tree.v1';
+		storage.store(key, { expanded: ['p_1', 'p_1:tables', 'p_1:tables:customers'] }, StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		const connections = store.add(new FakeConnectionService());
+		connections.rows = [profileState('connected', { handle: HANDLE })];
+		connections.catalogs.set('p_1', { tables: ['customers'], views: [], indexes: [] });
+		const services = createWindowServices(connections, service => service.stub(IStorageService, storage));
+		const first = renderConnectionsView(services);
+		await afterTreeUpdate();
+		assert.strictEqual(renderedRows(first.container).length, 6);
+		first.container.querySelectorAll<HTMLElement>('.monaco-list-row .monaco-tl-twistie')[1].click();
+		await afterTreeUpdate();
+		assert.strictEqual(renderedRows(first.container).length, 4);
+		first.view.dispose();
+		connections.calls.length = 0;
+		const second = renderConnectionsView(services);
+		await afterTreeUpdate();
+		assert.strictEqual(renderedRows(second.container).length, 4);
+		assert.deepStrictEqual(connections.calls, ['refreshRuntime']);
+		second.container.querySelectorAll<HTMLElement>('.monaco-list-row .monaco-tl-twistie')[1].click();
+		await afterTreeUpdate();
+		assert.strictEqual(renderedRows(second.container).length, 6);
+		assert.deepStrictEqual(connections.calls, ['refreshRuntime', 'describe:customers']);
+	});
+
+	test('object and column identities survive ordinal changes and cannot overlap', async () => {
+		const connections = store.add(new FakeConnectionService());
+		connections.rows = [profileState('connected', { handle: HANDLE })];
+		connections.catalogs.set('p_1', { tables: ['accounts', 'accounts:0'], views: [], indexes: [] });
+		const source = createDataSource(connections);
+		const [profile] = await source.getChildren(connections);
+		const [tables] = await source.getChildren(profile);
+		const [accounts, other] = await source.getChildren(tables);
+		const [id] = await source.getChildren(accounts);
+		assert.notStrictEqual(id.id, other.id);
+		connections.describe = async () => ({ columns: [{ ordinal: 4, name: 'id', nativeType: 'INTEGER', nullable: false }] });
+		connections.catalogs.set('p_1', { tables: ['accounts', 'accounts:0'], views: [], indexes: [] });
+		assert.strictEqual((await source.getChildren(accounts))[0].id, id.id);
+	});
+
+	test('anchors a long tree to the same row after reconnect, even when new tables sort first', async () => {
+		const storage: IStorageService = store.add(new InMemoryStorageService());
+		const key = 'nyala.connections.tree.v1';
+		const scroll = { id: 'p_1:tables:table_42', offset: 7 };
+		storage.store(key, { expanded: ['p_1', 'p_1:tables'], selection: 'p_1:tables:table_45', scroll }, StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		const connections = store.add(new FakeConnectionService());
+		connections.rows = [profileState('disconnected')];
+		const services = createWindowServices(connections, service => service.stub(IStorageService, storage));
+		const { container } = renderConnectionsView(services);
+		await whenRows(container, 2);
+		await storage.flush();
+		assert.deepStrictEqual(storage.getObject<{ scroll: unknown }>(key, StorageScope.WORKSPACE)?.scroll, scroll);
+		const tables = Array.from({ length: 80 }, (_, i) => 'table_' + i);
+		connections.catalogs.set('p_1', { tables, views: [], indexes: [] });
+		connections.setRows([profileState('connected', { handle: HANDLE })]);
+		await afterTreeUpdate();
+		assert.strictEqual(container.querySelector('.monaco-list-row.selected .label-name')?.textContent, 'table_45');
+		connections.catalogs.set('p_1', { tables: ['added', ...tables], views: [], indexes: [] });
+		connections.changes.fire();
+		await afterTreeUpdate();
+		await storage.flush();
+		assert.deepStrictEqual(storage.getObject<{ scroll: unknown }>(key, StorageScope.WORKSPACE)?.scroll, scroll);
+		assert.deepStrictEqual(connections.calls, ['refreshRuntime']);
+	});
+
+	test('refreshing a different profile reuses columns, and a deleted table is forgotten', async () => {
+		const storage = store.add(new InMemoryStorageService());
+		const key = 'nyala.connections.tree.v1';
+		storage.store(key, { expanded: ['p_1', 'p_1:tables', 'p_1:tables:customers'], selection: 'p_1:tables:customers:id' }, StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		const connections = store.add(new FakeConnectionService());
+		const connected = profileState('connected', { handle: HANDLE });
+		connections.rows = [connected];
+		connections.catalogs.set('p_1', { tables: ['customers'], views: [], indexes: [] });
+		const { container } = renderConnectionsView(createWindowServices(connections, service => service.stub(IStorageService, storage)));
+		await whenRows(container, 6);
+		const other = profileState('disconnected', { profile: { ...connected.profile, profileId: 'p_2' } });
+		connections.setRows([connected, other]);
+		await whenRows(container, 7);
+		assert.deepStrictEqual(connections.calls, ['refreshRuntime', 'describe:customers']);
+		connections.catalogs.set('p_1', { tables: [], views: [], indexes: [] });
+		connections.changes.fire();
+		await whenRows(container, 5);
+		await afterTreeUpdate();
+		await storage.flush();
+		assert.ok(!storage.get(key, StorageScope.WORKSPACE)?.includes('customers'));
 	});
 
 	test('reloading the window disposes the tree and the next window builds a fresh one', async () => {

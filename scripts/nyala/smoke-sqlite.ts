@@ -842,6 +842,12 @@ async function main(): Promise<void> {
 			return 'A disconnected, B connected';
 		});
 
+		await step('N-201 Reconnect A to its expanded table and select a column', async page => {
+			await pickTreeAction(page, basename(databaseA), 'Connect');
+			await (await connectionRow(page, 'label')).locator('.label-name').click();
+			return 'source_marker expanded without clicking any twisties, label selected';
+		});
+
 		await step('Output defaults to Nyala Runtime and keeps all logs accessible', async page => {
 			const tabs = page.locator('.part.panel > .title .composite-bar .action-label:visible');
 			await tabs.filter({ hasText: /^Output$/ }).click({ timeout: 5_000 });
@@ -895,16 +901,22 @@ async function main(): Promise<void> {
 			return 'three saved files and two untitled tabs, SQL restored before Open File';
 		});
 
-		await step('A2 Reload restores profiles and the tree reconnects', async page => {
+		await step('N-201 A2 Reload restores the tree only after manual reconnect', async page => {
 			await checkActivityBar(page);
 			const activity = page.locator('.part.activitybar .action-item a.action-label[aria-label^="Nyala Connections"]');
 			if (await activity.getAttribute('aria-selected') !== 'true' && !await page.locator('.nyala-connections-empty').isVisible() && !await page.locator(TREE).isVisible()) {
 				await activity.click();
 			}
+			const profile = await connectionRow(page, basename(databaseA));
+			check(await profile.getAttribute('aria-expanded') === 'true', 'profile expansion was lost on reload');
+			const connections = await api<ISmokeConnection[]>(page, 'connections');
+			check(connections.length === 2 && connections.every(item => item.status === 'disconnected' && !item.tables.length), 'reload opened a session or loaded a catalog');
 			await pickTreeAction(page, basename(databaseA), 'Connect');
-			await until(`'${basename(databaseA)}' to reconnect`, async () => (await api<ISmokeConnection[]>(page, 'connections')).some(connection => connection.displayName === basename(databaseA) && connection.status === 'connected'), 30_000);
-			const tree = await expandConnectionTree(page, basename(databaseA));
-			return `reloaded profile reconnected; ${tree}`;
+			await until('previously selected column', async () =>
+				(await texts(page, `${TREE_ROW}.selected .label-name`)).some(name => name.trim() === 'label'), 10_000);
+			check((await api<ISmokeConnection[]>(page, 'connections')).some(item => item.displayName === basename(databaseB) && item.status === 'disconnected'), 'B reconnected unexpectedly');
+			await page.screenshot({ path: join(evidenceDir, 'screenshots', 'tree-restored.png'), scale: 'css', animations: 'disabled' });
+			return 'both profiles offline on reload, A restored through the selected column, B stayed offline';
 		});
 
 		await step('Reload defaults to Nyala Runtime after viewing Window', async page => {

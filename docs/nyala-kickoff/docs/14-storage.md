@@ -5,6 +5,7 @@
 | 内容 | 位置/机制 | 安全语义 |
 |---|---|---|
 | 窗口布局、Workbench UI | 原生 IStorageService | 保持 VS Code 默认行为 |
+| 连接树位置 | `IStorageService` 的 WORKSPACE / MACHINE | 仅本机当前工作区，按节点记忆，独立于 SQL 草稿设置 |
 | Nyala ConnectionProfile | Rust Local Store（可 SQLite） | 含非敏感字段与 secretRef |
 | Password/Token/Private Key | OS Keychain / Credential Manager 等 | 不保存在普通 SQLite/JSON |
 | SQL Draft | 带版本的本地草稿存储 | 可含敏感查询，应允许关闭保存/清空 |
@@ -15,6 +16,10 @@
 ## Profile 结构
 
 `profileId`, `displayName`, `driver`, `target`, `defaultDatabase`, `sslOptions`, `connectTimeoutMs`, `environmentTag`, `secretRef`, `createdAt`, `updatedAt`；任何原生完整 DSN 包含密码的情况需拆分并脱敏。
+
+## 连接树位置
+
+`nyala.connections.tree.v1` 保存展开节点 ID、选中节点 ID、视口顶部节点 ID 和行内像素偏移。ID 可能包含可还原的对象名和列名，按普通布局数据保存在本机。此键不存数据库路径、凭据、会话、SQL 文本、结果或目录快照。损坏的记录可忽略。恢复时不自动连接，详见 [ADR 0006](../../adr/0006-p2-workbench-runtime-bridge.md)。
 
 ## SQL 文件标签恢复
 

@@ -91,6 +91,16 @@ VSCODE_SKIP_PRELAUNCH=1 node --experimental-strip-types scripts/nyala/smoke-sqli
 
 **NOT RUN**　本轮仅在本机验证 SQLite。Windows、Linux、VoiceOver 人工验收、滚动帧率和长期堆分析留待后续。
 
+## N-201 连接树恢复
+
+2026-12-17 在 macOS arm64 验证。本机布局的范围见 [ADR 0006](../../adr/0006-p2-workbench-runtime-bridge.md)。
+
+| 场景 | 结果 |
+|---|---|
+| 构建与单元测试 | PASS，客户端增量构建，客户端和冒烟脚本类型检查，5 个 TypeScript 文件 lint，Nyala Chromium 264 项。覆盖手动连接后按需读列、折叠、名称冲突、列顺序变化、跨连接缓存隔离与已删除对象清理 |
+| 开发版 SQLite 双库 | PASS，隐藏窗口 30/30。断开后重连 A 自动展开表。选中列后重载，两个库均断开且无目录。右键连接 A 后回到选中的列，B 保持断开，全程未显示测试窗口或切到前台 |
+| 跨进程恢复 | PASS，隐藏开发实例使用独立测试配置，测试钩子启用正常磁盘存储。171 张表，选中第 49 号表的列后退出，新增一张排序靠前的表。重新启动后单击库名连接，顶部仍为 `table_043`，上边缘为 −16 px，选中列仍在 138 px。无自动查询，两个进程均未显示窗口或成为前台应用 |
+
 ## 连接树菜单与后台测试
 
 三个 `scripts/nyala/smoke-*.ts` 脚本默认通过 Code OSS 的 `--hidden-window` 与 `--extensionTestsPath` 进入隐藏测试模式。只有显式传入 `--show-window` 才显示测试窗口。测试使用独立目录和测试窗口内的输入事件。隐藏模式使用内存状态，重载覆盖同一进程内的恢复，跨进程持久化需另行验证。

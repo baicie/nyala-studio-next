@@ -18,6 +18,8 @@ Status Bar: Active Profile/DB/Schema · READ ONLY · Query State · Elapsed
 
 连接树右键菜单使用 Code OSS 原生菜单服务。空白处可以添加连接，连接行可以连接、断开、刷新、新建查询或复制名称与路径。表和视图可以生成 SELECT，索引和列可复制名称。所有操作都以右键指向的行所属连接为准。生成语句不触发执行。
 
+连接树按本机工作区自动记住展开的连接、分组和表或视图，以及选中行和滚动位置。重开工作台时，已展开的连接先显示断开状态。单击连接名或右键选择 Connect 后，恢复仍存在的节点。手动收起的分组保持收起。搜索和筛选条件不保存。
+
 ## 空状态
 
 - 初次启动：主要 CTA 为 `Create Connection`、`Open SQLite File`、`Open SQL File`；展示最近连接但不得暴露凭证。
