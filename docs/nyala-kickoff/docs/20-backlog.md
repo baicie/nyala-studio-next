@@ -7,7 +7,7 @@
 ### 当前轮 · SQLite 只读试用
 
 - [x] 在 macOS arm64 安装 `73f1f0ccd0a`。双库查询、翻页、取消、标签命名和重载已通过[本地验证](15-testing-performance.md)。
-- [x] **N-201 连接树恢复。** 在本机工作区记住展开项、选中项和滚动位置。重开后由用户连接，忽略已删除对象。见 [ADR 0006](../../adr/0006-p2-workbench-runtime-bridge.md) 和[测试矩阵](15-testing-performance.md)。
+- [x] **N-201 连接树恢复。** 已安装 macOS arm64 版 `e0eeaed1ccc`，安装后隐藏窗口 30/30。按本机工作区记住展开项、选中项和滚动位置。重开后由用户连接，忽略已删除对象。见 [ADR 0006](../../adr/0006-p2-workbench-runtime-bridge.md) 和[测试矩阵](15-testing-performance.md)。
 - [ ] 用日常 SQL 试用，记录连接目标、结果显示和取消操作中的问题。先修影响使用的缺陷，待使用者确认本轮结束。
 
 ### 上一轮 · N-206 手动保存 SQL
