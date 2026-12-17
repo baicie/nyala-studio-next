@@ -1,13 +1,14 @@
 # Nyala Studio · 项目进度快照
 
-## 2026-12-16 · macOS 本地试用
+## 2026-12-17 · macOS 本地试用
 
-**P2 正在试用 N-107 / N-205 大结果浏览。** 本机安装版为 `feat/sqlite-preview` 的 `b73b93850d9`，基于 Code OSS 1.151.0、Electron 和 Rust SQL 运行时。主线状态以 Git 和 PR 为准。
+**P2 正在试用大结果浏览和 SQL 文件恢复。** 本机安装版为 `feat/sqlite-preview` 的 `858a8c0f27a`，基于 Code OSS 1.151.0、Electron 和 Rust SQL 运行时。主线状态以 Git 和 PR 为准。
 
+- **PASS**　右键表或视图生成 `SELECT * FROM "对象名";`，等待手动执行。已保存的 SQL 与显式的 `LIMIT` 保持原文。关窗时仍打开的本地 SQL 文件随工作区恢复，激活标签时读盘，手动选库再执行。旧版未记录文件路径，升级后首次可按 ⌘O 打开一次。
 - **PASS**　SQLite 只读查询沿同一游标取数。向下滚动或按 `Next Page` 加载，`Stop Reading` 释放游标并保留当前窗口。可回看最近至多 4,000 行，宽行会受 16 MiB 估算预算限制。游标最长有效期 5 分钟，过期或需要重看更早的数据时手动重跑。见[十万行试用示例](../adr/0009-sqlite-preview.md#试用大结果)。
-- **PASS**　[验证记录](docs/15-testing-performance.md)包含 Rust 180 项、Nyala Chromium 256 项、开发版与签名包各 30 步、安装版 28 步，以及读锁到期释放。签名包在 10 万行 × 20 列和 100 列数据上均核对到最后一格。
+- **PASS**　[验证记录](docs/15-testing-performance.md)包含本轮 Chromium 259 项、开发版与安装版各 29 步、签名包表和视图各 1,201 行的滚动实测，以及隐藏开发实例的完整重启、模拟 Dock 重开、新建与关闭恢复测试。上轮十万行基准保留在同一文档。
 - **PASS**　保留[原项目图标](https://github.com/baicie/nyala-studio/tree/62583c2d4ed751d56702649f5e83f289071abae6/src-tauri/icons)。⌘S 保存 SQL，⇧⌘S 另存为，⌘O 重开后手动选库。可选本地草稿 `nyala.query.restoreDrafts` 默认关闭，恢复后不自动运行。
-- **待试用确认**　核对常用宽表的横向滚动、连续读取、停止与回看范围。后续见[路线图](docs/19-roadmap.md)和 [TODO](docs/20-backlog.md#todo)。
+- **待试用确认**　核对工作区文件恢复、右键生成语句、大结果读取和回看范围。后续见[路线图](docs/19-roadmap.md)和 [TODO](docs/20-backlog.md#todo)。
 
 ## 历史移交记录
 
