@@ -116,6 +116,7 @@ INSERT INTO completion_probe VALUES (1, upper('$s'));
 CREATE TABLE export_rows(n int PRIMARY KEY, note varchar(32) NOT NULL);
 SET SESSION cte_max_recursion_depth=5000;
 INSERT INTO export_rows WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<4501)
+-- Exercise a multibyte CSV field. allow-any-unicode-next-line
 SELECT n, CONCAT('=x,"雪"', CHAR(10), 'y') FROM seq;
 CREATE TABLE events(id bigint PRIMARY KEY, amount decimal(31,10) NOT NULL, born date NOT NULL, seen_at datetime NOT NULL, optional varchar(32), active boolean, payload varbinary(2));
 INSERT INTO events VALUES (9223372036854775807, 123456789012345678901.1234567890, '2024-02-29', '2024-02-29 09:30:00', NULL, TRUE, X'00FF');

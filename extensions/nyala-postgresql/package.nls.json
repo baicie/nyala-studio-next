@@ -1,4 +1,4 @@
 {
-  "displayName": "PostgreSQL for Nyala Studio",
-  "description": "Browse PostgreSQL schemas, tables, views and indexes and run read-only queries through the Nyala SQL runtime."
+	"displayName": "PostgreSQL for Nyala Studio",
+	"description": "Browse PostgreSQL schemas, tables, views and indexes and run read-only queries through the Nyala SQL runtime."
 }

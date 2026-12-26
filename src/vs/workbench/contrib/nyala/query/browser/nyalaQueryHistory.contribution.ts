@@ -28,7 +28,7 @@ export const NYALA_QUERY_HISTORY_PRIVACY_COMMAND_ID = 'nyala.query.historyPrivac
 export const NYALA_CLEAR_QUERY_HISTORY_COMMAND_ID = 'nyala.query.clearHistory';
 
 const modes = [
-	{ mode: 'off', label: localize('nyala.history.off', "Off"), detail: localize('nyala.history.offHint', "Stop recording and delete this workspace’s history, including favorites.") },
+	{ mode: 'off', label: localize('nyala.history.off', "Off"), detail: localize('nyala.history.offHint', "Stop recording and delete this workspace's history, including favorites.") },
 	{ mode: 'metadata', label: localize('nyala.history.metadata', "Metadata Only"), detail: localize('nyala.history.metadataHint', "Keep connection references, dates, duration, driver, mode and status. Remove saved SQL and fingerprints.") },
 	{ mode: 'redacted', label: localize('nyala.history.redacted', "Redacted SQL"), detail: localize('nyala.history.redactedHint', "Also keep redacted SQL and fingerprints. Database and object names may be sensitive.") }
 ] as const;

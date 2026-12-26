@@ -166,12 +166,14 @@ suite('Nyala – private query history', () => {
 		update(queue(), 'completed');
 		const good = history.entries[0];
 		history.dispose();
-		storage.store(key, { schemaVersion: 1, entries: [
-			{ ...good, id: generateUuid(), text: `SELECT 'private-secret'` },
-			{ ...good, id: generateUuid(), profileId: 'private-endpoint' },
-			{ ...good, id: generateUuid(), startedAt: Date.now() - 31 * 86400000 },
-			{ ...good, unexpected: 'private-data' }, good
-		] }, scope, StorageTarget.MACHINE);
+		storage.store(key, {
+			schemaVersion: 1, entries: [
+				{ ...good, id: generateUuid(), text: `SELECT 'private-secret'` },
+				{ ...good, id: generateUuid(), profileId: 'private-endpoint' },
+				{ ...good, id: generateUuid(), startedAt: Date.now() - 31 * 86400000 },
+				{ ...good, unexpected: 'private-data' }, good
+			]
+		}, scope, StorageTarget.MACHINE);
 		reopen();
 		assert.strictEqual(history.entries.length, 1);
 		assert.ok(!storage.get(key, scope)?.includes('private-'));

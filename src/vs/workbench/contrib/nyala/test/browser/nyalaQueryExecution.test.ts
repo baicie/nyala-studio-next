@@ -216,7 +216,7 @@ suite('Nyala query execution commands', () => {
 		};
 		await begin();
 		assert.deepStrictEqual([badge.hidden, badge.dataset.state, badge.textContent?.includes(input.getName()),
-			container.querySelector('.nyala-query-status-label')?.textContent], [false, 'active', true, 'p_a.sqlite']);
+		container.querySelector('.nyala-query-status-label')?.textContent], [false, 'active', true, 'p_a.sqlite']);
 		await runCommand(NYALA_EXECUTE_SCRIPT_COMMAND_ID);
 		assert.match(notifications.at(-1)!, /one read-only statement/);
 		const rollback = startCommand(NYALA_ROLLBACK_TRANSACTION_COMMAND_ID);

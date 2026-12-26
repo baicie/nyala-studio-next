@@ -260,9 +260,11 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 			return { ok: false, message: context.transactionIssue.message };
 		}
 		if (tx && (tx.ownerId !== context.ownerId || tx.state !== 'active' || !tx.transactionId || tx.binding !== context.binding)) {
-			return { ok: false, message: tx.state === 'rollback-only'
-				? localize('nyala.tx.rollbackOnly', "The transaction in {0} can only be rolled back. Use Nyala: Rollback Transaction.", tx.tabName)
-				: localize('nyala.tx.owned', "The transaction in {0} on {1} is using this connection.", tx.tabName, tx.binding.profileName) };
+			return {
+				ok: false, message: tx.state === 'rollback-only'
+					? localize('nyala.tx.rollbackOnly', "The transaction in {0} can only be rolled back. Use Nyala: Rollback Transaction.", tx.tabName)
+					: localize('nyala.tx.owned', "The transaction in {0} on {1} is using this connection.", tx.tabName, tx.binding.profileName)
+			};
 		}
 		if (tx && (mode === 'script' || mode === 'explain' || countStatements(sql, tx.binding.driver) !== 1)) {
 			return { ok: false, message: localize('nyala.tx.single', "Use Nyala: Execute to run one read-only statement at a time in a transaction.") };
