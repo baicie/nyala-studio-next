@@ -9,6 +9,7 @@ import { copyFileSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, 
 import { isAbsolute, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import product from '../../product.json' with { type: 'json' };
+import { checkPackageOutput } from './package-output.ts';
 import { describePackage, verifyInstalled, verifyReceipt, writeReceipt } from './windows-package.ts';
 
 const root = resolve(import.meta.dirname, '../..');
@@ -36,6 +37,7 @@ export function installationDirectory(): string {
 }
 
 function packageWindows(commit: string): void {
+	checkPackageOutput(packageRoot);
 	rmSync(receipt, { force: true });
 	run('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', join(import.meta.dirname, 'package-windows.ps1'), commit]);
 	const manifestPath = join(packageRoot, 'resources/app/product.json');
@@ -89,7 +91,7 @@ function main(): void {
 	}
 	assert(!(values['build-only'] && (values['install-only'] || values['no-open'])), 'Conflicting installation options.');
 	installationDirectory();
-	for (const path of [build, output, packageRoot, join(root, 'out-vscode-min')]) {
+	for (const path of [build, output, join(root, 'out-vscode-min')]) {
 		const stat = lstatSync(path, { throwIfNoEntry: false });
 		assert(!stat || stat.isDirectory(), 'Unsafe build directory: ' + path);
 	}

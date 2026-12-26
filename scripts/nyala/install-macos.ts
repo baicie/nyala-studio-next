@@ -11,6 +11,7 @@ import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { assertStopped, inspectBundle, type BundleIdentity } from './macos-bundle.ts';
 import { MacInstall, validateIdentity, withLock, type InstallActions } from './macos-install.ts';
+import { checkPackageOutput } from './package-output.ts';
 
 const root = resolve(import.meta.dirname, '../..');
 const output = resolve(root, '../VSCode-darwin-arm64');
@@ -103,7 +104,8 @@ export function readReceipt(path: string, sha: string): BundleIdentity {
 }
 
 function prepare(fd: number, reuse: boolean): BundleIdentity {
-	for (const path of [build, output, candidate, join(root, 'out-vscode-min')]) {
+	checkPackageOutput(output);
+	for (const path of [build, candidate, join(root, 'out-vscode-min')]) {
 		const stat = lstatSync(path, { throwIfNoEntry: false });
 		assert(!stat || stat.isDirectory(), 'Unsafe build directory: ' + path);
 	}

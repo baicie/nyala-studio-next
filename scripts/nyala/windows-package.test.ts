@@ -8,10 +8,40 @@ import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSy
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { checkPackageOutput } from './package-output.ts';
 import { describePackage, verifyReceipt, verifyInstalled, writeReceipt } from './windows-package.ts';
 
 const commit = 'a'.repeat(40);
 const version = '0.0.1-dev.0';
+
+for (const [platform, portable] of [['win32-x64', 'data'], ['darwin-arm64', 'nyala-studio-portable-data']]) {
+	test(`protect portable profiles before gulp cleans the shared ${platform} output`, t => {
+		const root = mkdtempSync(join(tmpdir(), 'nyala shared '));
+		t.after(() => rmSync(root, { recursive: true, force: true }));
+		const output = join(root, 'VSCode-' + platform);
+		checkPackageOutput(output);
+		mkdirSync(output);
+		checkPackageOutput(output);
+		const profile = join(output, portable);
+		mkdirSync(profile);
+		const marker = join(profile, 'settings.json');
+		writeFileSync(marker, 'user settings');
+		assert.throws(() => checkPackageOutput(output), /portable/i);
+		assert.equal(readFileSync(marker, 'utf8'), 'user settings');
+	});
+}
+
+test('shared package output rejects directory junctions and dangling portable links', t => {
+	const root = mkdtempSync(join(tmpdir(), 'nyala junction '));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const output = join(root, 'output');
+	mkdirSync(output);
+	const alias = join(root, 'alias');
+	symlinkSync(output, alias, 'junction');
+	assert.throws(() => checkPackageOutput(alias), /Unsafe/);
+	symlinkSync(join(root, 'missing'), join(output, 'Code-Portable-Data'), 'junction');
+	assert.throws(() => checkPackageOutput(output), /portable/i);
+});
 
 function fixture(t: TestContext) {
 	const root = mkdtempSync(join(tmpdir(), 'nyala win 本机 '));

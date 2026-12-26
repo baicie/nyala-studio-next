@@ -506,6 +506,7 @@ export function networkSmoke(driver: 'PostgreSQL' | 'MySQL', entry: string) {
 	} });
 	check(values.fixture, `Supply --fixture <directory created by ${kind}-fixture.sh>`);
 	check(!process.env['DEBUG'] && !process.env['PWDEBUG'], 'Disable debug tracing before running a password smoke');
+	const installed = values.app ? packagedSmokeApp(values.app) : undefined;
 	const fixture = resolve(values.fixture);
 	const read = (name: string) => readFileSync(join(fixture, name), 'utf8').trim();
 	check(read(`.nyala-${kind}-fixture`) === (mysql ? 'nyala-mysql84-fixture-v1' : 'nyala-pg17-fixture-v1'), 'Expected a Nyala test cluster');
@@ -807,14 +808,17 @@ export function networkSmoke(driver: 'PostgreSQL' | 'MySQL', entry: string) {
 			const page = await step('Start a hidden workbench with an isolated profile', async () => {
 				const connection = await connect(port);
 				browser = connection.browser;
-				if (values.app) {
-					checkWorkbench(connection.page.url(), packagedSmokeApp(values.app).workbench);
+				if (installed) {
+					checkWorkbench(connection.page.url(), installed.workbench);
 				}
 				await whenRestored(connection.page);
 				return connection.page;
 			});
 			await exerciseFixture(page, exercise);
-			await step('Quit the isolated app', async () => check(await closeWindow(page, launcher), 'Desktop shutdown timed out'));
+			await step('Quit the isolated app', async () => {
+				check(await closeWindow(page, launcher), 'Desktop shutdown timed out');
+				check(launcher.exitCode === 0 && launcher.signalCode === null, 'Expected a clean desktop shutdown');
+			});
 		} finally {
 			await browser?.close().catch(() => undefined);
 			stop(launcher);
@@ -852,7 +856,7 @@ export function networkSmoke(driver: 'PostgreSQL' | 'MySQL', entry: string) {
 		const result = failed ? 'FAIL' : 'PASS';
 		writeFileSync(join(evidenceDir, 'result.json'), JSON.stringify({
 			result, platform: `${process.platform} ${release()} ${process.arch}`, node: process.version, app: values.app ?? 'development',
-			commit: spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim(), steps,
+			commit: installed?.commit ?? spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim(), steps,
 		}, null, 2));
 		console.log(`${result}  ${steps.filter(step => step.result === 'PASS').length}/${steps.length} steps, evidence in ${evidenceDir}`);
 		process.exitCode = failed ? 1 : 0;

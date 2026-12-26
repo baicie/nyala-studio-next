@@ -14,6 +14,7 @@ node --experimental-strip-types scripts/nyala/validate-product.ts
 rm -rf .build/extensions
 pnpm run gulp copy-codicons compile-non-native-extensions-build compile-extension-media-build
 GOMEMLIMIT="${GOMEMLIMIT:-1536MiB}" node --max-old-space-size=4096 build/next/index.ts bundle --out out-vscode-min --target desktop --minify --nls
+node --experimental-strip-types scripts/nyala/package-output.ts "${package%/*}"
 CI=true pnpm run gulp "vscode-darwin-arm64-min-ci"
 
 # Sign from the embedded executable outwards. This identity is for local use only.

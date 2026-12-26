@@ -6,6 +6,7 @@ on:
     branches: ['feat/*', 'fix/*']
     paths:
       - .github/workflows/nyala-native.yml
+      - scripts/nyala/package-output.ts
       - scripts/nyala/*windows*
       - scripts/nyala/*macos*
       - scripts/nyala/smoke-sql*.ts

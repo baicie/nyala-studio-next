@@ -30,4 +30,5 @@ if (Test-Path -LiteralPath .build/extensions) {
 }
 pnpm run gulp copy-codicons compile-non-native-extensions-build compile-extension-media-build
 node --max-old-space-size=4096 build/next/index.ts bundle --out out-vscode-min --target desktop --minify --nls
+node --experimental-strip-types scripts/nyala/package-output.ts ../VSCode-win32-x64
 pnpm run gulp vscode-win32-x64-min-ci

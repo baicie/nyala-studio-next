@@ -4,6 +4,8 @@
 
 Windows x64 与 macOS arm64 分别用本机工具构建。每个包包含同一提交的 Electron 桌面端和 Rust release 运行时。安装后通过隔离配置启动包内的工作台，执行 SQLite 查询并正常退出。首发前不提供旧预览格式兼容、正式签名、公证或在线更新。
 
+上游打包任务会清空共享输出目录 `../VSCode-win32-x64` 或 `../VSCode-darwin-arm64`。构建入口和调用打包任务前都会检查目录，发现 `data` 或 `*-portable-data`（包括失效链接）立即停止。请将个人资料存放在输出目录之外，避免同时使用或修改待重新打包的应用。
+
 ## Windows x64
 
 在普通用户的本地工作树中使用 x64 Node.js、仓库固定版本的 pnpm、Rust MSVC、Visual Studio C++ 工具、Windows SDK 与 PowerShell 7.4 以上版本。先运行 `pnpm run preinstall` 和 `pnpm install --frozen-lockfile`。在仓库根目录运行以下命令。
