@@ -165,14 +165,17 @@ export class NyalaQueryContextService extends Disposable implements INyalaQueryC
 			return { ok: false, message: supersededMessage() };
 		}
 
+		const target = connected.profile.target;
 		context.bind({
+			driver: target.driver,
 			profileId: handle.profileId,
 			profileName: connected.profile.displayName,
 			sessionId: handle.sessionId,
 			sessionGeneration: handle.sessionGeneration,
 			runtimeGeneration: handle.runtimeGeneration,
 		}, {
-			readOnly: connected.profile.target.readOnly,
+			readOnly: target.readOnly,
+			defaultDatabase: target.driver === 'postgresql' ? target.database : undefined,
 		});
 
 		this.logService.trace(`Nyala: query ${context.queryId} bound to ${profileId}/${handle.sessionId}`);
@@ -229,7 +232,8 @@ export class NyalaQueryContextService extends Disposable implements INyalaQueryC
 				continue;
 			}
 			if (!row.handle || row.status !== 'connected') {
-				context.unbind(row.status === 'lost' ? 'runtime-restarted' : 'connection-closed');
+				const runtimeLost = row.status === 'lost' && (this.runtimeState.status !== 'ready' || this.runtimeState.generation !== binding.runtimeGeneration);
+				context.unbind(runtimeLost ? 'runtime-restarted' : 'connection-closed');
 				continue;
 			}
 			if (row.handle.sessionId !== binding.sessionId || row.handle.sessionGeneration !== binding.sessionGeneration || row.handle.runtimeGeneration !== binding.runtimeGeneration) {

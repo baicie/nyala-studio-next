@@ -22,6 +22,10 @@
 
 不能按 `;` 直接 split：字符串、注释、PG dollar-quote、MySQL delimiter、函数体等都可能包含分号。优先使用 dialect-aware parser/tokenizer；无法可靠识别时执行 `Selection` 或让用户显式 `Run Script`，不要臆造范围。
 
+### PostgreSQL 预览
+
+执行范围跟随当前标签的绑定驱动。识别美元引号、转义串和嵌套块注释，无法判断结束位置时停止。选区必须只包含一条完整语句。脚本模式在编辑器和运行时均禁用。服务端只读事务和 Rust 语法检查独立执行，不依赖编辑器判断。
+
 ## LSP 架构
 
 ```text

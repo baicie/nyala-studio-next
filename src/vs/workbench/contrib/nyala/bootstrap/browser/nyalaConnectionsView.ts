@@ -58,7 +58,7 @@ export class NyalaConnectionsView extends ViewPane {
 		super.renderBody(container);
 
 		const empty = append(container, $('p.nyala-connections-empty'));
-		empty.textContent = localize('nyala.connections.empty', 'No connections yet. Run "Nyala: Add SQLite Connection" to open an existing database file.');
+		empty.textContent = localize('nyala.connections.empty', 'No connections yet. Right-click here to add a SQLite or PostgreSQL connection.');
 
 		this.tree = this._register(this.instantiationService.createInstance(
 			WorkbenchAsyncDataTree<INyalaConnectionService, INyalaConnectionNode>,
@@ -165,7 +165,7 @@ export class NyalaConnectionsView extends ViewPane {
 			return;
 		}
 		const next = tree.getNode(parent).children[firstNewIndex]?.element;
-		if (next && hasKey(next, { kind: true }) && next.kind === NyalaConnectionNodeKind.Object) {
+		if (next && hasKey(next, { kind: true }) && (next.kind === NyalaConnectionNodeKind.Object || next.kind === NyalaConnectionNodeKind.Schema)) {
 			this.treeState.restore(tree, next);
 		}
 	}

@@ -261,7 +261,21 @@ const messages = sampleTexts.map((text, index) => {
 const helloRequest = messages[0].value;
 const { params: _helloParams, ...helloWithoutParams } = helloRequest;
 const executeRequest = messages[10].value;
+// The stdio replay corpus remains usable without a PostgreSQL server.
+const postgres = { driver: 'postgresql', readOnly: true, host: 'db.example', port: 5432, database: 'shop', user: 'reader', sslMode: 'verify-full' };
+const pgRequest = (params, method = 'connection.test') => ({ jsonrpc: '2.0', id: 'rq_pg', method, params });
+for (const request of [
+	pgRequest(postgres), pgRequest({ ...postgres, profileId: 'p_1', password: 'fixture' }, 'connection.open'),
+	pgRequest({ sessionId: 's_1', sessionGeneration: 1, kinds: ['schema'], limit: 100 }, 'metadata.listObjects')
+]) {
+	check(!collectErrors(request, schema).length, `PostgreSQL ${request.method} must conform`);
+}
 const brokenSamples = [
+	['writable PostgreSQL', pgRequest({ ...postgres, readOnly: false })],
+	['invalid PostgreSQL port', pgRequest({ ...postgres, port: 65536 })],
+	['unverified PostgreSQL TLS', pgRequest({ ...postgres, sslMode: 'prefer' })],
+	['driver field mixing', pgRequest({ ...postgres, path: '/db.sqlite' })],
+	['missing PostgreSQL user', pgRequest({ ...postgres, user: '' })],
 	['missing params', helloWithoutParams],
 	['unexpected property', { ...helloRequest, nyalaDebug: true }],
 	['invalid enum', { ...executeRequest, params: { ...executeRequest.params, mode: 'batch' } }]
@@ -390,7 +404,7 @@ if (failures.length > 0) {
 	process.exit(1);
 }
 
-console.log('nyala rpc contract v1.0: OK');
+console.log('nyala rpc contract v1.1: OK');
 console.log(`  frames: ${sampleTexts.length} (byte-wise + glued decoding, half/zero/oversize rejection)`);
 console.log(`  envelope schema: ${Object.keys(schema.$defs).length} definitions, ${requestCount} requests / ${notificationCount} notifications / ${errorCount} error responses`);
 console.log(`  methods: ${implementedMethods.size} implemented, ${documentedMethods.size} documented`);

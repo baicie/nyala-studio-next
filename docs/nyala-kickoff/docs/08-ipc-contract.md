@@ -1,6 +1,6 @@
 # 08 · IPC/RPC 协议与版本演进
 
-> **v1.1 重要提示**：本页原有字段/示例含早期设计意图，与仓库当前 v1.0 可执行合同时，**以仓库 `nyala/rpc/v1` 及 `nyala/rpc/README.md` 为准**；具体差异见文末“v1.1 协议勘误”。
+> **v1.1 重要提示**：本页原有字段/示例含早期设计意图，与仓库当前 RPC 1.1 可执行合同有差异时，**以仓库 `nyala/rpc/v1` 及 `nyala/rpc/README.md` 为准**；具体差异见文末“v1.1 协议勘误”。
 
 ## 决策
 
@@ -16,6 +16,8 @@ Electron Main 启动 `nyala-runtime` 子进程，初期以 `stdio` 交换 **4 �
 - 请求、响应均带 `requestId`；执行任务另有 `executionId`。
 - 通知按 stream + `sequence` 去重和乱序处理。
 - 支持 `deadlineMs` 和 `cancelTokenId`，不得只靠前端超时丢弃请求。
+
+RPC 1.1 的 `postgresql` 能力独立于 `sqlite`。连接测试和打开会话按 `driver` 分支校验，密码仅可出现在 PostgreSQL 请求中。模式列表单独使用 `kinds=["schema"]`。会话、执行、错误、结果继续使用既有方法与大小限制。见 [RPC 合同](../../../nyala/rpc/README.md) 和 [ADR 0010](../../adr/0010-postgresql-readonly.md)。
 
 ## Envelope 示例
 

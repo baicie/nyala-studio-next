@@ -129,6 +129,15 @@ struct Pending {
 	execution: String,
 }
 
+/// Network handshakes have a deadline in the driver. Bound their thread and socket usage
+/// separately from open sessions, including tests that never allocate a session.
+const MAX_CONNECTING: usize = 4;
+
+struct Connecting {
+	open: bool,
+	thread: thread::JoinHandle<()>,
+}
+
 /// Connection state for one client. Dropping it closes every open session.
 pub struct Server {
 	started: Instant,
@@ -136,6 +145,7 @@ pub struct Server {
 	/// Features both sides support, fixed by `runtime.hello`.
 	features: HashSet<&'static str>,
 	sessions: Sessions,
+	connecting: HashMap<String, Connecting>,
 	/// `query.execute` requests whose worker has not reported the first statement yet.
 	pending: Vec<Pending>,
 	/// Request ids whose reply is still owed by a session worker, with the session that owes it:
@@ -156,6 +166,14 @@ pub struct Server {
 	frames: VecDeque<Vec<u8>>,
 	/// Log lines go here (stderr in production) and never include payload content.
 	diagnostics: Box<dyn Write + Send>,
+}
+
+impl Drop for Server {
+	fn drop(&mut self) {
+		for (_, attempt) in self.connecting.drain() {
+			let _ = attempt.thread.join();
+		}
+	}
 }
 
 impl Default for Server {
@@ -188,6 +206,7 @@ impl Server {
 			hello_completed: false,
 			features: HashSet::new(),
 			sessions: Sessions::new(sender.clone()),
+			connecting: HashMap::new(),
 			pending: Vec::new(),
 			owed: HashMap::new(),
 			input,
@@ -321,7 +340,7 @@ impl Server {
 	/// Dispatches one frame payload.
 	pub fn handle_payload(&mut self, payload: &[u8]) -> Reply {
 		match parse_message(payload) {
-			Ok(Incoming::Request(request)) => self.dispatch(&request),
+			Ok(Incoming::Request(request)) => self.dispatch(request),
 			// v1 defines no client-to-runtime notifications, and notifications get no response.
 			Ok(Incoming::Notification) => Reply::none(),
 			Err(rejected) => Reply::send(failure(rejected.id.as_deref(), &rejected.error)),
@@ -346,7 +365,7 @@ impl Server {
 			reply.exit = produced.exit;
 		}
 		self.drain(&mut reply);
-		while !self.owed.is_empty() {
+		while !self.owed.is_empty() || !self.connecting.is_empty() {
 			match self.input.recv() {
 				Ok(Input::Event(event)) => {
 					let produced = self.handle_event(event);
@@ -422,7 +441,7 @@ impl Server {
 		self.drain(&mut reply);
 		loop {
 			let (active, _) = self.sessions.counters();
-			if active == 0 && self.owed.is_empty() {
+			if active == 0 && self.owed.is_empty() && self.connecting.is_empty() {
 				return reply;
 			}
 			match self.input.recv() {
@@ -454,6 +473,23 @@ impl Server {
 	/// a `query.execute` it prepared.
 	fn handle_event(&mut self, event: Event) -> Reply {
 		match event {
+			Event::PostgresConnected { request, result } => {
+				let Some(attempt) = self.connecting.remove(&request) else {
+					return Reply::none();
+				};
+				let _ = attempt.thread.join();
+				let result = result.and_then(|database| {
+					if attempt.open {
+						self.sessions.open_postgres(*database)
+					} else {
+						Ok(database.test_result())
+					}
+				});
+				Reply::send(match result {
+					Ok(value) => success(&request, value),
+					Err(error) => failure(Some(&request), &error),
+				})
+			}
 			Event::Prepared {
 				session,
 				execution,
@@ -542,7 +578,73 @@ impl Server {
 		Some(self.pending.remove(index))
 	}
 
-	fn dispatch(&mut self, request: &Request) -> Reply {
+	fn start_postgres(&mut self, request: Request) -> Reply {
+		let fail = |kind, detail| {
+			Reply::send(failure(
+				Some(&request.id),
+				&RpcError::with_detail(kind, detail),
+			))
+		};
+		if !self.features.contains("postgresql") {
+			return fail(ErrorKind::ProtocolMismatch, "PostgreSQL was not negotiated");
+		}
+		let open = request.method == "connection.open";
+		if self.connecting.len() >= MAX_CONNECTING
+			|| (open && self.sessions.open_count() >= connection::MAX_OPEN_SESSIONS)
+		{
+			return fail(
+				ErrorKind::ResourceLimit,
+				"too many connection attempts or sessions",
+			);
+		}
+		let sender = self.sender.clone();
+		let id = request.id.clone();
+		// DNS, TCP, TLS and authentication must not delay cancellation on other sessions.
+		let thread = thread::Builder::new()
+			.name("nyala-postgres-connect".into())
+			.spawn(move || {
+				let result =
+					std::panic::catch_unwind(|| crate::postgres::connect(&request.params, open))
+						.unwrap_or_else(|_| {
+							Err(RpcError::with_detail(
+								ErrorKind::Internal,
+								"PostgreSQL connector stopped",
+							))
+						})
+						.map(Box::new);
+				events::report(
+					&sender,
+					Event::PostgresConnected {
+						request: id,
+						result,
+					},
+				);
+			});
+		let Ok(thread) = thread else {
+			return fail(
+				ErrorKind::ResourceLimit,
+				"could not start a connection worker",
+			);
+		};
+		self.connecting
+			.insert(request.id, Connecting { open, thread });
+		Reply::none()
+	}
+
+	fn dispatch(&mut self, request: Request) -> Reply {
+		if self.connecting.contains_key(&request.id) || self.owed.contains_key(&request.id) {
+			return Reply::send(failure(
+				Some(&request.id),
+				&RpcError::with_detail(ErrorKind::InvalidRequest, "request id is already pending"),
+			));
+		}
+		if matches!(
+			request.method.as_str(),
+			"connection.test" | "connection.open"
+		) && request.params.get("driver").and_then(Value::as_str) == Some("postgresql")
+		{
+			return self.start_postgres(request);
+		}
 		// `query.cancel` answers with its reply first, then with the notification it produced.
 		if request.method == "query.cancel" && self.ready_for("query.cancel") {
 			return match self.sessions.cancel(&request.params) {
@@ -595,7 +697,7 @@ impl Server {
 		}
 
 		let result = match request.method.as_str() {
-			"runtime.hello" => return self.hello(request),
+			"runtime.hello" => return self.hello(&request),
 			"runtime.health" => self.health(&request.params),
 			method if !V1_REQUEST_METHODS.contains(&method) => Err(RpcError::with_detail(
 				ErrorKind::MethodNotFound,
@@ -605,15 +707,10 @@ impl Server {
 				ErrorKind::ProtocolMismatch,
 				"runtime.hello must complete before this method",
 			)),
-			method
-				if !required_feature(method)
-					.is_some_and(|feature| self.features.contains(&feature)) =>
-			{
-				Err(RpcError::with_detail(
-					ErrorKind::ProtocolMismatch,
-					"method needs a feature this runtime did not negotiate",
-				))
-			}
+			method if !self.ready_for(method) => Err(RpcError::with_detail(
+				ErrorKind::ProtocolMismatch,
+				"method needs a feature this runtime did not negotiate",
+			)),
 			"connection.test" => connection::test(&request.params),
 			"connection.open" => self.sessions.open(&request.params),
 			"connection.close" => {
@@ -662,7 +759,9 @@ impl Server {
 	fn ready_for(&self, method: &str) -> bool {
 		V1_REQUEST_METHODS.contains(&method)
 			&& self.hello_completed
-			&& required_feature(method).is_some_and(|feature| self.features.contains(&feature))
+			&& (required_feature(method).is_some_and(|feature| self.features.contains(&feature))
+				|| (matches!(method, "connection.close" | "connection.listSessions")
+					&& self.features.contains("postgresql")))
 	}
 
 	fn hello(&mut self, request: &Request) -> Reply {
@@ -910,7 +1009,7 @@ mod tests {
 		assert_eq!(reply.exit, None);
 		let result = &reply_to(&reply, "rq_1")["result"];
 		assert_eq!(result["protocolMajor"], 1);
-		assert_eq!(result["protocolMinor"], 0);
+		assert_eq!(result["protocolMinor"], PROTOCOL_MINOR);
 		assert_eq!(result["runtimeBuild"], RUNTIME_BUILD);
 		assert_eq!(
 			result["limits"],
@@ -1135,6 +1234,79 @@ mod tests {
 	/// A statement that steps until something stops it.
 	const FOREVER: &str =
 		"WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT count(*) FROM n";
+
+	#[test]
+	fn postgres_is_negotiated_independently_and_never_opens_a_writable_session() {
+		let forbidden = json!({"driver":"postgresql","readOnly":false,"password":"not-for-logs"});
+		let mut legacy = Server::new();
+		call(&mut legacy, "runtime.hello", hello_with(&["sqlite"]));
+		assert_eq!(
+			error_kind(&call(&mut legacy, "connection.open", forbidden.clone())),
+			"PROTOCOL_MISMATCH"
+		);
+		let mut server = Server::new();
+		let hello = call(&mut server, "runtime.hello", hello_with(&["postgresql"]));
+		assert_eq!(
+			reply_to(&hello, "rq_1")["result"]["features"],
+			json!(["postgresql"])
+		);
+		assert_eq!(
+			error_kind(&call(
+				&mut server,
+				"connection.test",
+				json!({"driver":"sqlite"})
+			)),
+			"PROTOCOL_MISMATCH"
+		);
+		assert_eq!(
+			reply_to(
+				&call(&mut server, "connection.listSessions", json!({})),
+				"rq_1"
+			)["result"]["sessions"],
+			json!([])
+		);
+		let req =
+			json!({"jsonrpc":"2.0","id":"pg_1","method":"connection.open","params":forbidden});
+		let bytes = req.to_string();
+		assert!(!format!("{:?}", parse_message(bytes.as_bytes())).contains("not-for-logs"));
+		let reply = server.round_trip(bytes.as_bytes());
+		assert_eq!(
+			reply_to(&reply, "pg_1")["error"]["data"]["kind"],
+			"INVALID_PARAMS"
+		);
+		assert!(!format!("{:?}", reply.messages).contains("not-for-logs"));
+	}
+
+	#[test]
+	fn postgres_connect_does_not_block_health_or_start_unbounded_workers() {
+		// Leave handshakes in the listener backlog while dispatching other frames.
+		let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+		let port = listener.local_addr().unwrap().port();
+		let mut server = Server::new();
+		call(&mut server, "runtime.hello", hello_with(&["postgresql"]));
+		let params = json!({
+			"driver":"postgresql", "host":"127.0.0.1", "port":port, "user":"reader",
+			"database":"test", "sslMode":"disable", "readOnly":true
+		});
+		for i in 0..MAX_CONNECTING {
+			let req = json!({"jsonrpc":"2.0","id":format!("pg_{i}"),"method":"connection.test","params":params});
+			assert!(server
+				.handle_payload(req.to_string().as_bytes())
+				.messages
+				.is_empty());
+		}
+		assert_eq!(
+			error_kind(&call(&mut server, "connection.open", params)),
+			"RESOURCE_LIMIT"
+		);
+		let health = call(&mut server, "runtime.health", json!({}));
+		assert!(reply_to(&health, "rq_1")["result"].is_object());
+		drop(listener);
+		let replies = server.settle();
+		assert_eq!(replies.messages.len(), MAX_CONNECTING);
+		assert!(server.connecting.is_empty());
+		assert_eq!(server.sessions.open_count(), 0);
+	}
 
 	#[test]
 	fn sqlite_alone_unlocks_only_the_connection_methods() {

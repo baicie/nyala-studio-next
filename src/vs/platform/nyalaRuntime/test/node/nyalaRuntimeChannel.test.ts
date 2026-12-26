@@ -11,15 +11,14 @@ import assert from 'assert';
 import { Event } from '../../../../base/common/event.js';
 import { promises as fsPromises } from 'fs';
 import { tmpdir } from 'os';
-import { dirname, join } from 'path';
+import { dirname, join } from '../../../../base/common/path.js';
 import { FileAccess } from '../../../../base/common/network.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { INyalaRuntimeCallResult, INyalaRuntimeState, NYALA_RUNTIME_FEATURES } from '../../common/nyalaRuntimeIpc.js';
+import { INyalaRuntimeCallResult, INyalaRuntimeState, NYALA_RUNTIME_FEATURES, NyalaRuntimeCommand, NyalaRuntimeEvent } from '../../common/nyalaRuntimeIpc.js';
 import { connectionTarget, sessionRef } from '../../common/nyalaRuntimeRequest.js';
 import { createNyalaRuntimeEnvironment, findNyalaRuntimeExecutable, INyalaRuntimeLaunch } from '../../node/nyalaRuntimeProcess.js';
 import { NyalaRuntimeSupervisor } from '../../node/nyalaRuntimeSupervisor.js';
-import { checkResultShape, NyalaRuntimeChannel, queryStateEvent, runtimeStateOf, windowIdFromContext } from '../../electron-main/nyalaRuntimeChannel.js';
-import { NyalaRuntimeCommand, NyalaRuntimeEvent } from '../../common/nyalaRuntimeIpc.js';
+import { checkResultShape, NyalaRuntimeChannel, queryStateEvent, runtimeStateOf, windowIdFromContext } from '../../node/nyalaRuntimeChannel.js';
 import { TestRuntimeLogger } from './nyalaRuntimeTestUtils.js';
 
 const REPO_ROOT = dirname(FileAccess.asFileUri('').fsPath);
@@ -157,8 +156,10 @@ suite('Nyala runtime channel', function () {
 			assert.strictEqual(foreign.ok, false);
 			if (!foreign.ok) {
 				assert.strictEqual(foreign.error.data.kind, 'INVALID_SESSION');
+				assert.strictEqual(JSON.parse(JSON.stringify(foreign)).error.message, foreign.error.message);
 			}
 			assert.strictEqual(runtimeStateOf(first).status, 'ready');
+			assert.strictEqual(runtimeStateOf(first).supportsPostgreSQL, true);
 			assert.strictEqual(runtimeStateOf(second).status, 'ready');
 		} finally {
 			await first.stop();
@@ -186,8 +187,29 @@ suite('Nyala runtime channel', function () {
 		assert.deepStrictEqual({ ok: answer.ok, kind: answer.ok ? undefined : answer.error.data.kind }, { ok: false, kind: 'INVALID_PARAMS' });
 	});
 
+	test('an old handshake cannot forward PostgreSQL credentials or expose them in an error', async () => {
+		const logger = store.add(new TestRuntimeLogger());
+		const supervisor = store.add(new NyalaRuntimeSupervisor({ label: 'legacy', clientBuild: 'test', supportedFeatures: ['sqlite'], resolveLaunch: async () => launch! }, logger));
+		try {
+			await supervisor.start();
+			const channel = new NyalaRuntimeChannel({ get: () => supervisor }, logger);
+			const result = await channel.call<INyalaRuntimeCallResult>('window:1', NyalaRuntimeCommand.TestConnection, {
+				driver: 'postgresql', host: 'db.example', database: 'test', port: 5432, user: 'reader', sslMode: 'verify-full', password: 'private-fixture', readOnly: true,
+			});
+			assert.ok(!result.ok && result.error.data.kind === 'PROTOCOL_MISMATCH' && result.sent === false);
+			assert.ok(!JSON.stringify([result, logger.lines]).includes('private-fixture'));
+		} finally {
+			await supervisor.stop();
+		}
+	});
+
 	test('a malformed reply is reported as an internal failure, never as a statement about the SQL', () => {
 		const cases: Array<[NyalaRuntimeCommand, unknown, object]> = [
+			[NyalaRuntimeCommand.OpenConnection, { sessionId: 's_1', sessionGeneration: 1, capabilities: { driver: 'sqlite', readOnly: true, supportsMetadata: true } }, { driver: 'postgresql' }],
+			[NyalaRuntimeCommand.OpenConnection, { sessionId: 's_1', sessionGeneration: 1, capabilities: { driver: 'postgresql', readOnly: false, supportsMetadata: true } }, { driver: 'postgresql' }],
+			[NyalaRuntimeCommand.ListObjects, { objects: [{ name: 't', kind: 'table', schema: 'wrong' }], hasMore: false, nextCursor: null }, { schema: 'public', limit: 10 }],
+			[NyalaRuntimeCommand.ListObjects, { objects: [], hasMore: true, nextCursor: null }, { limit: 10 }],
+			[NyalaRuntimeCommand.DescribeObject, { columns: [{ name: 'x' }] }, {}],
 			[NyalaRuntimeCommand.QueryExecute, { executionId: 'not an id', state: 'queued', sequence: 1 }, {}],
 			[NyalaRuntimeCommand.QueryExecute, { executionId: 'ex_1', state: 'halfway', sequence: 1 }, {}],
 			[NyalaRuntimeCommand.QueryExecute, { executionId: 'ex_1', state: 'queued', sequence: 0 }, {}],

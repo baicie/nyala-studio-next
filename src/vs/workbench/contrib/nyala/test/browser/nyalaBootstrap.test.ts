@@ -18,6 +18,7 @@ import { CommandsRegistry } from '../../../../../platform/commands/common/comman
 import { getSelectionKeyboardEvent, IListService, ListService, WorkbenchAsyncDataTree } from '../../../../../platform/list/browser/listService.js';
 import { INotificationService, NotificationMessage } from '../../../../../platform/notification/common/notification.js';
 import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
+import { IInputOptions, IPickOptions, IQuickInputService, IQuickPickItem, QuickInputType } from '../../../../../platform/quickinput/common/quickInput.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { ActivitybarPart } from '../../../../browser/parts/activitybar/activitybarPart.js';
@@ -30,7 +31,7 @@ import { IStatusbarEntry, IStatusbarEntryAccessor, IStatusbarService, StatusbarA
 import { ITestInstantiationService, TestLifecycleService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { NYALA_ADD_SQLITE_CONNECTION_COMMAND_ID, NYALA_HELLO_COMMAND_ID, NyalaStatusContribution, addProfileForUri } from '../../bootstrap/browser/nyala.contribution.js';
 import { applyNyalaActivityBarDefaults, NYALA_CONNECTIONS_CONTAINER_ID } from '../../bootstrap/browser/nyalaActivityBar.js';
-import { connectionMenuActions } from '../../bootstrap/browser/nyalaConnectionMenu.js';
+import { connectionMenuActions, generateSelect, NYALA_ADD_POSTGRESQL_CONNECTION_COMMAND_ID } from '../../bootstrap/browser/nyalaConnectionMenu.js';
 import { NYALA_CONNECTIONS_VIEW_ID, NyalaConnectionsView } from '../../bootstrap/browser/nyalaConnectionsView.js';
 import { INyalaCatalog, INyalaConnectionHandle, INyalaConnectionService, INyalaConnectionState, NyalaConnectionStatus } from '../../connections/common/nyalaConnectionService.js';
 import { INyalaConnectionNode, NyalaConnectionNodeKind, NyalaConnectionsDataSource } from '../../connections/browser/nyalaConnectionsTree.js';
@@ -44,7 +45,7 @@ function registerContribution(registry: WorkbenchContributionsRegistry): void {
 	register(NyalaStatusContribution.ID, NyalaStatusContribution, WorkbenchPhase.AfterRestored);
 }
 const READY_MESSAGE = 'Nyala Studio Workbench is ready.';
-const EMPTY_VIEW_MESSAGE = 'No connections yet. Run "Nyala: Add SQLite Connection" to open an existing database file.';
+const EMPTY_VIEW_MESSAGE = 'No connections yet. Right-click here to add a SQLite or PostgreSQL connection.';
 
 /**
  * Models a window reload: the renderer fires `onWillShutdown` with
@@ -127,6 +128,7 @@ class FakeConnectionService implements INyalaConnectionService {
 	readonly pages: (INyalaMetadataListObjectsResult | Promise<INyalaMetadataListObjectsResult> | Error)[] = [];
 	rows: INyalaConnectionState[] = [];
 	runtimeState: INyalaRuntimeState = { generation: 1, status: 'ready' };
+	canUsePostgreSQL = false;
 	/** Everything the view or the tree asked this service to do, in order. */
 	readonly calls: string[] = [];
 	describeFailure: string | undefined;
@@ -173,8 +175,8 @@ class FakeConnectionService implements INyalaConnectionService {
 		return this.catalogs.get(profileId);
 	}
 
-	async listObjects(handle: INyalaConnectionHandle, kinds: readonly ('table' | 'view' | 'index')[], cursor?: string): Promise<INyalaMetadataListObjectsResult> {
-		this.calls.push(`list:${handle.sessionId}:${kinds.join(',')}:${cursor ?? 'first'}`);
+	async listObjects(handle: INyalaConnectionHandle, kinds: readonly ('schema' | 'table' | 'view' | 'index')[], cursor?: string, schema?: string): Promise<INyalaMetadataListObjectsResult> {
+		this.calls.push(`list:${handle.sessionId}:${kinds.join(',')}:${cursor ?? 'first'}${schema ? ':' + schema : ''}`);
 		const page = this.pages.shift();
 		if (!page || page instanceof Error) {
 			throw page ?? new Error('Unexpected metadata request');
@@ -182,8 +184,8 @@ class FakeConnectionService implements INyalaConnectionService {
 		return page;
 	}
 
-	async describe(_handle: INyalaConnectionHandle, object: { name: string }): Promise<INyalaMetadataDescribeResult> {
-		this.calls.push(`describe:${object.name}`);
+	async describe(_handle: INyalaConnectionHandle, object: { name: string; schema?: string }): Promise<INyalaMetadataDescribeResult> {
+		this.calls.push(`describe:${object.schema ? object.schema + '.' : ''}${object.name}`);
 		if (this.describeFailure) {
 			throw new Error(this.describeFailure);
 		}
@@ -197,6 +199,10 @@ class FakeConnectionService implements INyalaConnectionService {
 }
 
 const HANDLE: INyalaConnectionHandle = { profileId: 'p_1', sessionId: 's_1', sessionGeneration: 1, runtimeGeneration: 1 };
+const POSTGRES_PROFILE = {
+	profileId: 'p_1', displayName: 'inventory @ pg.example.test:5432 (reader)',
+	target: { driver: 'postgresql', host: 'pg.example.test', port: 5432, database: 'inventory', user: 'reader', sslMode: 'verify-full', readOnly: true }
+} as const;
 
 function profileState(status: NyalaConnectionStatus, extra: Partial<INyalaConnectionState> = {}): INyalaConnectionState {
 	return {
@@ -504,6 +510,47 @@ suite('Nyala bootstrap contribution', () => {
 		assert.deepStrictEqual(connections.calls, ['addProfile', 'connect:p_1'], 'a local file becomes one profile and one connect');
 	});
 
+	test('PostgreSQL prompts for a masked password after selecting TLS and cancellation leaves no profile', async () => {
+		const connections = store.add(new FakeConnectionService());
+		connections.canUsePostgreSQL = true;
+		const services = createWindowServices(connections);
+		const handler = CommandsRegistry.getCommand(NYALA_ADD_POSTGRESQL_CONNECTION_COMMAND_ID)!.handler;
+		const inputs: IInputOptions[] = [];
+		const modes: string[][] = [];
+		const hiding = store.add(new Emitter<void>());
+		const box = { type: QuickInputType.InputBox, value: '', onWillHide: hiding.event };
+		let values: (string | undefined)[] = ['pg.example.test', '5432', 'inventory', 'reader', undefined];
+		services.stub(IQuickInputService, {
+			currentQuickInput: box,
+			async input(options: IInputOptions) {
+				inputs.push(options);
+				const value = values.shift();
+				if (options.password) {
+					box.value = value ?? 'cancelled-input';
+					await Promise.resolve();
+					hiding.fire();
+				}
+				return value;
+			},
+			async pick(options: IQuickPickItem[], pick: IPickOptions<IQuickPickItem>) {
+				modes.push(options.map(option => option.label));
+				return pick.activeItem;
+			}
+		});
+		await services.invokeFunction(accessor => handler(accessor));
+		assert.deepStrictEqual(connections.calls, []);
+		assert.strictEqual(box.value, '');
+		assert.deepStrictEqual(inputs.map(input => input.value), ['127.0.0.1', '5432', 'postgres', '', undefined]);
+		assert.strictEqual(inputs[4].password, true);
+		assert.ok(await inputs[0].validateInput?.('user@host'));
+		assert.ok(await inputs[1].validateInput?.('65536'));
+		values = ['::1', '5432', 'inventory', 'reader', 'accepted-input'];
+		await services.invokeFunction(accessor => handler(accessor));
+		assert.strictEqual(box.value, '');
+		assert.deepStrictEqual(modes, [['verify-full'], ['verify-full', 'disable']]);
+		assert.deepStrictEqual(connections.calls, ['addProfile', 'connect:p_1']);
+	});
+
 	//#endregion
 
 	//#region Connections tree rows
@@ -590,6 +637,55 @@ suite('Nyala bootstrap contribution', () => {
 		await source.loadMore(more);
 		assert.deepStrictEqual((await source.getChildren(tables)).map(row => row.objectName), [...names, 'table_1001']);
 		assert.deepStrictEqual(connections.calls, ['list:s_1:table:first', 'list:s_1:view:first', 'list:s_1:index:first', 'list:s_1:table:tables_next']);
+	});
+
+	test('PostgreSQL pages schemas and scopes same-named tables, cursors and column caches to their schema', async () => {
+		const connections = store.add(new FakeConnectionService());
+		connections.rows = [profileState('connected', { handle: HANDLE, profile: POSTGRES_PROFILE })];
+		connections.catalogs.set('p_1', { tables: [], views: [], indexes: [], schemas: ['public'], schemaCursor: 'schemas_next' });
+		connections.pages.push(
+			{ objects: [{ kind: 'schema', name: 'a:b' }], hasMore: false, nextCursor: null },
+			{ objects: [{ kind: 'table', name: 'items', schema: 'public' }], hasMore: true, nextCursor: 'next' },
+			{ objects: [{ kind: 'table', name: 'items', schema: 'a:b' }], hasMore: false, nextCursor: null },
+			{ objects: [{ kind: 'table', name: 'orders', schema: 'public' }], hasMore: false, nextCursor: null },
+		);
+		const source = createDataSource(connections);
+		const [profile] = await source.getChildren(connections);
+		assert.deepStrictEqual(labels([profile]), [{ label: POSTGRES_PROFILE.displayName, description: 'PostgreSQL · verify-full' }]);
+		const [first, moreSchemas] = await source.getChildren(profile);
+		assert.strictEqual(first.description, 'Filtered by permissions');
+		assert.deepStrictEqual([first.label, moreSchemas.kind, connections.calls.length], ['public', NyalaConnectionNodeKind.LoadMore, 0]);
+		await source.loadMore(moreSchemas);
+		const [, second] = await source.getChildren(profile);
+		const [tables] = await source.getChildren(first);
+		const [otherTables] = await source.getChildren(second);
+		const [items, moreTables] = await source.getChildren(tables);
+		const [otherItems] = await source.getChildren(otherTables);
+		assert.notStrictEqual(items.id, otherItems.id);
+		await source.getChildren(items);
+		await source.getChildren(otherItems);
+		await source.loadMore(moreTables);
+		assert.deepStrictEqual((await source.getChildren(tables)).map(row => [row.schema, row.objectName]), [['public', 'items'], ['public', 'orders']]);
+		assert.deepStrictEqual(connections.calls, [
+			'list:s_1:schema:schemas_next', 'list:s_1:table:first:public', 'list:s_1:table:first:a:b',
+			'describe:public.items', 'describe:a:b.items', 'list:s_1:table:next:public'
+		]);
+	});
+
+	test('a PostgreSQL role without visible schemas gets an explicit explanation', async () => {
+		const connections = store.add(new FakeConnectionService());
+		connections.rows = [profileState('connected', { handle: HANDLE, profile: POSTGRES_PROFILE })];
+		connections.catalogs.set('p_1', { tables: [], views: [], indexes: [], schemas: [] });
+		const source = createDataSource(connections);
+		const [profile] = await source.getChildren(connections);
+		const [hint] = await source.getChildren(profile);
+		assert.strictEqual(hint.label, 'No schemas visible to this role');
+		assert.strictEqual(source.hasChildren(hint), false);
+	});
+
+	test('PostgreSQL qualifies generated queries and quotes both identifiers independently', () => {
+		assert.strictEqual(generateSelect('a"b', 's.ch"ema'), 'SELECT * FROM "s.ch""ema"."a""b";');
+		assert.strictEqual(generateSelect('main.a"b'), 'SELECT * FROM "main.a""b";');
 	});
 
 	test('concurrent expansions and repeated open events share each in-flight page', async () => {
@@ -742,6 +838,19 @@ suite('Nyala bootstrap contribution', () => {
 		assert.ok(online.includes('nyala.connection.disconnect') && !online.includes('nyala.connection.connect'));
 		assert.ok(online.includes('nyala.menu.newQuery'));
 		assert.deepStrictEqual(connections.calls, []);
+	});
+
+	test('adding PostgreSQL requires connector support and PostgreSQL profiles never offer a file path', () => {
+		const connections = store.add(new FakeConnectionService());
+		const services = createWindowServices(connections);
+		const canAdd = () => services.invokeFunction(connectionMenuActions, null).some(action => action.id === NYALA_ADD_POSTGRESQL_CONNECTION_COMMAND_ID && action.enabled);
+		assert.ok(CommandsRegistry.getCommand(NYALA_ADD_POSTGRESQL_CONNECTION_COMMAND_ID));
+		assert.strictEqual(canAdd(), false);
+		connections.canUsePostgreSQL = true;
+		assert.strictEqual(canAdd(), true);
+		connections.rows = [profileState('disconnected', { profile: POSTGRES_PROFILE })];
+		const actions = services.invokeFunction(connectionMenuActions, { kind: NyalaConnectionNodeKind.Profile, id: 'p_1', profileId: 'p_1', label: POSTGRES_PROFILE.displayName });
+		assert.ok(!actions.some(action => action.id === 'nyala.menu.copyPath'));
 	});
 
 	test('only tables and views offer SELECT and name copying preserves the original identifier', async () => {

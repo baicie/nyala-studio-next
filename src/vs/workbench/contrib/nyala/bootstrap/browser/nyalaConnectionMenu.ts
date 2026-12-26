@@ -18,12 +18,19 @@ import { NyalaQueryEditorInput } from '../../query/common/nyalaQueryEditorInput.
 import { nyalaQueryResource } from '../../query/common/nyalaQueryResource.js';
 
 export const NYALA_ADD_SQLITE_CONNECTION_COMMAND_ID = 'nyala.connection.add';
+export const NYALA_ADD_POSTGRESQL_CONNECTION_COMMAND_ID = 'nyala.connection.addPostgreSQL';
 export const NYALA_CONNECT_COMMAND_ID = 'nyala.connection.connect';
 export const NYALA_DISCONNECT_COMMAND_ID = 'nyala.connection.disconnect';
 export const NYALA_REFRESH_CONNECTIONS_COMMAND_ID = 'nyala.connection.refresh';
 
+/** Quote the schema and object separately. Dots inside either identifier are literal. */
+export function generateSelect(name: string, schema?: string): string {
+	const quote = (identifier: string) => `"${identifier.replaceAll('"', '""')}"`;
+	return `SELECT * FROM ${schema === undefined ? '' : quote(schema) + '.'}${quote(name)};`;
+}
+
 // A tree action is an explicit choice of profile. Never bind the previously active editor or execute SQL.
-async function openQuery(accessor: ServicesAccessor, profileId: string, objectName?: string): Promise<void> {
+async function openQuery(accessor: ServicesAccessor, profileId: string, objectName?: string, schema?: string): Promise<void> {
 	const editors = accessor.get(IEditorService);
 	const contexts = accessor.get(INyalaQueryContextService);
 	const notifications = accessor.get(INotificationService);
@@ -34,7 +41,7 @@ async function openQuery(accessor: ServicesAccessor, profileId: string, objectNa
 		return;
 	}
 	if (objectName !== undefined) {
-		input.setText(`SELECT * FROM "${objectName.replaceAll('"', '""')}";`);
+		input.setText(generateSelect(objectName, schema));
 	}
 	const result = await contexts.bind(input.getContext(), profileId);
 	if (!result.ok) {
@@ -52,6 +59,11 @@ export function connectionMenuActions(accessor: ServicesAccessor, row: INyalaCon
 	});
 	if (!row) {
 		return [add, toAction({
+			id: NYALA_ADD_POSTGRESQL_CONNECTION_COMMAND_ID,
+			label: localize('nyala.menu.addPostgreSQL', "Add PostgreSQL Connection..."),
+			enabled: connections.canUsePostgreSQL === true,
+			run: () => commands.executeCommand(NYALA_ADD_POSTGRESQL_CONNECTION_COMMAND_ID)
+		}), toAction({
 			id: NYALA_REFRESH_CONNECTIONS_COMMAND_ID,
 			label: localize('nyala.menu.refreshAll', 'Refresh Connections'),
 			enabled: connections.connections.some(candidate => candidate.status === 'connected'),
@@ -64,6 +76,7 @@ export function connectionMenuActions(accessor: ServicesAccessor, row: INyalaCon
 		return [add];
 	}
 	const { profileId, target } = state.profile;
+	const supported = target.driver === 'sqlite' || connections.canUsePostgreSQL === true;
 	const clipboard = accessor.get(IClipboardService);
 	const instantiation = accessor.get(IInstantiationService);
 	const isProfile = row.kind === NyalaConnectionNodeKind.Profile || row.kind === NyalaConnectionNodeKind.Status;
@@ -74,24 +87,24 @@ export function connectionMenuActions(accessor: ServicesAccessor, row: INyalaCon
 
 	if (state.status === 'connected') {
 		if (row.kind === NyalaConnectionNodeKind.Object && (row.group === 'tables' || row.group === 'views') && row.objectName !== undefined) {
-			queries.push(toAction({ id: 'nyala.menu.select', label: localize('nyala.menu.select', 'Generate SELECT'), run: () => instantiation.invokeFunction(openQuery, profileId, row.objectName) }));
+			queries.push(toAction({ id: 'nyala.menu.select', label: localize('nyala.menu.select', 'Generate SELECT'), run: () => instantiation.invokeFunction(openQuery, profileId, row.objectName, row.schema) }));
 		}
 		session.push(toAction({ id: 'nyala.menu.refresh', label: localize('nyala.menu.refresh', 'Refresh'), run: () => connections.refresh(profileId) }));
 	}
 	if (state.status === 'connected' || (isProfile && state.status === 'disconnected')) {
-		queries.push(toAction({ id: 'nyala.menu.newQuery', label: localize('nyala.menu.newQuery', 'New Query'), run: () => instantiation.invokeFunction(openQuery, profileId) }));
+		queries.push(toAction({ id: 'nyala.menu.newQuery', label: localize('nyala.menu.newQuery', 'New Query'), enabled: supported, run: () => instantiation.invokeFunction(openQuery, profileId) }));
 	}
 	if (isProfile && !busy) {
 		if (state.handle) {
 			session.push(toAction({ id: NYALA_DISCONNECT_COMMAND_ID, label: localize('nyala.menu.disconnect', 'Disconnect'), run: () => commands.executeCommand(NYALA_DISCONNECT_COMMAND_ID, profileId) }));
 		} else {
-			session.push(toAction({ id: NYALA_CONNECT_COMMAND_ID, label: localize('nyala.menu.connect', 'Connect'), run: () => commands.executeCommand(NYALA_CONNECT_COMMAND_ID, profileId) }));
+			session.push(toAction({ id: NYALA_CONNECT_COMMAND_ID, label: localize('nyala.menu.connect', 'Connect'), enabled: supported, run: () => commands.executeCommand(NYALA_CONNECT_COMMAND_ID, profileId) }));
 		}
 	}
-	if (row.kind === NyalaConnectionNodeKind.Profile || row.kind === NyalaConnectionNodeKind.Object || row.kind === NyalaConnectionNodeKind.Column) {
+	if (row.kind === NyalaConnectionNodeKind.Profile || row.kind === NyalaConnectionNodeKind.Schema || row.kind === NyalaConnectionNodeKind.Object || row.kind === NyalaConnectionNodeKind.Column) {
 		copy.push(toAction({ id: 'nyala.menu.copyName', label: localize('nyala.menu.copyName', 'Copy Name'), run: () => clipboard.writeText(row.label) }));
 	}
-	if (isProfile) {
+	if (isProfile && target.driver === 'sqlite') {
 		copy.push(toAction({ id: 'nyala.menu.copyPath', label: localize('nyala.menu.copyPath', 'Copy Path'), run: () => clipboard.writeText(target.path) }));
 	}
 	return Separator.join(queries, session, copy);

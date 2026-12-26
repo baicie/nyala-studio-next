@@ -40,7 +40,7 @@ pub const MAX_OPEN_SESSIONS: usize = 32;
 /// that closed first is forgotten and its id becomes unknown.
 pub const MAX_CLOSED_SESSIONS: usize = 32;
 
-/// The only driver in protocol v1.
+/// SQLite continues to use the original protocol v1.0 file target.
 const DRIVER: &str = "sqlite";
 
 /// Result handles expire after `maxResultTtlSecs` (`nyala/rpc/README.md` §7).
@@ -51,6 +51,7 @@ fn result_ttl() -> Duration {
 /// The `sessionId` and `sessionGeneration` a session was issued.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SessionKey {
+	driver: &'static str,
 	id: String,
 	generation: u64,
 }
@@ -146,19 +147,44 @@ impl Sessions {
 		}
 
 		let database = Database::open(target.path, target.read_only)?;
+		self.register(DRIVER, target.read_only, |session, events| {
+			Worker::spawn(session, database, events)
+		})
+	}
+
+	/// Attach an already authenticated connection without doing network I/O on the request loop.
+	pub(crate) fn open_postgres(
+		&mut self,
+		database: crate::postgres::Database,
+	) -> Result<Value, RpcError> {
+		if self.open.len() >= MAX_OPEN_SESSIONS {
+			return Err(RpcError::new(ErrorKind::ResourceLimit));
+		}
+		self.register(crate::postgres::DRIVER, true, |session, events| {
+			Worker::postgres(session, database, events)
+		})
+	}
+
+	fn register(
+		&mut self,
+		driver: &'static str,
+		read_only: bool,
+		spawn: impl FnOnce(&str, events::Sender) -> Result<Worker, RpcError>,
+	) -> Result<Value, RpcError> {
 		self.opened += 1;
 		let key = SessionKey {
+			driver,
 			id: format!("{}{}", self.id_prefix, self.opened),
 			generation: self.opened,
 		};
-		let worker = Worker::spawn(&key.id, database, self.events.clone())?;
+		let worker = spawn(&key.id, self.events.clone())?;
 		let result = json!({
 			"sessionId": key.id,
 			"sessionGeneration": key.generation,
 			"capabilities": {
-				"driver": DRIVER,
-				"readOnly": target.read_only,
-				// SQLite observes the execution's stop flag and deadline during VM progress.
+				"driver": driver,
+				"readOnly": read_only,
+				// SQLite observes a progress flag. PostgreSQL sends a CancelRequest.
 				"cancel": "cooperative",
 				// v1 has no transaction.* methods.
 				"supportsTransactions": false,
@@ -169,7 +195,7 @@ impl Sessions {
 		let executions = Executions::new(&key.id);
 		self.open.push(OpenSession {
 			key,
-			read_only: target.read_only,
+			read_only,
 			executions,
 			worker,
 		});
@@ -515,7 +541,7 @@ impl Sessions {
 				json!({
 					"sessionId": key.id,
 					"sessionGeneration": key.generation,
-					"driver": DRIVER,
+					"driver": key.driver,
 					"state": state,
 				})
 			})
@@ -526,13 +552,16 @@ impl Sessions {
 	/// Applies one report from a session worker and returns the notifications to write. A report
 	/// naming a session this process does not know is dropped: its executions went with it.
 	pub(crate) fn apply_event(&mut self, event: Event) -> Vec<Value> {
-		if let Some(index) = self.session_index(event.session()) {
+		let Some(session_id) = event.session() else {
+			return Vec::new();
+		};
+		if let Some(index) = self.session_index(session_id) {
 			let registry = &mut self.open[index].executions;
 			return match event {
 				// Answered by `Sessions::prepared`; the request loop holds the pending request.
 				Event::Prepared { .. } => Vec::new(),
 				// Answered by `server::Server::handle_event`; the reply names no session state.
-				Event::Response { .. } => Vec::new(),
+				Event::Response { .. } | Event::PostgresConnected { .. } => Vec::new(),
 				Event::Started { execution, .. } => registry.started(&execution),
 				Event::Finished {
 					execution, outcome, ..
@@ -546,7 +575,7 @@ impl Sessions {
 		let Some(index) = self
 			.closing
 			.iter()
-			.position(|session| session.key.id == event.session())
+			.position(|session| session.key.id == session_id)
 		else {
 			return Vec::new();
 		};
@@ -557,7 +586,9 @@ impl Sessions {
 			} => registry.finished(&execution, outcome, result_ttl()),
 			Event::Started { execution, .. } => registry.started(&execution),
 			Event::WorkerGone { .. } => registry.worker_gone(),
-			Event::Prepared { .. } | Event::Response { .. } => Vec::new(),
+			Event::Prepared { .. } | Event::Response { .. } | Event::PostgresConnected { .. } => {
+				Vec::new()
+			}
 		};
 		registry.release_streams();
 		// The registry stays so that `query.getState` answers for the executions it holds; it is

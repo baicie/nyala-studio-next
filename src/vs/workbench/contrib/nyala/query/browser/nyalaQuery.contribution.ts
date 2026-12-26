@@ -35,7 +35,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { NYALA_CONNECTIONS_VIEW_ID } from '../../bootstrap/browser/nyalaConnectionsView.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
 import { Schemas } from '../../../../../base/common/network.js';
-import { INyalaConnectionService } from '../../connections/common/nyalaConnectionService.js';
+import { connectionTargetDescription, INyalaConnectionService } from '../../connections/common/nyalaConnectionService.js';
 import { INyalaQueryContextService } from '../common/nyalaQueryContext.js';
 import { NyalaQueryContextService } from '../common/nyalaQueryContextService.js';
 import { INyalaQueryDocumentService, NyalaQueryDocumentService } from '../common/nyalaQueryDocumentService.js';
@@ -249,14 +249,14 @@ registerAction2(class extends Action2 {
 
 		const profiles = connectionService.connections;
 		if (profiles.length === 0) {
-			notifications.info(localize('nyala.query.noProfiles', 'Add a SQLite connection first.'));
+			notifications.info(localize('nyala.query.noProfiles', 'Add a database connection first.'));
 			return;
 		}
 
 		type ProfilePick = IQuickPickItem & { readonly profileId: string };
 		const picks: ProfilePick[] = profiles.map(state => ({
 			label: state.profile.displayName,
-			description: state.profile.target.path,
+			description: connectionTargetDescription(state.profile.target),
 			profileId: state.profile.profileId,
 		}));
 		const picked = await quickInput.pick(picks, {

@@ -10,7 +10,7 @@ import { FileAccess } from '../../../../base/common/network.js';
 import { basename, dirname, join } from '../../../../base/common/path.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { getRandomTestPath } from '../../../../base/test/node/testUtils.js';
-import { INyalaRuntimeRestartedParams, isNyalaRuntimeHealthResult, NyalaRuntimeError } from '../../common/nyalaRuntimeProtocol.js';
+import { INyalaRuntimeRestartedParams, isNyalaRuntimeHealthResult, NYALA_PROTOCOL_MINOR, NyalaRuntimeError } from '../../common/nyalaRuntimeProtocol.js';
 import { createNyalaRuntimeEnvironment, findNyalaRuntimeExecutable, INyalaRuntimeLaunch, NyalaRuntimeProcess, stageNyalaRuntimeExecutable } from '../../node/nyalaRuntimeProcess.js';
 import { NyalaRuntimeSupervisor } from '../../node/nyalaRuntimeSupervisor.js';
 import { isRunning, readyPid, TestRuntimeLogger, untilState } from './nyalaRuntimeTestUtils.js';
@@ -82,7 +82,7 @@ suite('Nyala runtime supervisor with the real runtime', function () {
 			state: supervisor.state.type,
 			running: isRunning(pid),
 			killed: logger.lines.filter(line => line.includes('killing it')),
-			stderr: logger.lines.some(line => line.includes(`stderr: nyala-runtime: ${version} serving protocol 1.0`)),
+			stderr: logger.lines.some(line => line.includes(`stderr: nyala-runtime: ${version} serving protocol 1.${NYALA_PROTOCOL_MINOR}`)),
 		}, {
 			ready: { generation: 1, runtimeBuild: version },
 			health: 'ok',

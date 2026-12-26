@@ -21,6 +21,29 @@ suite('Nyala SQL statements', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('PostgreSQL keeps dollar quotes, nested comments and escape strings in one statement', () => {
+		const first = 'SELECT $tag$a; \'b\' $$ $tag$, $$c;d$$, E\'it\\\'s;ok\';';
+		const second = '/*outer; /*inner*/ ; */ SELECT 2;';
+		const script = first + '\n' + second;
+		assert.strictEqual(countStatements(script, 'postgresql'), 2);
+		for (const [offset, expected] of [[10, first], [script.length, second]] as const) {
+			const result = statementAt(script, offset, 'postgresql');
+			assert.ok(result.ok);
+			assert.strictEqual(result.statement?.text, expected);
+		}
+		assert.strictEqual(countStatements('/* nested /* ; */ comment */ ; -- tail', 'postgresql'), 0);
+		assert.strictEqual(countStatements('SELECT foo$bar, 1; SELECT 2;', 'postgresql'), 2);
+		assert.strictEqual(countStatements('SELECT $标签$1;2$标签$;', 'postgresql'), 1);
+	});
+
+	test('PostgreSQL refuses an ambiguous range and does not change the SQLite dialect', () => {
+		for (const text of ['SELECT $sql$bad; SELECT 2;', 'SELECT $$bad;', '/* /* */ SELECT 1;', 'SELECT E\'a\\\'']) {
+			assert.strictEqual(countStatements(text, 'postgresql'), undefined);
+		}
+		assert.strictEqual(countStatements('SELECT [a;b] FROM t;'), 1);
+		assert.strictEqual(countStatements('SELECT 1; /* /* */ SELECT 2;'), 2);
+	});
+
 	test('a plain script splits on top-level semicolons and drops the empty tail', () => {
 		assert.deepStrictEqual(texts('SELECT 1;\nSELECT 2;'), ['SELECT 1;', 'SELECT 2;']);
 		assert.deepStrictEqual(texts('SELECT 1'), ['SELECT 1']);
@@ -93,13 +116,13 @@ suite('Nyala SQL statements', () => {
 	});
 
 	test('a trigger body containing a string with BEGIN or END still splits once', () => {
-		const sql = "CREATE TRIGGER t1 AFTER INSERT ON t BEGIN INSERT INTO log VALUES ('BEGIN; END'); END; SELECT 1;";
+		const sql = 'CREATE TRIGGER t1 AFTER INSERT ON t BEGIN INSERT INTO log VALUES (\'BEGIN; END\'); END; SELECT 1;';
 		assert.deepStrictEqual(texts(sql).length, 2);
 	});
 
 	test('text the scanner cannot prove it understood is refused, never split on a guess', () => {
 		for (const sql of [
-			"SELECT 'unterminated;",
+			'SELECT \'unterminated;',
 			'SELECT "unterminated;',
 			'SELECT [unterminated;',
 			'SELECT `unterminated;',
@@ -154,7 +177,7 @@ suite('Nyala SQL statements', () => {
 	});
 
 	test('statementAt refuses exactly where splitting refuses', () => {
-		const result = statementAt("SELECT 'unterminated;", 0);
+		const result = statementAt('SELECT \'unterminated;', 0);
 		assert.deepStrictEqual(result.ok, false);
 	});
 

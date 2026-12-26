@@ -94,10 +94,23 @@ export interface INyalaRuntimeHealthResult {
 	readonly pendingResults: number;
 }
 
-export interface INyalaConnectionTestParams {
+export type INyalaConnectionTestParams = INyalaConnectionTestParamsSqlite | INyalaConnectionTestParamsPostgresql;
+
+export interface INyalaConnectionTestParamsSqlite {
 	readonly driver: 'sqlite';
 	readonly path: string;
 	readonly readOnly: boolean;
+}
+
+export interface INyalaConnectionTestParamsPostgresql {
+	readonly driver: 'postgresql';
+	readonly host: string;
+	readonly port: number;
+	readonly database: string;
+	readonly user: string;
+	readonly sslMode: 'verify-full' | 'disable';
+	readonly readOnly: true;
+	readonly password?: string;
 }
 
 export interface INyalaConnectionTestResult {
@@ -106,10 +119,24 @@ export interface INyalaConnectionTestResult {
 	readonly elapsedMs: number;
 }
 
-export interface INyalaConnectionOpenParams {
+export type INyalaConnectionOpenParams = INyalaConnectionOpenParamsSqlite | INyalaConnectionOpenParamsPostgresql;
+
+export interface INyalaConnectionOpenParamsSqlite {
 	readonly driver: 'sqlite';
 	readonly path: string;
 	readonly readOnly: boolean;
+	readonly profileId?: string;
+}
+
+export interface INyalaConnectionOpenParamsPostgresql {
+	readonly driver: 'postgresql';
+	readonly host: string;
+	readonly port: number;
+	readonly database: string;
+	readonly user: string;
+	readonly sslMode: 'verify-full' | 'disable';
+	readonly readOnly: true;
+	readonly password?: string;
 	readonly profileId?: string;
 }
 
@@ -120,7 +147,7 @@ export interface INyalaConnectionOpenResult {
 }
 
 export interface INyalaConnectionOpenResultCapabilities {
-	readonly driver: 'sqlite';
+	readonly driver: 'sqlite' | 'postgresql';
 	readonly readOnly: boolean;
 	readonly cancel: 'none' | 'cooperative';
 	readonly supportsTransactions: boolean;
@@ -146,7 +173,7 @@ export interface INyalaConnectionListSessionsResult {
 export interface INyalaConnectionListSessionsResultSessionsItem {
 	readonly sessionId: NyalaId;
 	readonly sessionGeneration: number;
-	readonly driver: 'sqlite';
+	readonly driver: 'sqlite' | 'postgresql';
 	readonly state: 'open' | 'closed' | 'lost';
 }
 
@@ -154,7 +181,7 @@ export interface INyalaMetadataListObjectsParams {
 	readonly sessionId: NyalaId;
 	readonly sessionGeneration: number;
 	readonly schema?: string;
-	readonly kinds?: readonly ('table' | 'view' | 'index')[];
+	readonly kinds?: readonly ('table' | 'view' | 'index' | 'schema')[];
 	readonly cursor?: string | null;
 	readonly limit: number;
 }
@@ -167,7 +194,7 @@ export interface INyalaMetadataListObjectsResult {
 
 export interface INyalaMetadataListObjectsResultObjectsItem {
 	readonly name: string;
-	readonly kind: 'table' | 'view' | 'index';
+	readonly kind: 'table' | 'view' | 'index' | 'schema';
 	readonly schema?: string;
 }
 

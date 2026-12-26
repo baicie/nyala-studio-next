@@ -26,7 +26,7 @@ Workbench UI (Connections View, 未来的 Query Editor)
   -> INyalaConnectionService            src/vs/workbench/contrib/nyala/connections/common/
     -> INyalaRuntimeBridge (renderer)   .../connections/browser/nyalaRuntimeBridge.ts
       -> IMainProcessService channel    'nyalaRuntime'
-        -> NyalaRuntimeChannel          src/vs/platform/nyalaRuntime/electron-main/nyalaRuntimeChannel.ts
+        -> NyalaRuntimeChannel          src/vs/platform/nyalaRuntime/node/nyalaRuntimeChannel.ts
           -> NyalaRuntimeMainHandler    .../electron-main/nyalaRuntimeMainHandler.ts
             -> NyalaRuntimeSupervisor   .../node/nyalaRuntimeSupervisor.ts
               -> nyala-runtime stdio RPC

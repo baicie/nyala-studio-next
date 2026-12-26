@@ -6,7 +6,7 @@
 |---|---|---|
 | 窗口布局、Workbench UI | 原生 IStorageService | 保持 VS Code 默认行为 |
 | 连接树位置 | `IStorageService` 的 WORKSPACE / MACHINE | 仅本机当前工作区，按节点记忆，独立于 SQL 草稿设置 |
-| Nyala ConnectionProfile | Rust Local Store（可 SQLite） | 含非敏感字段与 secretRef |
+| Nyala ConnectionProfile | `IStorageService` 的 PROFILE / MACHINE | 只含端点和标签，凭据单独保存 |
 | Password/Token/Private Key | OS Keychain / Credential Manager 等 | 不保存在普通 SQLite/JSON |
 | SQL Draft | 带版本的本地草稿存储 | 可含敏感查询，应允许关闭保存/清空 |
 | Query History | 本地受控 History Store | 默认不保存结果行，支持关闭与清除 |
@@ -16,6 +16,8 @@
 ## Profile 结构
 
 `profileId`, `displayName`, `driver`, `target`, `defaultDatabase`, `sslOptions`, `connectTimeoutMs`, `environmentTag`, `secretRef`, `createdAt`, `updatedAt`；任何原生完整 DSN 包含密码的情况需拆分并脱敏。
+
+当前 `nyala.connections.profiles` 兼容已有 SQLite 平铺记录。PostgreSQL 配置保存主机、端口、库、用户、TLS 模式和只读标记，用户名与地址在本机可见。密码由 `ISecretStorageService` 管理，按配置 ID 关联，取出时核对绑定的端点、用户和 TLS 模式。配置被修改或凭据缺失时，需要重新添加连接输入密码。不会尝试其他目标或降级 TLS。
 
 ## 连接树位置
 

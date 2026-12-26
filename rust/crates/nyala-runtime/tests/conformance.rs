@@ -831,8 +831,8 @@ fn hello_reply_agrees_with_the_sample_session() {
 	assert_eq!(result["protocolMajor"], expected["protocolMajor"]);
 	assert_eq!(result["protocolMinor"], expected["protocolMinor"]);
 	assert_eq!(result["limits"], expected["limits"]);
-	// The sample session advertises every v1 feature; this build only answers with features it
-	// implements, and never with one the client did not offer.
+	// A 1.0 SQLite client can use the 1.1 runtime without opting in to PostgreSQL.
+	assert_eq!(result["features"], expected["features"]);
 	let offered = request["params"]["supportedFeatures"].as_array().unwrap();
 	for feature in result["features"].as_array().unwrap() {
 		assert!(offered.contains(feature), "{feature} was not offered");

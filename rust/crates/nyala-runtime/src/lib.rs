@@ -25,6 +25,7 @@ pub mod error;
 pub mod events;
 pub mod framing;
 pub mod metadata;
+pub(crate) mod postgres;
 pub mod protocol;
 pub mod query;
 pub mod server;

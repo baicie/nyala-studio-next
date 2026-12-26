@@ -1,6 +1,6 @@
-# Nyala RPC 合同 v1.0（stdio · Length-prefixed JSON）
+# Nyala RPC 合同 v1.1（stdio · Length-prefixed JSON）
 
-> 状态：**Draft for review** · 协议版本 `1.0` · 生成日期 2026-10-28
+> 状态：**Draft for review** · 协议版本 `1.1` · 更新日期 2026-12-26
 > 上位设计：[08-ipc-contract.md](../../docs/nyala-kickoff/docs/08-ipc-contract.md)、[07-sql-runtime.md](../../docs/nyala-kickoff/docs/07-sql-runtime.md)
 > 本目录是 P1 的**可执行**合同：`v1/` 下的 envelope schema、错误码表和一致性样例必须与 Rust Runtime 同步演进，不得由实现单方面漂移。
 
@@ -35,7 +35,7 @@
 成功响应：
 
 ```json
-{"jsonrpc":"2.0","id":"rq_001","result":{"protocolMajor":1,"protocolMinor":0,"runtimeBuild":"0.1.0","features":["sqlite"],"limits":{"frameMaxBytes":8388608,"maxInitialRows":200,"maxPageRows":1000,"maxResultTtlSecs":300,"maxConcurrentExecutions":4}}}
+{"jsonrpc":"2.0","id":"rq_001","result":{"protocolMajor":1,"protocolMinor":1,"runtimeBuild":"0.1.0","features":["sqlite"],"limits":{"frameMaxBytes":8388608,"maxInitialRows":200,"maxPageRows":1000,"maxResultTtlSecs":300,"maxConcurrentExecutions":4}}}
 ```
 
 失败响应：
@@ -69,17 +69,25 @@
 
 - `protocolMajor` 不同：回 `PROTOCOL_MISMATCH`，Runtime 以退出码 2 结束，客户端不得重试同一进程。
 - `protocolMinor` 不同：按 `features` 能力位协商，客户端**不得**调用 `features` 中缺失的方法；未知通知必须静默忽略。
-- `features` 是稳定字符串集合，v1 已知取值：`sqlite`、`metadata.listObjects`、`query.execute`、`query.cancel`、`result.fetchPage`、`result.release`。
+- `features` 是稳定字符串集合，v1 已知取值：`sqlite`、`postgresql`、`metadata.listObjects`、`query.execute`、`query.cancel`、`result.fetchPage`、`result.release`。
 - 新增可选字段属于 minor；改字段语义、删字段、改枚举默认值属于 major（见 §8）。
 
-## 4. 方法目录（v1.0 最小集）
+### 3.1 PostgreSQL 可选能力
+
+1.1 通过 `postgresql` 增加独立的连接参数分支。旧版调用者继续协商 `sqlite` 并使用原样的文件路径请求。未协商的驱动在建连前被拒绝。两种驱动共用会话、元数据、查询、取消和结果协议，关闭与列出会话需要已协商任一驱动。工作台只在 PostgreSQL 及所需查询能力齐全时开放入口。
+
+- SQLite 参数为 `driver=sqlite`、`path`、`readOnly`。PostgreSQL 参数为 `driver=postgresql`、`host`、整数 `port`、`database`、`user`、`sslMode`、`readOnly=true`，可带瞬态 `password`。仅 open 还可带 `profileId`。密码不写入响应、日志或布局。TLS 使用 `verify-full`，仅数字环回地址允许显式 `disable`。
+- PostgreSQL 使用 `kinds=["schema"]` 单独列模式。展开后传入 `schema` 和目标类型，描述时传入 `object.schema` 与 `object.name`。分页沿用 `limit`、`hasMore`、`nextCursor`，禁止跨模式和类型使用游标。
+- 只读单语句沿用执行状态通知和有界分页结果，连接丢失时不得自动重放。见 [ADR 0010](../../docs/adr/0010-postgresql-readonly.md)。静态样例及反例见 `scripts/nyala/validate-rpc-contract.ts`，原有 SQLite conformance 回放仍可离线运行。
+
+## 4. 方法目录（v1.1）
 
 | Method | 请求参数 | 结果 | 幂等/语义 |
 |---|---|---|---|
 | `runtime.hello` | protocolMajor、protocolMinor、clientBuild、supportedFeatures | protocolMajor/Minor、runtimeBuild、features、limits | 每连接一次 |
 | `runtime.health` | `{}` | status、uptimeMs、activeSessions、activeExecutions、pendingResults | 只读 |
-| `connection.test` | driver、path、readOnly | ok、serverVersion?、elapsedMs | 不建立持久 Session |
-| `connection.open` | driver、path、readOnly、profileId? | sessionId、sessionGeneration、capabilities | 每次返回新 generation |
+| `connection.test` | §3.1 对应驱动的参数 | ok、serverVersion?、elapsedMs | 不建立持久 Session |
+| `connection.open` | §3.1 对应驱动的参数、profileId? | sessionId、sessionGeneration、capabilities | 每次返回新 generation |
 | `connection.close` | sessionId、sessionGeneration | closed | 幂等；generation 不匹配回 `INVALID_SESSION` |
 | `connection.listSessions` | `{}` | sessions[] | 只读 |
 | `metadata.listObjects` | sessionId、sessionGeneration、schema?、kinds?、cursor?、limit | objects[]、hasMore、nextCursor | cursor 不透明 |

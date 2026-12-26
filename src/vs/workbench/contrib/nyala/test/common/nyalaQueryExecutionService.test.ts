@@ -100,6 +100,11 @@ class FakeConnectionService implements INyalaConnectionService {
 	readonly onDidChangeRuntime = this.runtimeChanges.event;
 
 	rows: INyalaConnectionState[] = [];
+	readonly losses: INyalaConnectionHandle[] = [];
+
+	reportConnectionLoss(handle: INyalaConnectionHandle): void {
+		this.losses.push(handle);
+	}
 	runtimeState: INyalaRuntimeState = { generation: 1, status: 'ready' };
 
 	get connections(): readonly INyalaConnectionState[] {
@@ -452,6 +457,29 @@ suite('Nyala query execution service', () => {
 			state: 'unknown',
 			reason: 'reply-lost',
 		});
+	});
+
+	test('a confirmed network loss identifies the original session and never replays a query', async () => {
+		const original = connected('p_a', 's_a');
+		connections.rows = [{
+			...original,
+			profile: { ...original.profile, target: { driver: 'postgresql', host: 'db.example', port: 5432, database: 'reports', user: 'reader', sslMode: 'verify-full', readOnly: true } },
+		}, connected('p_b', 's_b')];
+		const context = contextService.create('q_1');
+		await contextService.bind(context, 'p_a');
+		assert.strictEqual(context.binding?.driver, 'postgresql');
+		assert.strictEqual(context.defaultDatabase, 'reports');
+		const { promise, request } = await start('q_1');
+		request.answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'queued', sequence: 1 } });
+		await promise;
+		await contextService.bind(context, 'p_b');
+		bridge.queryChanges.fire(stateEvent('ex_1', 'unknown', 2, {
+			error: { code: -32002, message: 'Network unreachable', data: { kind: 'NETWORK_UNREACHABLE', retryable: true } },
+		}));
+		assert.deepStrictEqual(connections.losses, [original.handle]);
+		assert.strictEqual(context.binding?.profileId, 'p_b');
+		assert.strictEqual(context.defaultDatabase, undefined);
+		assert.strictEqual(bridge.pending(NyalaRuntimeCommand.QueryExecute).length, 1);
 	});
 
 	test('an UNKNOWN_COMMIT_STATUS failure is preserved verbatim and has no retry path', async () => {

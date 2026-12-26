@@ -29,6 +29,10 @@ DriverCapabilities
 
 ## PostgreSQL
 
+[只读预览](../../adr/0010-postgresql-readonly.md) 以 PostgreSQL 17 为实测目标。每个配置固定一个数据库，按模式、对象类型、对象名分层。模式只列有 USAGE 的非系统模式。表和视图要求关系级 SELECT 权限，索引按所属表过滤，仅有列级授权的表暂不展示。列描述包括类型、可空性和主键信息。游标限定在原会话、模式及对象类型集合内，按名称稳定翻页。生成查询分别转义模式和对象标识符。
+
+以下为后续完整能力规划。
+
 - `host/port/database/user/sslmode` 配置；OS Keychain 保存 secretRef；TLS 证书检验策略明确。
 - `pg_catalog` / `information_schema` 列、类型、默认值、索引、约束、Schema。
 - 使用 PG cancel request 的语义；若取消失败状态仍需等待结果/检查。

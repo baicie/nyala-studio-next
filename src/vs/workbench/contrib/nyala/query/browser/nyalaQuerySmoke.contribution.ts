@@ -86,7 +86,7 @@ class NyalaQuerySmokeContribution extends Disposable implements IWorkbenchContri
 			connections: () => connectionService.connections.map(state => ({
 				profileId: state.profile.profileId,
 				displayName: state.profile.displayName,
-				path: state.profile.target.path,
+				path: state.profile.target.driver === 'sqlite' ? state.profile.target.path : '',
 				status: state.status,
 				tables: connectionService.catalog(state.profile.profileId)?.tables ?? [],
 			})),

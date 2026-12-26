@@ -22,6 +22,12 @@ Status Bar: Active Profile/DB/Schema · READ ONLY · Query State · Elapsed
 
 连接树按本机工作区自动记住展开的连接、分组和表或视图，以及选中行和滚动位置。重开工作台时自动重连上次保持连接的数据库，目录可用后恢复仍存在的节点。主动断开的库保持断开，可单击库名或右键选择 Connect。手动收起的分组保持收起。搜索和筛选条件不保存。
 
+### PostgreSQL 只读预览
+
+用命令面板的 `Nyala: Add PostgreSQL Connection` 或连接树右键菜单开始，逐项填写主机、端口、数据库、只读用户名、TLS 模式与密码。默认校验证书与主机名。本机测试可用 `127.0.0.1` 或 `::1` 并显式选择 `disable`。认证失败后按相同端点、用户与 TLS 模式重新添加，即可更新凭据。不要把密码填入主机名或 SQL。
+
+连接下先展开模式，再选择 Tables、Views 或 Indexes。右键表或视图使用 Generate SELECT，核对标签的连接名与带模式名的 SQL 后按 ⌘Enter。每次只执行一个只读查询。连接丢失时需手动 Connect，再在原标签用 Change Connection 选回数据库。
+
 ## 空状态
 
 - 初次启动：主要 CTA 为 `Create Connection`、`Open SQLite File`、`Open SQL File`；展示最近连接但不得暴露凭证。

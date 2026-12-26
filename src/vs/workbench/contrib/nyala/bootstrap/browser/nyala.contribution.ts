@@ -9,10 +9,13 @@ import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '.
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
 import { Action2, MenuId, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { connectionParams, connectionTarget, INyalaPostgresTarget, NyalaRequestError } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeRequest.js';
+import { IInputBox, IQuickInputService, QuickInputType } from '../../../../../platform/quickinput/common/quickInput.js';
 import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { basename } from '../../../../../base/common/path.js';
-import { INyalaConnectionService } from '../../connections/common/nyalaConnectionService.js';
+import { connectionTargetLabel, INyalaConnectionService } from '../../connections/common/nyalaConnectionService.js';
+import { NYALA_POSTGRESQL_AVAILABLE } from '../../connections/browser/nyalaConnectionService.contribution.js';
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ThemeSettingDefaults, ThemeSettings } from '../../../../services/themes/common/workbenchThemeService.js';
 import { IStatusbarEntry, IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '../../../../services/statusbar/browser/statusbar.js';
@@ -24,10 +27,9 @@ import { registerIcon } from '../../../../../platform/theme/common/iconRegistry.
 import { Extensions as ViewExtensions, IViewContainersRegistry, IViewsRegistry, ViewContainerLocation } from '../../../../common/views.js';
 import { ViewPaneContainer } from '../../../../browser/parts/views/viewPaneContainer.js';
 import { NYALA_CONNECTIONS_CONTAINER_ID, NyalaActivityBarContribution } from './nyalaActivityBar.js';
-import { NYALA_ADD_SQLITE_CONNECTION_COMMAND_ID, NYALA_CONNECT_COMMAND_ID, NYALA_DISCONNECT_COMMAND_ID, NYALA_REFRESH_CONNECTIONS_COMMAND_ID } from './nyalaConnectionMenu.js';
+import { NYALA_ADD_POSTGRESQL_CONNECTION_COMMAND_ID, NYALA_ADD_SQLITE_CONNECTION_COMMAND_ID, NYALA_CONNECT_COMMAND_ID, NYALA_DISCONNECT_COMMAND_ID, NYALA_REFRESH_CONNECTIONS_COMMAND_ID } from './nyalaConnectionMenu.js';
 import { NYALA_CONNECTIONS_VIEW_ID, NyalaConnectionsView } from './nyalaConnectionsView.js';
 import './nyalaOutput.js';
-import './../../connections/browser/nyalaConnectionService.contribution.js';
 
 // Set the product default without writing user settings or overriding a chosen theme.
 Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerDefaultConfigurations([{
@@ -36,7 +38,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 
 export const NYALA_HELLO_COMMAND_ID = 'nyala.hello';
 export const NYALA_FOCUS_CONNECTIONS_COMMAND_ID = 'nyala.focusConnections';
-export { NYALA_ADD_SQLITE_CONNECTION_COMMAND_ID, NYALA_CONNECT_COMMAND_ID, NYALA_DISCONNECT_COMMAND_ID, NYALA_REFRESH_CONNECTIONS_COMMAND_ID };
+export { NYALA_ADD_POSTGRESQL_CONNECTION_COMMAND_ID, NYALA_ADD_SQLITE_CONNECTION_COMMAND_ID, NYALA_CONNECT_COMMAND_ID, NYALA_DISCONNECT_COMMAND_ID, NYALA_REFRESH_CONNECTIONS_COMMAND_ID };
 
 registerAction2(class extends Action2 {
 
@@ -101,6 +103,114 @@ export async function addProfileForUri(connectionService: INyalaConnectionServic
 		target: { driver: 'sqlite', path, readOnly: true },
 	});
 	await connectionService.connect(profileId);
+}
+
+registerAction2(class extends Action2 {
+
+	constructor() {
+		super({
+			id: NYALA_ADD_POSTGRESQL_CONNECTION_COMMAND_ID,
+			title: localize2('nyala.connection.addPostgreSQL', "Nyala: Add PostgreSQL Connection"),
+			precondition: NYALA_POSTGRESQL_AVAILABLE,
+			menu: {
+				id: MenuId.ViewTitle,
+				when: ContextKeyExpr.equals('view', NYALA_CONNECTIONS_VIEW_ID),
+				group: '1_connections',
+			},
+			f1: true,
+		});
+	}
+
+	override async run(accessor: ServicesAccessor): Promise<void> {
+		const connections = accessor.get(INyalaConnectionService);
+		const notifications = accessor.get(INotificationService);
+		const input = accessor.get(IQuickInputService);
+		if (!connections.canUsePostgreSQL) {
+			notifications.warn(localize('nyala.connection.noPostgreSQL', "PostgreSQL requires the built-in connector and a compatible runtime."));
+			return;
+		}
+		try {
+			const profileId = await addPostgreSQLProfile(connections, input);
+			if (profileId) {
+				await connections.connect(profileId);
+			}
+		} catch (error) {
+			notifications.error(error instanceof NyalaRequestError ? error.safeDetail : localize('nyala.connection.pgAddFailed', "The PostgreSQL connection could not be added."));
+		}
+	}
+});
+
+/** Collect the target first. Password input is masked and never included in a profile. */
+async function addPostgreSQLProfile(connections: INyalaConnectionService, input: IQuickInputService): Promise<string | undefined> {
+	const defaults: INyalaPostgresTarget = {
+		driver: 'postgresql', host: '127.0.0.1', port: 5432, database: 'postgres', user: 'postgres', sslMode: 'verify-full', readOnly: true,
+	};
+	const field = (key: 'host' | 'port' | 'database' | 'user', title: string) => input.input({
+		title,
+		value: key === 'user' ? '' : String(defaults[key]),
+		prompt: key === 'user' ? localize('nyala.connection.pgUserPrompt', "Use a database role with read-only permissions.") : undefined,
+		validateInput: async value => {
+			try {
+				connectionTarget({ ...defaults, [key]: key === 'port' && /^\d+$/.test(value) ? Number(value) : value });
+				return undefined;
+			} catch {
+				if (key === 'host') {
+					return localize('nyala.connection.invalidHost', "Enter a host name or IP address without a port.");
+				}
+				return key === 'port' ? localize('nyala.connection.invalidPort', "Enter a port from 1 to 65535.")
+					: localize('nyala.connection.invalidName', "Enter a name of 1 to 63 UTF-8 bytes without control characters.");
+			}
+		},
+	});
+	const host = await field('host', localize('nyala.connection.pgHost', "PostgreSQL: Host"));
+	if (host === undefined) {
+		return;
+	}
+	const port = await field('port', localize('nyala.connection.pgPort', "PostgreSQL: Port"));
+	if (port === undefined) {
+		return;
+	}
+	const database = await field('database', localize('nyala.connection.pgDatabase', "PostgreSQL: Database"));
+	if (database === undefined) {
+		return;
+	}
+	const user = await field('user', localize('nyala.connection.pgUser', "PostgreSQL: User"));
+	if (user === undefined) {
+		return;
+	}
+	const modes: { label: INyalaPostgresTarget['sslMode']; description: string }[] = [
+		{ label: 'verify-full', description: localize('nyala.connection.pgVerify', "Verify the certificate and host name") }
+	];
+	if (host === '127.0.0.1' || host === '::1') {
+		modes.push({ label: 'disable', description: localize('nyala.connection.pgDisable', "No encryption (local loopback only)") });
+	}
+	const mode = await input.pick(modes, { title: localize('nyala.connection.pgTLS', "PostgreSQL: SSL Mode"), activeItem: modes[0] });
+	if (!mode) {
+		return;
+	}
+	const target: INyalaPostgresTarget = { ...defaults, host, port: Number(port), database, user, sslMode: mode.label };
+	const prompt = input.input({
+		title: localize('nyala.connection.pgPassword', "PostgreSQL: Password"),
+		prompt: localize('nyala.connection.pgPasswordPrompt', "Stored in secret storage. Leave blank for a connection without a password."),
+		password: true,
+		validateInput: async value => {
+			try {
+				connectionParams({ ...target, password: value });
+				return undefined;
+			} catch {
+				return localize('nyala.connection.invalidPassword', "Use up to 4096 UTF-8 bytes without a null character.");
+			}
+		},
+	});
+	// Quick Input reuses its DOM input after hiding. Clear it while the controller
+	// still owns the field, both after acceptance and on Escape or focus loss.
+	const box = input.currentQuickInput?.type === QuickInputType.InputBox ? input.currentQuickInput as IInputBox : undefined;
+	const cleanup = box?.onWillHide(() => { box.value = ''; });
+	const password = await prompt.finally(() => cleanup?.dispose());
+	if (password === undefined) {
+		return;
+	}
+	return connections.addProfile({ displayName: connectionTargetLabel(target), target }, password);
 }
 
 registerAction2(class extends Action2 {

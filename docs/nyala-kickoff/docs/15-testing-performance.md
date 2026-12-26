@@ -3,7 +3,7 @@
 ## 测试金字塔
 
 1. **Rust 单元**：Driver Capabilities、状态机、SQL Value 类型、错误归类、授权策略。
-2. **Rust 集成**：真实 SQLite Fixture；PostgreSQL/MySQL 临时容器（后续）；Txn/取消/超时/权限。
+2. **Rust 集成**使用真实 SQLite 文件和隔离的 PostgreSQL 临时集群，验证只读、权限、取消与超时。MySQL 和写事务另行验收。
 3. **Protocol Contract**：TS/Rust 版本兼容、Framing、错误/通知序列、半包/长帧/进程退出。
 4. **Workbench 单元**：Editor QueryContext、连接树模型、Commands、ResultPageCache、Grid Selection。
 5. **桌面 E2E**：真实 Electron 窗口启动、操作 UI、SQL 完整闭环、恢复、异常与扩展激活。
@@ -30,6 +30,40 @@
 | TLS/certs | 不适用 | 必需 | 必需 |
 | EXPLAIN | 后续 | 必需 | 必需 |
 | 多结果集 | 后续 | 协议明确 | 驱动明确 |
+
+## PostgreSQL 只读预览验收
+
+范围见 [ADR 0010](../../adr/0010-postgresql-readonly.md)。在 macOS 仓库根目录运行，使用仓库指定的 Node.js、pnpm 依赖和 Rust 工具链。需安装 Homebrew PostgreSQL 17、OpenSSL 3，以及包含 `nyala.postgresql` 和对应 Rust 引擎的 Nyala Studio。桌面调试端口 `9361` 需空闲，可用 `--port` 更换。
+
+```sh
+(
+  set -eu
+  unset DEBUG PWDEBUG
+  export PG_BINDIR="$(brew --prefix postgresql@17)/bin"
+  export OPENSSL="$(brew --prefix openssl@3)/bin/openssl"
+  run_dir="$(mktemp -d /private/tmp/nyala-pg.XXXXXXXX)"
+  fixture="$run_dir/fixture"
+  echo "$run_dir"
+  scripts/nyala/pg-fixture.sh start "$fixture"
+  trap 'scripts/nyala/pg-fixture.sh clean "$fixture"' EXIT
+  NYALA_TEST_PG_FIXTURE="$fixture" cargo test --manifest-path rust/Cargo.toml \
+    --locked -p nyala-runtime --lib live_postgres -- --ignored
+  node --experimental-strip-types scripts/nyala/smoke-postgres.ts \
+    --fixture "$fixture" --app "/Applications/Nyala Studio.app" \
+    --port 9361 --evidence "$run_dir/desktop"
+)
+```
+
+[夹具脚本](../../../scripts/nyala/pg-fixture.sh)在 `127.0.0.1` 的临时端口创建两个测试库和独立只读用户，随机 SCRAM 密码仅存放在权限为 `0600` 的测试文件中。子 Shell 退出时停止并清理集群，保留 `desktop/result.json` 和隔离配置供排查。异常中断后可对本次输出目录下的 `fixture` 再执行 `clean`。勿使用已有集群、真实凭据或上传整个临时目录。
+
+| 套件 | 验收条件 |
+|---|---|
+| [Rust 真库测试](../../../rust/crates/nyala-runtime/src/postgres/tests.rs) | 显式运行 `live_postgres`，普通测试默认跳过。错误密码被拒绝且错误中不含密码。默认信任链拒绝自签证书，仅为测试连接器指定该证书后 `verify-full` 能连通，不修改系统信任 |
+| Rust 数据与资源 | 核对只读事务、可见模式、目录分页、列描述、精确数值、日期、时区、空值和二进制。10,000 行可读，10,001 行及超预算结果明确拒绝。区分权限错误、超时和主动取消，随后可再次查询 |
+| [安装版桌面回归](../../../scripts/nyala/smoke-postgres.ts) | 在隐藏窗口中更正密码并复用原配置。树按权限显示模式、表、视图、索引和列。生成带模式名的查询后等待手动执行。双标签同名表分别返回 A 和 B，105 行翻页不重复执行 |
+| 桌面异常与隐私 | 写入、越权读取和不受信任的 TLS 连接均被拒绝。取消后可重查。仅中断 B 库中 PID 和随机查询标记同时匹配的会话，执行转为 `unknown`，手动重连不重放。检查连接树、冒烟接口、日志和用户目录无明文测试密码 |
+
+桌面脚本仅对本机环回连接显式选择 `disable`，使用内存密钥存储，不保存截图。系统钥匙串跨启动恢复、受信任远端 TLS、Windows、执行计划和导出需另行验收。各次实测结果记录在[项目进度](../PROGRESS.md)。
 
 ## SQLite 本地只读试用
 

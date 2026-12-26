@@ -21,12 +21,14 @@ import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
 import { INyalaRuntimeState } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeIpc.js';
+import { NyalaSqlDialect } from './nyalaSqlStatements.js';
 
 /**
  * The session one query tab is allowed to talk to. Captured when the user binds the tab; never
  * refreshed in place. A later session, even for the same profile, is a different binding.
  */
 export interface INyalaQueryBinding {
+	readonly driver?: NyalaSqlDialect;
 	readonly profileId: string;
 	/** The profile label at bind time, so the tab can explain itself without another lookup. */
 	readonly profileName: string;

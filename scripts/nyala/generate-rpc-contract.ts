@@ -76,7 +76,7 @@ const pascal = text => text
 	.map(part => part[0].toUpperCase() + part.slice(1))
 	.join('');
 
-const quote = text => `'${text.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
+const quote = text => `'${text.replace(/\\/g, '\\\\').replace(/'/g, '\\\'')}'`;
 
 //#region TypeScript
 
@@ -119,7 +119,7 @@ function tsType(node, hint, nested) {
 	}
 
 	if (node.const !== undefined) {
-		return quote(node.const);
+		return typeof node.const === 'boolean' ? String(node.const) : quote(node.const);
 	}
 
 	if (node.enum !== undefined) {
@@ -158,6 +158,19 @@ function tsType(node, hint, nested) {
 }
 
 function tsInterface(node, name, nested) {
+	// A connection's driver identifies the exact fields required on the wire.
+	if (node.oneOf) {
+		const variants = node.oneOf.map(branch => {
+			const driver = branch.properties?.driver?.const;
+			if (typeof driver !== 'string' || !branch.required?.includes('driver')) {
+				throw new Error(`unsupported interface union at ${name}`);
+			}
+			const variant = name + pascal(driver);
+			nested.push(tsInterface(branch, variant, nested));
+			return variant;
+		});
+		return `export type ${name} = ${variants.join(' | ')};`;
+	}
 	const required = new Set(node.required ?? []);
 	const lines = [`export interface ${name} {`];
 	for (const [key, property] of Object.entries(node.properties ?? {})) {

@@ -591,6 +591,16 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 		}
 	}
 
+	private publishRuntimeUpdate(record: INyalaExecutionRecord): void {
+		// Only retire the snapshot's session. A late result can arrive after the tab
+		// or profile has already been rebound to another connection.
+		if (isTerminalState(record.state) && record.error?.data.kind === 'NETWORK_UNREACHABLE') {
+			const { profileId, sessionId, sessionGeneration, runtimeGeneration } = record.snapshot;
+			this.connectionService.reportConnectionLoss?.({ profileId, sessionId, sessionGeneration, runtimeGeneration });
+		}
+		this._onDidChangeExecution.fire(record);
+	}
+
 	private applyEvent(record: INyalaExecutionRecord, event: INyalaQueryStateChangedEvent): void {
 		const update = applyStateChange(record, event, Date.now());
 		if (update.kind === 'gap') {
@@ -605,7 +615,7 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 		}
 		this.registerResults(record, event.resultIds ?? []);
 		this.settleOwnerless(record);
-		this._onDidChangeExecution.fire(record);
+		this.publishRuntimeUpdate(record);
 	}
 
 	private async calibrate(record: INyalaExecutionRecord): Promise<void> {
@@ -636,7 +646,7 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 				}
 				this.registerResults(record, answer.result.resultIds ?? []);
 				this.settleOwnerless(record);
-				this._onDidChangeExecution.fire(record);
+				this.publishRuntimeUpdate(record);
 			}
 		} finally {
 			this.calibrating.delete(executionId);
@@ -660,19 +670,19 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 			answer = await this.bridge.call<INyalaQueryGetStateResult>(NyalaRuntimeCommand.QueryGetState, { executionId });
 		} catch (error) {
 			record.metadataUnavailable = 'the runtime could not be reached';
-			this._onDidChangeExecution.fire(record);
+			this.publishRuntimeUpdate(record);
 			return;
 		}
 		if (!answer.ok) {
 			record.metadataUnavailable = answer.error.data.safeDetail ?? answer.error.message;
-			this._onDidChangeExecution.fire(record);
+			this.publishRuntimeUpdate(record);
 			return;
 		}
 		// Same-execution, same-generation, still-adopted checks: a reply that fails any of them is
 		// about something else and must not be installed on this record.
 		if (answer.runtimeGeneration !== record.snapshot.runtimeGeneration || answer.result.executionId !== executionId || this.byExecution.get(executionId) !== record) {
 			record.metadataUnavailable = 'the reply belongs to another execution or runtime generation';
-			this._onDidChangeExecution.fire(record);
+			this.publishRuntimeUpdate(record);
 			return;
 		}
 		record.elapsedMs ??= answer.result.elapsedMs;
@@ -692,7 +702,7 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 		record.metadataSettled = true;
 		record.metadataUnavailable = undefined;
 		this.settleOwnerless(record);
-		this._onDidChangeExecution.fire(record);
+		this.publishRuntimeUpdate(record);
 	}
 
 	private onRuntimeState(state: INyalaRuntimeState): void {

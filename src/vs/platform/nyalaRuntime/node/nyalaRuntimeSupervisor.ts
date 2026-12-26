@@ -56,7 +56,7 @@ export interface INyalaRuntimeSupervisorOptions {
 export type NyalaRuntimeSupervisorState =
 	| { readonly type: 'idle' }
 	| { readonly type: 'starting'; readonly generation: number; readonly pid: number | undefined }
-	| { readonly type: 'ready'; readonly generation: number; readonly pid: number | undefined; readonly runtimeBuild: string }
+	| { readonly type: 'ready'; readonly generation: number; readonly pid: number | undefined; readonly runtimeBuild: string; readonly features: readonly string[] }
 	/** Waiting `delayMs` before the next generation is launched. */
 	| { readonly type: 'restarting'; readonly delayMs: number; readonly reason: string }
 	/** No further automatic restart. {@link NyalaRuntimeSupervisor.restart} can still try again. */
@@ -274,7 +274,7 @@ export class NyalaRuntimeSupervisor extends Disposable {
 		this.restartReason = undefined;
 		this.requestsLost = false;
 		this.logger.info(`${this.options.label} #${generation}: ready (pid ${process.pid}, build ${hello.runtimeBuild}, protocol ${hello.protocolMajor}.${hello.protocolMinor})`);
-		this.setState({ type: 'ready', generation, pid: process.pid, runtimeBuild: hello.runtimeBuild });
+		this.setState({ type: 'ready', generation, pid: process.pid, runtimeBuild: hello.runtimeBuild, features: hello.features });
 		this.stableTimer.value = disposableTimeout(() => {
 			this.restarts = 0;
 		}, this.policy.stableAfterMs);

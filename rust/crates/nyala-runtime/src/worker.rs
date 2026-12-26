@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-//! The session worker: the thread that owns one session's SQLite connection, runs its
+//! The session worker: the thread that owns one session's connection, runs its
 //! statements and reports what it found (N-106, N-108).
 //!
 //! rusqlite's `Connection` is `Send` but not `Sync`, so at most one thread may use it at a time.
@@ -22,7 +22,7 @@
 //! rolls back to the level it found, so a half-run script cannot leave its locks and its partial
 //! writes on the connection for the next execution.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -61,7 +61,7 @@ const WORKER_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 /// session starts closing at the same moment; a stop the session or a client asked for is a
 /// cancellation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stop {
+pub(crate) enum Stop {
 	Running = 0,
 	TimedOut = 1,
 	Cancelled = 2,
@@ -72,7 +72,7 @@ impl Stop {
 		Arc::new(AtomicU8::new(Stop::Running as u8))
 	}
 
-	fn load(stop: &AtomicU8) -> Stop {
+	pub(crate) fn load(stop: &AtomicU8) -> Stop {
 		match stop.load(Ordering::SeqCst) {
 			1 => Stop::TimedOut,
 			2 => Stop::Cancelled,
@@ -85,7 +85,7 @@ impl Stop {
 	}
 
 	/// The terminal state and error of a statement this stop ended.
-	fn outcome(self) -> Option<(State, RpcError)> {
+	pub(crate) fn outcome(self) -> Option<(State, RpcError)> {
 		match self {
 			Stop::Running => None,
 			Stop::TimedOut => Some((
@@ -322,12 +322,21 @@ enum Command {
 	},
 }
 
-/// The worker thread of one session: it owns the [`Database`] and runs what the request loop hands
-/// over. The request loop keeps only [`Worker::interrupt`], which SQLite allows from any thread.
+enum SessionDatabase {
+	Sqlite(Database),
+	Postgres(Box<crate::postgres::Database>),
+}
+
+enum Interrupt {
+	Sqlite(ConnectionInterrupt),
+	Postgres(Arc<AtomicBool>),
+}
+
+/// One session thread owns the database. Only cancellation flags and the request queue are shared.
 pub(crate) struct Worker {
 	session: String,
 	commands: mpsc::Sender<Command>,
-	interrupt: Arc<ConnectionInterrupt>,
+	interrupt: Interrupt,
 	joined: Option<thread::JoinHandle<()>>,
 }
 
@@ -346,13 +355,45 @@ impl Worker {
 		database: Database,
 		events: events::Sender,
 	) -> Result<Worker, RpcError> {
-		let interrupt = Arc::new(database.interrupt_handle());
+		let interrupt = Interrupt::Sqlite(database.interrupt_handle());
+		Self::start(
+			session,
+			SessionDatabase::Sqlite(database),
+			events,
+			interrupt,
+		)
+	}
+
+	pub(crate) fn postgres(
+		session: &str,
+		database: crate::postgres::Database,
+		events: events::Sender,
+	) -> Result<Worker, RpcError> {
+		let interrupt = Interrupt::Postgres(database.closing());
+		Self::start(
+			session,
+			SessionDatabase::Postgres(Box::new(database)),
+			events,
+			interrupt,
+		)
+	}
+
+	fn start(
+		session: &str,
+		database: SessionDatabase,
+		events: events::Sender,
+		interrupt: Interrupt,
+	) -> Result<Worker, RpcError> {
 		let (commands, receiver) = mpsc::channel();
 		let name = format!("nyala-session-{session}");
 		let worker_session = session.to_owned();
 		let worker_events = events.clone();
-		let joined = thread::Builder::new()
-			.name(name)
+		let mut builder = thread::Builder::new().name(name);
+		if matches!(database, SessionDatabase::Postgres(_)) {
+			// Room for the bounded SQL syntax tree in debug builds as well as release.
+			builder = builder.stack_size(8 * 1024 * 1024);
+		}
+		let joined = builder
 			.spawn(move || {
 				// A panic is a bug, but it must not leave the client without an answer: the
 				// executions in flight become `unknown` (`README.md` §5).
@@ -435,12 +476,18 @@ impl Worker {
 	/// SQLite accepts the interrupt from another thread, and the handle does nothing once the
 	/// connection has closed.
 	pub(crate) fn interrupt(&self) {
-		self.interrupt.interrupt();
+		match &self.interrupt {
+			Interrupt::Sqlite(handle) => handle.interrupt(),
+			Interrupt::Postgres(flag) => flag.store(true, Ordering::Release),
+		}
 	}
 
 	/// Asks the worker to close the connection and waits for its answer. On `Err` the connection
 	/// is still open and the worker keeps serving, so the session stays usable.
 	pub(crate) fn shutdown(&mut self) -> Result<(), RpcError> {
+		if let Interrupt::Postgres(closing) = &self.interrupt {
+			closing.store(true, Ordering::Release);
+		}
 		let (ack, answer) = mpsc::channel();
 		if self.commands.send(Command::Shutdown { ack }).is_err() {
 			self.join();
@@ -492,17 +539,26 @@ impl Drop for Worker {
 
 /// The worker main loop: owns `database` for as long as it runs.
 fn worker_loop(
-	mut database: Database,
+	mut database: SessionDatabase,
 	commands: mpsc::Receiver<Command>,
 	session: &str,
 	events: &events::Sender,
 ) {
 	loop {
-		let Some(ack) = serve_session(&database, &commands, session, events) else {
-			let _ = database.close();
+		let ack = serve_session(&database, &commands, session, events);
+		let closed = match database {
+			SessionDatabase::Sqlite(db) => db
+				.close()
+				.map_err(|(db, error)| (SessionDatabase::Sqlite(db), error)),
+			SessionDatabase::Postgres(db) => {
+				drop(db);
+				Ok(())
+			}
+		};
+		let Some(ack) = ack else {
 			return;
 		};
-		match database.close() {
+		match closed {
 			Ok(()) => {
 				let _ = ack.send(Ok(()));
 				return;
@@ -517,7 +573,7 @@ fn worker_loop(
 
 // Scope all borrowed statements inside this call so shutdown finalizes them before SQLite closes.
 fn serve_session(
-	database: &Database,
+	database: &SessionDatabase,
 	commands: &mpsc::Receiver<Command>,
 	session: &str,
 	events: &events::Sender,
@@ -543,7 +599,12 @@ fn serve_session(
 				token,
 				limit,
 			} => {
-				let result = Cursor::fetch(database, &mut cursors, &control, token, limit);
+				let result = match database {
+					SessionDatabase::Sqlite(db) => {
+						Cursor::fetch(db, &mut cursors, &control, token, limit)
+					}
+					SessionDatabase::Postgres(_) => Err(crate::query::expired()),
+				};
 				control.busy.store(false, Ordering::SeqCst);
 				events::report(
 					events,
@@ -555,7 +616,14 @@ fn serve_session(
 				);
 			}
 			Command::Execute(job) => {
-				if let Err(error) = prepare(database, &job) {
+				let checked = match database {
+					SessionDatabase::Sqlite(db) => prepare(db, &job),
+					SessionDatabase::Postgres(_) if job.request.mode == Mode::Script => Err(
+						invalid("PostgreSQL accepts a single statement or selection"),
+					),
+					SessionDatabase::Postgres(_) => crate::postgres::validate(&job.request.sql),
+				};
+				if let Err(error) = checked {
 					events::report(
 						events,
 						Event::Prepared {
@@ -595,7 +663,12 @@ fn serve_session(
 						execution: execution.clone(),
 					},
 				);
-				let outcome = run_session(database, &job, &mut cursors);
+				let outcome = match database {
+					SessionDatabase::Sqlite(db) => run_session(db, &job, &mut cursors),
+					SessionDatabase::Postgres(db) => {
+						db.execute(&job.request.sql, job.request.timeout, &job.stop)
+					}
+				};
 				events::report(
 					events,
 					Event::Finished {
@@ -610,9 +683,12 @@ fn serve_session(
 				params,
 				request,
 			} => {
-				let result = match call {
-					MetadataCall::ListObjects => database.list_objects(&params),
-					MetadataCall::Describe => database.describe(&params),
+				let result = match database {
+					SessionDatabase::Sqlite(db) => match call {
+						MetadataCall::ListObjects => db.list_objects(&params),
+						MetadataCall::Describe => db.describe(&params),
+					},
+					SessionDatabase::Postgres(db) => db.metadata(call, &params),
 				};
 				events::report(
 					events,

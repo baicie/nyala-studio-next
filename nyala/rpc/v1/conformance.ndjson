@@ -1,5 +1,5 @@
 {"jsonrpc":"2.0","id":"rq_001","method":"runtime.hello","params":{"protocolMajor":1,"protocolMinor":0,"clientBuild":"0.0.1-dev.0","supportedFeatures":["sqlite","metadata.listObjects","query.execute","query.cancel","result.fetchPage","result.release"]}}
-{"jsonrpc":"2.0","id":"rq_001","result":{"protocolMajor":1,"protocolMinor":0,"runtimeBuild":"0.1.0-dev.0","features":["sqlite","metadata.listObjects","query.execute","query.cancel","result.fetchPage","result.release"],"limits":{"frameMaxBytes":8388608,"maxInitialRows":200,"maxPageRows":1000,"maxResultTtlSecs":300,"maxConcurrentExecutions":4}}}
+{"jsonrpc":"2.0","id":"rq_001","result":{"protocolMajor":1,"protocolMinor":1,"runtimeBuild":"0.1.0-dev.0","features":["sqlite","metadata.listObjects","query.execute","query.cancel","result.fetchPage","result.release"],"limits":{"frameMaxBytes":8388608,"maxInitialRows":200,"maxPageRows":1000,"maxResultTtlSecs":300,"maxConcurrentExecutions":4}}}
 {"jsonrpc":"2.0","id":"rq_002","method":"runtime.health","params":{}}
 {"jsonrpc":"2.0","id":"rq_002","result":{"status":"ok","uptimeMs":1240,"activeSessions":1,"activeExecutions":0,"pendingResults":1}}
 {"jsonrpc":"2.0","id":"rq_003","method":"connection.test","params":{"driver":"sqlite","path":"/tmp/nyala-demo.sqlite","readOnly":true}}

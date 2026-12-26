@@ -8,6 +8,7 @@
 // schemas before it becomes a runtime request, and results the renderer receives are checked
 // against the same generated contract. Nothing here reads a database or a file.
 
+import { INyalaConnectionTestParams, INyalaConnectionTestParamsPostgresql, INyalaConnectionTestParamsSqlite } from './nyalaRuntimeContract.generated.js';
 import { INyalaRuntimeErrorObject } from './nyalaRuntimeProtocol.js';
 
 /** A request the runtime would refuse, raised before it is sent. */
@@ -22,11 +23,9 @@ export class NyalaRequestError extends Error {
 /** A v1 id (`README.md` section 2): the generated id pattern, applied to session ids. */
 const ID_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
 
-export interface INyalaConnectionTarget {
-	readonly driver: 'sqlite';
-	readonly path: string;
-	readonly readOnly: boolean;
-}
+export type INyalaSqliteTarget = INyalaConnectionTestParamsSqlite;
+export type INyalaPostgresTarget = Omit<INyalaConnectionTestParamsPostgresql, 'password'>;
+export type INyalaConnectionTarget = INyalaSqliteTarget | INyalaPostgresTarget;
 
 export interface INyalaSessionRef {
 	readonly sessionId: string;
@@ -69,17 +68,41 @@ function boundedInteger(value: unknown, field: string, minimum: number, maximum:
 	return value;
 }
 
-/**
- * `connection.test` / `connection.open` parameters. The path must be absolute: it names an
- * existing database file and never a `file:` URI, an in-memory database or a relative path
- * (`sqlite::resolve` enforces the rest before SQLite sees it).
- */
+function validPostgresHost(host: unknown): host is string {
+	if (typeof host !== 'string' || !host || host.length > 253) {
+		return false;
+	}
+	if (host.includes(':')) {
+		return /^[a-fA-F0-9:.]+$/.test(host) && URL.canParse(`https://[${host}]/`);
+	}
+	return host.split('.').every(part => /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/.test(part));
+}
+
+function postgresName(name: unknown): name is string {
+	return typeof name === 'string' && name.length > 0 && name.length <= 63 && !/\p{Cc}/u.test(name) && new TextEncoder().encode(name).length <= 63;
+}
+
+/** Build a fresh, non-secret profile. Only the IPC boundary adds a transient password. */
 export function connectionTarget(params: unknown): INyalaConnectionTarget {
 	if (!isRecord(params)) {
 		fail('parameters must be an object');
 	}
+	if (params.driver === 'postgresql') {
+		const { host, user, database, sslMode } = params;
+		if (!validPostgresHost(host) || !postgresName(database) || !postgresName(user)) {
+			fail('invalid PostgreSQL host, database or user');
+		}
+		const port = boundedInteger(params.port, 'port', 1, 65535);
+		if (sslMode !== 'verify-full' && !(sslMode === 'disable' && (host === '127.0.0.1' || host === '::1'))) {
+			fail('PostgreSQL requires verify-full outside the local loopback interface');
+		}
+		if (params.readOnly !== true) {
+			fail('PostgreSQL connections must be read-only');
+		}
+		return { driver: 'postgresql', host, port, database, user, sslMode, readOnly: true };
+	}
 	if (params.driver !== 'sqlite') {
-		fail('driver must be sqlite');
+		fail('unsupported database driver');
 	}
 	const path = params.path;
 	if (typeof path !== 'string' || path.length === 0) {
@@ -94,6 +117,18 @@ export function connectionTarget(params: unknown): INyalaConnectionTarget {
 	// Only the fields the v1 schema of these methods declares are forwarded; anything else the
 	// renderer sent is dropped rather than reaching the runtime.
 	return { driver: 'sqlite', path, readOnly: params.readOnly };
+}
+
+export function connectionParams(params: unknown): INyalaConnectionTestParams {
+	const target = connectionTarget(params);
+	if (target.driver === 'sqlite' || !isRecord(params) || params.password === undefined) {
+		return target;
+	}
+	const password = params.password;
+	if (typeof password !== 'string' || password.includes('\0') || password.length > 4096 || new TextEncoder().encode(password).length > 4096) {
+		fail('invalid PostgreSQL password field');
+	}
+	return { ...target, password };
 }
 
 /** Windows drive paths and POSIX absolute paths, without a `file:` URI. */
@@ -132,9 +167,12 @@ export function listObjectsParams(params: unknown): { sessionId: string; session
 		if (!Array.isArray(params.kinds) || params.kinds.length === 0) {
 			fail('kinds must be a non-empty array');
 		}
+		if (new Set(params.kinds).size !== params.kinds.length || (params.kinds.includes('schema') && (params.kinds.length !== 1 || params.schema !== undefined))) {
+			fail('schema must be requested separately and object kinds must be unique');
+		}
 		for (const kind of params.kinds) {
-			if (kind !== 'table' && kind !== 'view' && kind !== 'index') {
-				fail('kinds may only name table, view or index');
+			if (kind !== 'table' && kind !== 'view' && kind !== 'index' && kind !== 'schema') {
+				fail('unsupported metadata kind');
 			}
 		}
 		result.kinds = [...params.kinds];

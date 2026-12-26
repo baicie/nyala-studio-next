@@ -1,5 +1,14 @@
 # Nyala Studio · 项目进度快照
 
+## 2026-12-26 · P3 PostgreSQL 只读预览
+
+本机分支 `feat/postgresql-readonly` 基于 P2 的 `7b69d0deb2d`，采用内置扩展、RPC 1.1 和 Rust 会话驱动。用命令面板的 `Nyala: Add PostgreSQL Connection` 添加只读角色，展开模式与对象，生成查询后手动执行。见[设计与限制](../adr/0010-postgresql-readonly.md)和[验收步骤](docs/15-testing-performance.md#postgresql-只读预览验收)。
+
+- **PASS**　PostgreSQL 17.10 真库测试与 Rust 工作区共 189 项。覆盖 SCRAM、TLS 信任与主机名校验、只读事务、权限、分页、超限、超时、取消及会话复用。测试证书仅用于单次测试连接器。
+- **PASS**　Node 254 项、Chromium 309 项，Nyala 工作台与运行时平台依赖图 3,400 个文件类型检查、33 个 TypeScript 改动文件 oxlint、协议与生成物一致性、产品基线校验。
+- **PASS**　macOS arm64 开发窗口 PostgreSQL 14/14，含两个独立测试库、精确数值、分页、越权拒绝、断线解除绑定、手动重连和明文凭据扫描。安装验收单独按打包提交记录。
+- **NOT RUN**　生产网络、系统钥匙串跨重启、其他操作系统和数据库版本。此轮未复跑受本机内存限制的整仓类型检查。后续补全、执行计划和导出见[路线图](docs/19-roadmap.md)。
+
 ## 2026-12-26 · P2 大目录与结果复制
 
 本机分支 `feat/sqlite-catalog-and-results` 基于 `nyala/main` 的 `95d5e0f76d7`。连接树按分组加载后续对象并保留重试入口。结果面板支持鼠标和键盘选择、缓存范围内的 TSV 复制与带列名复制。详见[大目录分页](../adr/0006-p2-workbench-runtime-bridge.md)和[结果操作](../adr/0009-sqlite-preview.md)。

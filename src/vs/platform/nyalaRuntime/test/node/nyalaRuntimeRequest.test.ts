@@ -5,11 +5,28 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { cancelParams, connectionTarget, describeParams, executeParams, executionRef, fetchPageParams, listObjectsParams, MAX_SQL_BYTES, NyalaRequestError, resultRef, sessionRef } from '../../common/nyalaRuntimeRequest.js';
+import { cancelParams, connectionParams, connectionTarget, describeParams, executeParams, executionRef, fetchPageParams, listObjectsParams, MAX_SQL_BYTES, NyalaRequestError, resultRef, sessionRef } from '../../common/nyalaRuntimeRequest.js';
 
 suite('Nyala runtime bridge parameters', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('PostgreSQL profiles are read-only, structured and never retain a transport password', () => {
+		const target = { driver: 'postgresql', host: 'db.example', port: 5432, user: 'reader', database: 'shop', sslMode: 'verify-full', readOnly: true };
+		assert.deepStrictEqual(connectionTarget({ ...target, password: 'transient' }), target);
+		assert.deepStrictEqual(connectionParams({ ...target, password: 'transient', extra: 'ignored' }), { ...target, password: 'transient' });
+		assert.throws(() => connectionParams({ ...target, password: 'a'.repeat(4097) }), NyalaRequestError);
+		assert.throws(() => connectionParams({ ...target, password: 12 }), NyalaRequestError);
+		const schemas = { sessionId: 's_1', sessionGeneration: 1, limit: 10, kinds: ['schema'] };
+		assert.deepStrictEqual(listObjectsParams(schemas), schemas);
+		for (const change of [{ readOnly: false }, { sslMode: 'prefer' }, { sslMode: 'disable' }, { host: 'pg://host/db' }, { database: '' }, { port: 0 }, { port: 65536 }, { port: 1.5 }, { user: 'a\0b' }]) {
+			assert.throws(() => connectionTarget({ ...target, ...change }), NyalaRequestError);
+		}
+		for (const host of ['127.0.0.1', '::1']) {
+			const local = { ...target, host, sslMode: 'disable' };
+			assert.deepStrictEqual(connectionTarget(local), local);
+		}
+	});
 
 	test('connection targets accept absolute local paths only', () => {
 		for (const path of ['/home/user/data.sqlite', 'C:\\data\\db.sqlite', 'C:/data/db.sqlite', '\\\\server\\share\\db.sqlite']) {
@@ -45,7 +62,9 @@ suite('Nyala runtime bridge parameters', () => {
 			{ sessionId: 's_1', sessionGeneration: 1, limit: 1001 },
 			{ sessionId: 's_1', sessionGeneration: 1, limit: '10' },
 			{ sessionId: 's_1', sessionGeneration: 1, limit: 10, kinds: [] },
-			{ sessionId: 's_1', sessionGeneration: 1, limit: 10, kinds: ['schema'] },
+			{ sessionId: 's_1', sessionGeneration: 1, limit: 10, kinds: ['schema', 'table'] },
+			{ sessionId: 's_1', sessionGeneration: 1, limit: 10, kinds: ['schema'], schema: 'public' },
+			{ sessionId: 's_1', sessionGeneration: 1, limit: 10, kinds: ['function'] },
 			{ sessionId: 's_1', sessionGeneration: 1, limit: 10, cursor: 5 },
 			{ sessionId: 's_1', sessionGeneration: 1, limit: 10, schema: '' },
 		]) {

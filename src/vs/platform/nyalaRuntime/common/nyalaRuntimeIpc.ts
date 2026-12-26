@@ -45,6 +45,7 @@ export const enum NyalaRuntimeCommand {
  */
 export const NYALA_RUNTIME_FEATURES: readonly string[] = [
 	'sqlite',
+	'postgresql',
 	'metadata.listObjects',
 	'query.execute',
 	'query.cancel',
@@ -82,6 +83,8 @@ export interface INyalaQueryStateChangedEvent {
  * process never heard of it.
  */
 export interface INyalaRuntimeState {
+	/** Only advertised after the driver and all required query features are negotiated. */
+	readonly supportsPostgreSQL?: boolean;
 	readonly generation: number;
 	readonly status: 'idle' | 'starting' | 'ready' | 'restarting' | 'failed' | 'stopped';
 	/** Present when `status` is `failed`; already sanitized by the supervisor. */
