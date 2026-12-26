@@ -86,7 +86,8 @@ export interface INyalaConnectionService {
 	refresh(profileId: string): Promise<void>;
 	/** The Tables / Views / Indexes names a connected profile last loaded. */
 	catalog(profileId: string): INyalaCatalog | undefined;
-	listObjects(handle: INyalaConnectionHandle, kinds: readonly ('table' | 'view' | 'index')[]): Promise<INyalaMetadataListObjectsResult>;
+	/** Resume a page only with the cursor returned for the same kinds. */
+	listObjects(handle: INyalaConnectionHandle, kinds: readonly ('table' | 'view' | 'index')[], cursor?: string): Promise<INyalaMetadataListObjectsResult>;
 	describe(handle: INyalaConnectionHandle, object: { readonly schema?: string; readonly name: string }): Promise<INyalaMetadataDescribeResult>;
 }
 
@@ -95,6 +96,8 @@ export interface INyalaCatalog {
 	readonly tables: string[];
 	readonly views: string[];
 	readonly indexes: string[];
+	/** The first mixed page was incomplete. Each group must start its own filtered listing. */
+	readonly partial?: boolean;
 }
 
 /**
@@ -420,12 +423,13 @@ export class NyalaConnectionService extends Disposable implements INyalaConnecti
 		this.update(profileId, { status: 'error', handle, error: catalog.error });
 	}
 
-	async listObjects(handle: INyalaConnectionHandle, kinds: readonly ('table' | 'view' | 'index')[]): Promise<INyalaMetadataListObjectsResult> {
+	async listObjects(handle: INyalaConnectionHandle, kinds: readonly ('table' | 'view' | 'index')[], cursor?: string): Promise<INyalaMetadataListObjectsResult> {
 		this.assertCurrent(handle);
 		const result = await this.bridge.call<INyalaMetadataListObjectsResult>(NyalaRuntimeCommand.ListObjects, {
 			sessionId: handle.sessionId,
 			sessionGeneration: handle.sessionGeneration,
 			kinds,
+			...(cursor !== undefined ? { cursor } : {}),
 			limit: 1000,
 		});
 		if (!result.ok) {
@@ -517,7 +521,7 @@ export class NyalaConnectionService extends Disposable implements INyalaConnecti
 				catalog.indexes.push(object.name);
 			}
 		}
-		return { ok: true, catalog };
+		return { ok: true, catalog: listed.result.hasMore ? { ...catalog, partial: true } : catalog };
 	}
 
 	private profileForPath(path: string): INyalaConnectionState | undefined {
@@ -724,8 +728,9 @@ function errorMessage(error: unknown): string {
 	if (structured) {
 		return structured.data.safeDetail ?? structured.message;
 	}
-	if (typeof error === 'object' && error !== null && 'message' in error && typeof (error as { message: unknown }).message === 'string') {
-		return (error as { message: string }).message;
+	const message = (error as { message?: unknown } | null)?.message;
+	if (typeof message === 'string') {
+		return message;
 	}
 	return typeof error === 'string' ? error : localize('nyala.connection.unknownError', 'The connection request failed.');
 }

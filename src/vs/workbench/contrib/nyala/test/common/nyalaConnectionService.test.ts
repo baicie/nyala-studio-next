@@ -6,6 +6,7 @@
 import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
+import { hasKey } from '../../../../../base/common/types.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
@@ -162,7 +163,7 @@ suite('Nyala connection service', () => {
 		const state = stateOf(profileId);
 		assert.strictEqual(state.status, 'error');
 		assert.strictEqual(state.handle, undefined);
-		assert.ok(state.error && 'data' in state.error && state.error.data.kind === 'INVALID_PARAMS');
+		assert.ok(state.error && hasKey(state.error, { data: true }) && state.error.data.kind === 'INVALID_PARAMS');
 	});
 
 	test('disconnect closes the session and clears the catalog', async () => {
@@ -192,6 +193,25 @@ suite('Nyala connection service', () => {
 		bridge.state = { generation: 2, status: 'ready' };
 		bridge.states.fire(bridge.state);
 		await assert.rejects(() => service.listObjects(handle, ['table']), NyalaRequestError);
+	});
+
+	test('metadata pages forward the opaque cursor with the same session and object kind', async () => {
+		const profileId = await addProfile();
+		await service.connect(profileId);
+		const handle = stateOf(profileId).handle;
+		assert.ok(handle);
+		const cursor = 'opaque/+view=';
+		bridge.answers.set(NyalaRuntimeCommand.ListObjects, {
+			ok: true,
+			runtimeGeneration: 1,
+			result: { objects: [{ name: 'orders', kind: 'view' }], hasMore: true, nextCursor: cursor },
+		});
+		const first = await service.listObjects(handle, ['view']);
+		assert.ok(first.nextCursor);
+		await service.listObjects(handle, ['view'], first.nextCursor);
+
+		const params = { sessionId: handle.sessionId, sessionGeneration: handle.sessionGeneration, kinds: ['view'], limit: 1000 };
+		assert.deepStrictEqual(bridge.calls.slice(-2).map(call => call.params), [params, { ...params, cursor }]);
 	});
 
 	test('a runtime restart marks connections lost and forgets their catalog', async () => {
@@ -359,7 +379,7 @@ suite('Nyala connection service', () => {
 		const state = stateOf(profileId);
 		assert.strictEqual(state.status, 'error');
 		assert.deepStrictEqual(state.handle, { profileId, sessionId: 's_1', sessionGeneration: 1, runtimeGeneration: 1 });
-		assert.ok(state.error && 'message' in state.error && state.error.message.includes('could not be closed'));
+		assert.ok(state.error?.message.includes('could not be closed'));
 	});
 
 	test('a bridge that throws after opening releases the session it opened', async () => {
@@ -377,7 +397,7 @@ suite('Nyala connection service', () => {
 		const state = stateOf(profileId);
 		assert.strictEqual(state.status, 'error');
 		assert.strictEqual(state.handle, undefined);
-		assert.ok(state.error && 'message' in state.error && state.error.message === 'the IPC channel closed');
+		assert.ok(state.error?.message === 'the IPC channel closed');
 		assert.ok(
 			bridge.calls.some(call => call.command === NyalaRuntimeCommand.CloseConnection),
 			'the session is not left on the runtime',
@@ -532,6 +552,23 @@ suite('Nyala connection service', () => {
 	//#endregion
 
 	//#region Refresh
+
+	test('a partial mixed catalog is replaced by a complete catalog on refresh', async () => {
+		const profileId = await addProfile();
+		bridge.answers.set(NyalaRuntimeCommand.ListObjects, {
+			ok: true,
+			runtimeGeneration: 1,
+			result: { objects: [{ name: 'customers', kind: 'table' }], hasMore: true, nextCursor: 'mixed' },
+		});
+		await service.connect(profileId);
+		assert.deepStrictEqual(service.catalog(profileId), { tables: ['customers'], views: [], indexes: [], partial: true });
+
+		bridge.answers.delete(NyalaRuntimeCommand.ListObjects);
+		await service.refresh(profileId);
+		assert.deepStrictEqual(service.catalog(profileId), { tables: ['customers'], views: ['recent_orders'], indexes: ['customers_by_name'] });
+		const params = { sessionId: 's_1', sessionGeneration: 1, limit: 1000 };
+		assert.deepStrictEqual(bridge.calls.filter(call => call.command === NyalaRuntimeCommand.ListObjects).map(call => call.params), [params, params]);
+	});
 
 	test('refresh reloads the catalog of connected profiles only', async () => {
 		const profileId = await addProfile();

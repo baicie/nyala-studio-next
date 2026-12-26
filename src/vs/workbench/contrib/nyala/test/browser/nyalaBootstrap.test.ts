@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { $, append, sharedMutationObserver } from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
-import { installFakeRunWhenIdle } from '../../../../../base/common/async.js';
+import { DeferredPromise, installFakeRunWhenIdle } from '../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -123,6 +123,7 @@ class FakeConnectionService implements INyalaConnectionService {
 	readonly runtimeChanges = new Emitter<INyalaRuntimeState>();
 	readonly onDidChangeRuntime = this.runtimeChanges.event;
 	readonly catalogs = new Map<string, INyalaCatalog>();
+	readonly pages: (INyalaMetadataListObjectsResult | Promise<INyalaMetadataListObjectsResult> | Error)[] = [];
 	rows: INyalaConnectionState[] = [];
 	runtimeState: INyalaRuntimeState = { generation: 1, status: 'ready' };
 	/** Everything the view or the tree asked this service to do, in order. */
@@ -171,8 +172,13 @@ class FakeConnectionService implements INyalaConnectionService {
 		return this.catalogs.get(profileId);
 	}
 
-	async listObjects(): Promise<INyalaMetadataListObjectsResult> {
-		throw new Error('this suite does not list objects');
+	async listObjects(handle: INyalaConnectionHandle, kinds: readonly ('table' | 'view' | 'index')[], cursor?: string): Promise<INyalaMetadataListObjectsResult> {
+		this.calls.push(`list:${handle.sessionId}:${kinds.join(',')}:${cursor ?? 'first'}`);
+		const page = this.pages.shift();
+		if (!page || page instanceof Error) {
+			throw page ?? new Error('Unexpected metadata request');
+		}
+		return page;
 	}
 
 	async describe(_handle: INyalaConnectionHandle, object: { name: string }): Promise<INyalaMetadataDescribeResult> {
@@ -512,6 +518,21 @@ suite('Nyala bootstrap contribution', () => {
 		return rows.map(({ label, description }) => ({ label, description }));
 	}
 
+	function partialCatalog(): INyalaCatalog {
+		return { tables: ['mixed_page'], views: [], indexes: [], partial: true };
+	}
+
+	function createPagedConnections(): FakeConnectionService {
+		const connections = store.add(new FakeConnectionService());
+		connections.rows = [profileState('connected', { handle: HANDLE })];
+		connections.catalogs.set(HANDLE.profileId, partialCatalog());
+		return connections;
+	}
+
+	function tablePage(names: string[], nextCursor: string | null = null): INyalaMetadataListObjectsResult {
+		return { objects: names.map(name => ({ kind: 'table', name })), hasMore: nextCursor !== null, nextCursor };
+	}
+
 	test('one Profile row per connection, and a profile without a session shows what to do next', async () => {
 		const connections = new FakeConnectionService();
 		connections.rows = [profileState('disconnected')];
@@ -535,12 +556,100 @@ suite('Nyala bootstrap contribution', () => {
 			{ label: 'Indexes', description: undefined },
 		]);
 
-		const [tables] = await dataSource.getChildren(profile);
+		const [tables, views, indexes] = await dataSource.getChildren(profile);
+		assert.deepStrictEqual((await dataSource.getChildren(views)).map(row => row.objectName), ['recent_orders']);
+		assert.deepStrictEqual((await dataSource.getChildren(indexes)).map(row => row.objectName), ['customers_by_name']);
 		const [customers] = await dataSource.getChildren(tables);
 		assert.deepStrictEqual(labels([customers]), [{ label: 'customers', description: undefined }]);
+		assert.deepStrictEqual(connections.calls, [], 'a complete catalog needs no more metadata requests');
 		assert.deepStrictEqual(labels(await dataSource.getChildren(customers)), [{ label: 'id', description: 'INTEGER, primary key' }]);
 		assert.deepStrictEqual(connections.calls, ['describe:customers'], 'columns are fetched through the service, once');
 	});
+
+	test('a partial catalog pages each group independently and exposes the 1001st table on demand', async () => {
+		const connections = createPagedConnections();
+		const names = Array.from({ length: 1000 }, (_, i) => 'table_' + (i + 1));
+		connections.pages.push(
+			tablePage(names, 'tables_next'),
+			{ objects: [{ kind: 'view', name: 'totals' }], hasMore: false, nextCursor: null },
+			{ objects: [{ kind: 'index', name: 'by_name' }], hasMore: false, nextCursor: null },
+			tablePage(['table_1001']),
+		);
+		const source = createDataSource(connections);
+		const [profile] = await source.getChildren(connections);
+		const [tables, views, indexes] = await source.getChildren(profile);
+		assert.deepStrictEqual(connections.calls, [], 'opening the profile should not fetch any groups');
+
+		const first = await source.getChildren(tables);
+		const more = first[first.length - 1];
+		assert.deepStrictEqual([first.length, more.kind, source.hasChildren(more)], [1001, NyalaConnectionNodeKind.LoadMore, false]);
+		assert.deepStrictEqual(connections.calls, ['list:s_1:table:first']);
+		assert.deepStrictEqual((await source.getChildren(views)).map(row => row.objectName), ['totals']);
+		assert.deepStrictEqual((await source.getChildren(indexes)).map(row => row.objectName), ['by_name']);
+		await source.loadMore(more);
+		assert.deepStrictEqual((await source.getChildren(tables)).map(row => row.objectName), [...names, 'table_1001']);
+		assert.deepStrictEqual(connections.calls, ['list:s_1:table:first', 'list:s_1:view:first', 'list:s_1:index:first', 'list:s_1:table:tables_next']);
+	});
+
+	test('concurrent expansions and repeated open events share each in-flight page', async () => {
+		const connections = createPagedConnections();
+		const first = new DeferredPromise<INyalaMetadataListObjectsResult>();
+		const second = new DeferredPromise<INyalaMetadataListObjectsResult>();
+		connections.pages.push(first.p, second.p);
+		const source = createDataSource(connections);
+		const [profile] = await source.getChildren(connections);
+		const [tables] = await source.getChildren(profile);
+		const expansions = Promise.all([source.getChildren(tables), source.getChildren(tables)]);
+		await first.complete(tablePage(['one'], 'next'));
+		const [[, more]] = await expansions;
+		const opens = Promise.all([source.loadMore(more), source.loadMore(more)]);
+		await second.complete(tablePage(['two']));
+		await opens;
+		assert.deepStrictEqual((await source.getChildren(tables)).map(row => row.objectName), ['one', 'two']);
+		assert.deepStrictEqual(connections.calls, ['list:s_1:table:first', 'list:s_1:table:next']);
+	});
+
+	test('first and later page failures offer an explicit retry without losing loaded objects or advancing the cursor', async () => {
+		const connections = createPagedConnections();
+		connections.pages.push(new Error('offline'), tablePage(['one'], 'next'), new Error('offline'), tablePage(['two']));
+		const source = createDataSource(connections);
+		const [profile] = await source.getChildren(connections);
+		const [tables] = await source.getChildren(profile);
+		const [retryFirst] = await source.getChildren(tables);
+		assert.strictEqual(retryFirst.kind, NyalaConnectionNodeKind.LoadMore);
+		await source.loadMore(retryFirst);
+		const [one, more] = await source.getChildren(tables);
+		await source.loadMore(more);
+		const [retained, retryNext] = await source.getChildren(tables);
+		assert.deepStrictEqual([retained.id, retained.objectName, retryNext.kind], [one.id, 'one', NyalaConnectionNodeKind.LoadMore]);
+		await source.loadMore(retryNext);
+		assert.deepStrictEqual((await source.getChildren(tables)).map(row => row.objectName), ['one', 'two']);
+		assert.deepStrictEqual(connections.calls, ['list:s_1:table:first', 'list:s_1:table:first', 'list:s_1:table:next', 'list:s_1:table:next']);
+	});
+
+	for (const change of ['refresh', 'reconnect']) {
+		test(`a late page from before a ${change} cannot populate the new catalog`, async () => {
+			const connections = createPagedConnections();
+			const pending = new DeferredPromise<INyalaMetadataListObjectsResult>();
+			connections.pages.push(tablePage(['old'], 'next'), pending.p, tablePage(['current']));
+			const source = createDataSource(connections);
+			const [profile] = await source.getChildren(connections);
+			const [tables] = await source.getChildren(profile);
+			const [, more] = await source.getChildren(tables);
+			const loading = source.loadMore(more);
+			assert.deepStrictEqual(connections.calls, ['list:s_1:table:first', 'list:s_1:table:next']);
+
+			const handle = change === 'refresh' ? HANDLE : { ...HANDLE, sessionId: 's_2', sessionGeneration: 2 };
+			connections.catalogs.set(handle.profileId, partialCatalog());
+			connections.setRows([profileState('connected', { handle })]);
+			const [refreshed] = await source.getChildren(profile);
+			assert.deepStrictEqual((await source.getChildren(refreshed)).map(row => row.objectName), ['current']);
+			await pending.complete(tablePage(['stale']));
+			await loading;
+			assert.deepStrictEqual((await source.getChildren(refreshed)).map(row => row.objectName), ['current']);
+			assert.deepStrictEqual(connections.calls, ['list:s_1:table:first', 'list:s_1:table:next', `list:${handle.sessionId}:table:first`]);
+		});
+	}
 
 	test('a connection that is still opening shows its progress instead of a usable session', async () => {
 		const connections = new FakeConnectionService();
@@ -667,6 +776,21 @@ suite('Nyala bootstrap contribution', () => {
 		connections.rows = [profileState('connected', { handle: HANDLE })];
 		await view.onDidOpenForTest(profileRow);
 		assert.deepStrictEqual(connections.calls, ['refreshRuntime', 'connect:p_1', 'disconnect:p_1']);
+	});
+
+	test('opening the last row in a partial group appends the next page in the live tree', async () => {
+		const connections = createPagedConnections();
+		connections.pages.push(tablePage(['one'], 'next'), tablePage(['two', 'three']));
+		const { container } = renderConnectionsView(createWindowServices(connections));
+		await whenRows(container, 1);
+		for (const [index, count] of [[0, 4], [1, 6]]) {
+			container.querySelectorAll<HTMLElement>('.monaco-list-row .monaco-tl-twistie')[index].click();
+			await whenRows(container, count);
+		}
+		container.querySelectorAll<HTMLElement>('.monaco-list-row .label-name')[3].click();
+		await whenRows(container, 7);
+		assert.deepStrictEqual(renderedRows(container).map(row => row.name), ['demo.sqlite', 'Tables', 'one', 'two', 'three', 'Views', 'Indexes']);
+		assert.deepStrictEqual(connections.calls, ['refreshRuntime', 'list:s_1:table:first', 'list:s_1:table:next']);
 	});
 
 	test('disposing the view stops it listening to the connection service', async () => {

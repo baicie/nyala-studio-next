@@ -65,7 +65,7 @@ export class NyalaConnectionsTreeState extends Disposable {
 		}));
 		this._register(tree.onDidChangeSelection(({ elements, browserEvent }) => {
 			const row = elements[0];
-			if (!row || row.kind === NyalaConnectionNodeKind.Status) {
+			if (!row || row.kind === NyalaConnectionNodeKind.Status || row.kind === NyalaConnectionNodeKind.LoadMore) {
 				return;
 			}
 			// Choosing Connect in a profile's context menu temporarily selects the parent.
@@ -95,7 +95,7 @@ export class NyalaConnectionsTreeState extends Disposable {
 		for (let index = Math.floor(top / rowHeight); index > 0 && row; index--) {
 			row = rows.next();
 		}
-		return row && row.kind !== NyalaConnectionNodeKind.Status ? { id: row.id, offset: top % rowHeight } : undefined;
+		return row && row.kind !== NyalaConnectionNodeKind.Status && row.kind !== NyalaConnectionNodeKind.LoadMore ? { id: row.id, offset: top % rowHeight } : undefined;
 	}
 
 	beforeRefresh(tree: ConnectionsTree): void {
@@ -114,7 +114,7 @@ export class NyalaConnectionsTreeState extends Disposable {
 		const rows = tree.navigate();
 		let top = 0;
 		for (let row = rows.first(); row; row = rows.next(), top += rowHeight) {
-			if (row.kind === NyalaConnectionNodeKind.Status) {
+			if (row.kind === NyalaConnectionNodeKind.Status || row.kind === NyalaConnectionNodeKind.LoadMore) {
 				loaded.delete(row.id.slice(0, row.id.lastIndexOf(':')));
 				continue;
 			}

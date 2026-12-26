@@ -6,6 +6,7 @@
 import { addDisposableListener, append, $, EventType, getWindow } from '../../../../../base/browser/dom.js';
 import { StandardMouseEvent } from '../../../../../base/browser/mouseEvent.js';
 import { ITreeContextMenuEvent } from '../../../../../base/browser/ui/tree/tree.js';
+import { hasKey } from '../../../../../base/common/types.js';
 import { connectionMenuActions } from './nyalaConnectionMenu.js';
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
@@ -121,6 +122,10 @@ export class NyalaConnectionsView extends ViewPane {
 	 * profile or table is left to the tree, which uses the same commands through the service.
 	 */
 	protected async onDidOpen(element: INyalaConnectionNode | undefined): Promise<void> {
+		if (element?.kind === NyalaConnectionNodeKind.LoadMore) {
+			await this.loadMore(element);
+			return;
+		}
 		if (!element || element.kind !== NyalaConnectionNodeKind.Profile || !element.profileId) {
 			return;
 		}
@@ -132,6 +137,33 @@ export class NyalaConnectionsView extends ViewPane {
 			await this.connectionService.disconnect(element.profileId);
 		} else if (state.status !== 'connecting' && state.status !== 'testing') {
 			await this.connectionService.connect(element.profileId);
+		}
+	}
+
+	private async loadMore(row: INyalaConnectionNode): Promise<void> {
+		const tree = this.tree;
+		if (!tree?.hasNode(row)) {
+			return;
+		}
+		const parent = tree.getParentElement(row);
+		const firstNewIndex = tree.getNode(parent).children.length - 1;
+		const loading = this.dataSource.loadMore(row);
+		tree.rerender(row);
+		await loading;
+		if (this.tree !== tree || !tree.hasNode(row) || !tree.hasNode(parent)) {
+			return;
+		}
+		const focused = tree.getFocus()[0] === row;
+		await tree.updateChildren(parent, false);
+		if (this.tree !== tree || !tree.hasNode(parent)) {
+			return;
+		}
+		this.treeState.restore(tree);
+		const next = tree.getNode(parent).children[firstNewIndex]?.element;
+		if (focused && next && hasKey(next, { kind: true }) && !tree.getFocus().length) {
+			tree.setFocus([next]);
+			tree.setSelection([next]);
+			tree.reveal(next);
 		}
 	}
 

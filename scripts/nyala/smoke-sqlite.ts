@@ -9,7 +9,7 @@
 // through the smoke-only hook. Values are verified in the rendered table,
 // without an extra cursor read or a second execution path.
 //
-// Usage: node --experimental-strip-types scripts/nyala/smoke-sqlite.ts [--app <Nyala Studio.app>] [--evidence <dir>] [--port <n>] [--show-window] [--large-grid]
+// Usage: node --experimental-strip-types scripts/nyala/smoke-sqlite.ts [--app <Nyala Studio.app>] [--evidence <dir>] [--port <n>] [--show-window] [--large-grid] [--large-catalog]
 
 import { execSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -454,6 +454,60 @@ function createFixture(name: string, label: string): string {
 		db.close();
 	}
 	return path;
+}
+
+/** Exercise the virtual tree, including the page boundary after a catalog refresh. */
+async function checkLargeCatalog(page: Page): Promise<string> {
+	const path = join(evidenceDir, 'fixtures', 'catalog.sqlite');
+	const db = new DatabaseSync(path);
+	try {
+		db.exec('BEGIN');
+		for (let i = 1; i <= 1001; i++) {
+			db.exec(`CREATE TABLE catalog_${String(i).padStart(4, '0')}(value_${i} TEXT)`);
+		}
+		db.exec('CREATE VIEW catalog_view AS SELECT * FROM catalog_1001; CREATE INDEX catalog_index ON catalog_1001(value_1001); COMMIT');
+	} finally {
+		db.close();
+	}
+
+	// Keep group labels unique when the previous fixtures were restored expanded.
+	const setExpanded = async (label: string, expanded: boolean) => {
+		const row = await connectionRow(page, label);
+		if (await row.getAttribute('aria-expanded') !== String(expanded)) {
+			await row.locator('.monaco-tl-twistie').click();
+		}
+	};
+	for (const connection of await api<ISmokeConnection[]>(page, 'connections')) {
+		await setExpanded(connection.displayName, false);
+	}
+	await addConnection(page, path);
+	await setExpanded(basename(path), true);
+	await setExpanded('Views', true);
+	await connectionRow(page, 'catalog_view');
+	await setExpanded('Indexes', true);
+	await connectionRow(page, 'catalog_index');
+	await setExpanded('Tables', true);
+	await connectionRow(page, 'catalog_0001');
+
+	const tree = page.locator(TREE);
+	const more = tree.locator('.label-name').filter({ hasText: /^Load More/ });
+	const tail = tree.getByRole('treeitem', { name: 'catalog_1001', exact: true });
+	const loadTail = async () => {
+		// End reveals the actual final rows. Absence from an offscreen DOM is not evidence of paging.
+		await tree.press('End');
+		await more.waitFor({ timeout: 10_000 });
+		const boundary = await connectionRow(page, 'catalog_1000');
+		check(await boundary.getAttribute('aria-posinset') === '1000' && !await tail.count(), 'expected 1000 tables before Load More');
+		await more.click();
+		await tail.waitFor({ timeout: 10_000 });
+		check(await tail.getAttribute('aria-posinset') === '1001' && await tail.getAttribute('aria-setsize') === '1001' && !await more.count(), 'duplicate or incomplete second page');
+		await setExpanded('catalog_1001', true);
+		await connectionRow(page, 'value_1001');
+	};
+	await loadTail();
+	await pickTreeAction(page, 'catalog_1001', 'Refresh');
+	await loadTail();
+	return 'Views and Indexes visible, 1000 tables plus Load More, table 1001 expanded before and after Refresh';
 }
 
 /** macOS benchmark. Sample just the hidden test app's process group, never the user's instance. */
@@ -1008,6 +1062,10 @@ async function main(): Promise<void> {
 			check(!draftFiles().length && !(await visibleSql()).includes('\u8349\u7a3f'), 'cleared draft returned');
 			return 'the editor kept its text, saved SQL was untouched and the discarded draft stayed gone';
 		});
+
+		if (argv.includes('--large-catalog')) {
+			await step('N-201 page and refresh a large SQLite catalog', checkLargeCatalog);
+		}
 	} finally {
 		const closed = page && results.at(-1)?.result !== 'FAIL' ? await closeWindow(page, launcher) : false;
 		console.log(`window ${closed ? 'closed' : 'did not close; stopping the launcher'}`);

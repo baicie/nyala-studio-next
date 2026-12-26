@@ -88,7 +88,7 @@ export function connectionMenuActions(accessor: ServicesAccessor, row: INyalaCon
 			session.push(toAction({ id: NYALA_CONNECT_COMMAND_ID, label: localize('nyala.menu.connect', 'Connect'), run: () => commands.executeCommand(NYALA_CONNECT_COMMAND_ID, profileId) }));
 		}
 	}
-	if (row.kind !== NyalaConnectionNodeKind.Group && row.kind !== NyalaConnectionNodeKind.Status) {
+	if (row.kind === NyalaConnectionNodeKind.Profile || row.kind === NyalaConnectionNodeKind.Object || row.kind === NyalaConnectionNodeKind.Column) {
 		copy.push(toAction({ id: 'nyala.menu.copyName', label: localize('nyala.menu.copyName', 'Copy Name'), run: () => clipboard.writeText(row.label) }));
 	}
 	if (isProfile) {

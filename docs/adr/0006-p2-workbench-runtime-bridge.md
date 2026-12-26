@@ -5,6 +5,12 @@
 - 决策域：Renderer → Electron Main → Rust Runtime 的受控 IPC、连接身份与 Connections 视图
 - 上位文档：[`docs/adr/0004-runtime-supervisor.md`](0004-runtime-supervisor.md) §9（Renderer Bridge 边界）、[`docs/nyala-kickoff/docs/03-architecture.md`](../nyala-kickoff/docs/03-architecture.md)、[`05-workbench-integration.md`](../nyala-kickoff/docs/05-workbench-integration.md)、[`docs/nyala-governance/06-sql-runtime-safety.md`](../nyala-governance/06-sql-runtime-safety.md)、[`nyala/rpc/README.md`](../../nyala/rpc/README.md)
 
+## 2026-12-26 · N-201 大目录分页
+
+连接和刷新仍从 `metadata.listObjects` 读取最多 1,000 个混合对象。完整目录直接用于展示。首批有余页时，展开表、视图或索引分组才发起对应类型的第一页请求。仅在用户点击或用 Enter 激活“Load More…”时加载下一页，每次使用同一会话、同一类型返回的不透明游标。混合请求的游标不能用于按类型过滤的请求。
+
+分页缓存归当前目录和分组所有。同一页的重复请求合并，失败时保留已展示的对象并提供重试。刷新、断开和运行时换代后忽略旧回复。恢复工作区时不自动拉取后续页，待用户加载对应页面后再恢复其中的对象。分页操作行和游标不写入布局数据。使用既有 RPC v1 和只读运行时，权限与协议不变。
+
 ## 背景
 
 P1 结束时 Rust Runtime 已能打开 SQLite、读 metadata、执行查询并分页，但 Workbench 里没有任何入口：`NyalaConnectionsView` 仍是一段占位文字，Renderer 也无法触达 sidecar。N-201（Connections Tree）与 P2 的第一步需要一条**受控**桥：Renderer 不 spawn 进程、不持有数据库驱动、不看到任意 RPC 方法名，而 Session 的身份、代际与窗口归属必须显式。
