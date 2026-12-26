@@ -30,7 +30,10 @@ export async function startCommitFault(mysql: boolean, fixturePort: number) {
 		for (const socket of [client, database]) {
 			sockets.add(socket);
 			socket.on('error', close);
-			socket.on('close', close);
+			// A PostgreSQL CancelRequest ends its short connection immediately.
+			// On normal EOF, let pipe flush the peer's pending writes, even if
+			// it is still connecting. Only a fault or error aborts both sockets.
+			socket.once('close', () => sockets.delete(socket));
 		}
 
 		let matched = 0;
