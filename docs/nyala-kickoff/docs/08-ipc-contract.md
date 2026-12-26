@@ -19,6 +19,8 @@ Electron Main 启动 `nyala-runtime` 子进程，初期以 `stdio` 交换 **4 �
 
 RPC 1.1 的 `postgresql` 能力独立于 `sqlite`。连接测试和打开会话按 `driver` 分支校验，密码仅可出现在 PostgreSQL 请求中。模式列表单独使用 `kinds=["schema"]`。会话、执行、错误、结果继续使用既有方法与大小限制。见 [RPC 合同](../../../nyala/rpc/README.md) 和 [ADR 0010](../../adr/0010-postgresql-readonly.md)。
 
+RPC 1.2 独立协商 query.explain 与 result.export。前者约束 query.execute 的 explain 模式，后者仅从已完成结果取出至多 256 KiB 的 UTF-8 片段。主进程检查导出请求的窗口代际，去掉该字段后只转发合同参数。响应检查游标推进、字节数和总行数。详见 [ADR 0011](../../adr/0011-postgresql-tools.md)。
+
 ## Envelope 示例
 
 ```json

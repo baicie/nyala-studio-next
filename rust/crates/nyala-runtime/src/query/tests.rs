@@ -707,3 +707,179 @@ fn a_handle_nobody_fetches_expires_after_its_ttl() {
 		"completed"
 	);
 }
+
+fn export_request(format: &str) -> Map<String, Value> {
+	object(json!({
+		"sessionId":"s_1","sessionGeneration":1,"executionId":"s_1e1",
+		"resultId":"s_1r1","format":format,"cursor":null
+	}))
+}
+
+fn exportable(data: Collected) -> Executions {
+	let mut registry = ids("s_1");
+	let execution = begun(&mut registry, "SELECT 1", "statement");
+	registry.finished(&execution, completed_outcome(vec![data]), TTL);
+	registry
+}
+
+#[test]
+fn csv_quotes_headers_and_text_neutralizes_formula_prefixes_and_preserves_numbers() {
+	let cells = vec![
+		json!({"type":"string","value":"=bad()"}),
+		json!({"type":"string","value":"\t+bad()"}),
+		json!({"type":"string","value":"a,\"b\n"}),
+		json!({"type":"string","value":""}),
+		json!({"type":"null"}),
+		json!({"type":"int64","text":"-9223372036854775808"}),
+		json!({"type":"decimal","text":"12345678901234567890.0001"}),
+		json!({"type":"float64","value":-3.25}),
+		json!({"type":"bool","value":false}),
+		json!({"type":"bytes","encoding":"base64","data":"AP8="}),
+		json!({"type":"date","iso":"2024-02-29"}),
+		json!({"type":"timestampTz","iso":"2024-02-29T09:30:00Z"}),
+	];
+	let columns = [
+		"@name", "x", "x", "y", "n", "big", "amount", "rate", "ok", "raw", "date", "utc",
+	]
+	.iter()
+	.enumerate()
+	.map(|(i, name)| json!({"ordinal":i,"name":name,"nativeType":"text"}))
+	.collect();
+	let registry = exportable(Collected {
+		columns,
+		rows: vec![cells],
+		stream: None,
+	});
+	let result = registry.export(&export_request("csv")).unwrap();
+	assert_eq!(result["text"],concat!(
+		"\"'@name\",\"x\",\"x\",\"y\",\"n\",\"big\",\"amount\",\"rate\",\"ok\",\"raw\",\"date\",\"utc\"\r\n",
+		"\"'=bad()\",\"'\t+bad()\",\"a,\"\"b\n\",\"\",,-9223372036854775808,12345678901234567890.0001,-3.25,false,",
+		"\"AP8=\",\"2024-02-29\",\"2024-02-29T09:30:00Z\"\r\n"
+	));
+	assert_eq!(result["rowCount"], 1);
+	assert_eq!(result["hasMore"], false);
+	assert!(result["nextCursor"].is_null());
+}
+
+#[test]
+fn export_splits_large_fields_without_losing_utf8_or_consuming_grid_pages() {
+	let field = "🦌雪\"\n".repeat(70_000);
+	let columns = vec![
+		json!({"ordinal":0,"name":"x","nativeType":"text"}),
+		json!({"ordinal":1,"name":"x","nativeType":"int8"}),
+	];
+	let rows = vec![
+		vec![
+			json!({"type":"string","value":field}),
+			json!({"type":"int64","text":"9007199254740993"}),
+		],
+		vec![json!({"type":"null"}), json!({"type":"int64","text":"2"})],
+	];
+	let mut registry = exportable(Collected {
+		columns: columns.clone(),
+		rows: rows.clone(),
+		stream: None,
+	});
+	let mut fetch = object(json!({"resultId":"s_1r1","limit":1}));
+	fetch.insert(
+		"cursor".to_owned(),
+		registry.fetch_page(&fetch).unwrap()["nextCursor"].clone(),
+	);
+	for format in ["csv", "json"] {
+		let mut params = export_request(format);
+		let mut text = String::new();
+		let mut chunks = 0;
+		loop {
+			let chunk = registry.export(&params).unwrap();
+			let part = chunk["text"].as_str().unwrap();
+			assert!((1..=256 * 1024).contains(&part.len()));
+			text.push_str(part);
+			chunks += 1;
+			assert_eq!(chunk["rowCount"], 2);
+			if chunk["hasMore"] == false {
+				assert!(chunk["nextCursor"].is_null());
+				break;
+			}
+			assert!(chunks < 10);
+			let cursor = chunk["nextCursor"].as_str().unwrap();
+			assert!((1..=512).contains(&cursor.len()));
+			params.insert("cursor".to_owned(), json!(cursor));
+		}
+		assert!(chunks > 2);
+		if format == "json" {
+			assert_eq!(
+				serde_json::from_str::<Value>(&text).unwrap(),
+				json!({"columns":columns,"rows":rows})
+			);
+		} else {
+			assert_eq!(
+				text,
+				format!(
+					"\"x\",\"x\"\r\n\"{}\",9007199254740993\r\n,2\r\n",
+					field.replace('"', "\"\"")
+				)
+			);
+		}
+	}
+	assert_eq!(
+		registry.fetch_page(&fetch).unwrap()["rows"][0],
+		json!(rows[1])
+	);
+}
+
+#[test]
+fn exports_require_the_complete_live_result_and_its_own_cursor() {
+	let empty = exportable(collected(0));
+	let json = empty.export(&export_request("json")).unwrap();
+	assert_eq!(
+		serde_json::from_str::<Value>(json["text"].as_str().unwrap()).unwrap()["rows"],
+		json!([])
+	);
+	assert_eq!(
+		empty.export(&export_request("csv")).unwrap()["text"],
+		"\"answer\"\r\n"
+	);
+	let mut registry = exportable(collected(10_000));
+	let mut request = export_request("json");
+	let cursor = registry.export(&request).unwrap()["nextCursor"].clone();
+	request.insert("cursor".to_owned(), cursor);
+	assert_eq!(
+		registry.export(&request).unwrap(),
+		registry.export(&request).unwrap()
+	);
+	for (key, value) in [
+		("path", json!("/forbidden")),
+		("executionId", json!("s_1e2")),
+		("resultId", json!("s_2r1")),
+		("format", json!("csv")),
+		("format", json!("html")),
+		("cursor", json!("1")),
+		("cursor", json!("x".repeat(513))),
+	] {
+		let mut other = request.clone();
+		other.insert(key.to_owned(), value);
+		assert!(registry.export(&other).is_err(), "{key}");
+	}
+	registry
+		.release(&object(json!({"resultId":"s_1r1"})))
+		.unwrap();
+	assert_eq!(
+		registry.export(&request).unwrap_err().kind,
+		ErrorKind::ResultExpired
+	);
+	for mode in ["statement", "explain"] {
+		let mut registry = ids("s_1");
+		let id = begun(&mut registry, "SELECT 1", mode);
+		assert!(registry.export(&export_request("json")).is_err());
+		registry.finished(
+			&id,
+			completed_outcome(vec![collected(1)]),
+			if mode == "statement" {
+				Duration::ZERO
+			} else {
+				TTL
+			},
+		);
+		assert!(registry.export(&export_request("json")).is_err());
+	}
+}

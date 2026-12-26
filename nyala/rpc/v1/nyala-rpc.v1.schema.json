@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nyala.studio/rpc/v1/nyala-rpc.v1.schema.json",
-  "title": "Nyala RPC envelope v1.1",
-  "description": "Nyala Studio stdio RPC v1.1 的可执行合同。成功响应的 result 由校验脚本按配对请求的方法做方法级校验。",
+  "title": "Nyala RPC envelope v1.2",
+  "description": "Nyala Studio stdio RPC v1.2 的可执行合同。成功响应的 result 由校验脚本按配对请求的方法做方法级校验。",
   "oneOf": [
     {
       "$ref": "#/$defs/request"
@@ -529,6 +529,30 @@
             },
             "params": {
               "$ref": "#/$defs/method.result.fetchPage.params"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "properties": {
+            "jsonrpc": {
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "method": {
+              "const": "result.export"
+            },
+            "params": {
+              "$ref": "#/$defs/method.result.export.params"
             }
           },
           "additionalProperties": false
@@ -1293,7 +1317,8 @@
           "enum": [
             "statement",
             "selection",
-            "script"
+            "script",
+            "explain"
           ]
         },
         "timeoutMs": {
@@ -1534,6 +1559,78 @@
         "rowCountEstimate": {
           "type": "integer",
           "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "method.result.export.params": {
+      "type": "object",
+      "required": [
+        "sessionId",
+        "sessionGeneration",
+        "executionId",
+        "resultId",
+        "format",
+        "cursor"
+      ],
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/id"
+        },
+        "sessionGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "executionId": {
+          "$ref": "#/$defs/id"
+        },
+        "resultId": {
+          "$ref": "#/$defs/id"
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "csv",
+            "json"
+          ]
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "method.result.export.result": {
+      "type": "object",
+      "required": [
+        "text",
+        "rowCount",
+        "hasMore",
+        "nextCursor"
+      ],
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rowCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "hasMore": {
+          "type": "boolean"
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
         }
       },
       "additionalProperties": false

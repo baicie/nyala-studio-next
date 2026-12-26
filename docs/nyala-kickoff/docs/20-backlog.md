@@ -119,10 +119,10 @@
 | ID | Priority | Depends | 任务 | 验收/证据 |
 |---|---|---|---|---|
 | N-301 | P0 | N-104 | PG Driver TLS/Auth/Metadata | 真 PG 集成测试 |
-| N-302 | P0 | N-301 | PG Execute/Cancel/Explain | 长查询 Cancel + Plan 树 |
-| N-303 | P0 | N-202 | SQL Extension + LSP | PG Schema/列补全/降级 |
-| N-304 | P1 | N-205 | Streamed export | CSV/JSON、权限、内存 |
-| N-305 | P1 | N-301..304 | PG Real Workflow E2E | 双 Tab 跨库、错误/断线/只读 |
+| N-302 | P0 | N-301 | PG Execute/Cancel/Explain | 本机预览，取消与静态计划树 |
+| N-303 | P0 | N-202 | SQL Extension + LSP | [本机预览](../../adr/0011-postgresql-tools.md)，使用 Monaco 提供器补全模式、表、字段和离线关键词，独立 LSP 待评估 |
+| N-304 | P1 | N-205 | Streamed export | 本机预览，PostgreSQL 完整结果分片写入 CSV 或 JSON，限制权限、大小及并发 |
+| N-305 | P1 | N-301..304 | PG Real Workflow E2E | 双标签隔离、错误、断线、只读、计划及导出，见[真库测试矩阵](15-testing-performance.md#postgresql-只读预览验收) |
 
 ## P4 · Reliability & Distribution
 

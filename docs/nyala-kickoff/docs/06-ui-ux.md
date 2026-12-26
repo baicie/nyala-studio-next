@@ -28,6 +28,12 @@ Status Bar: Active Profile/DB/Schema · READ ONLY · Query State · Elapsed
 
 连接下先展开模式，再选择 Tables、Views 或 Indexes。右键表或视图使用 Generate SELECT，核对标签的连接名与带模式名的 SQL 后按 ⌘Enter。每次只执行一个只读查询。连接丢失时需手动 Connect，再在原标签用 Change Connection 选回数据库。
 
+在查询中输入 `FROM public.` 或 `SELECT e.`（后接 `FROM analytics.events AS e`），从建议列表选择表或字段。也可用编辑器的 Trigger Suggest 手动唤起。建议跟随当前标签，未连接时仅提供关键词。
+
+选中一条只读查询或将光标放在其中，点击编辑器标题栏的树形图标或运行 `Nyala: Explain Query`。SQL Results 面板显示估算计划，展开节点查看成本、行数和条件。要获取数据，请另外执行查询。
+
+普通查询完成后，核对结果栏连接名，选择 `Export CSV` 或 `Export JSON`，指定扩展名与所选格式一致的新本地文件。导出包含原结果的全部行，即使只看过第一页。命令面板也提供 `Nyala: Export Result as CSV` 和 `Nyala: Export Result as JSON`。现有文件不覆盖。导出可能包含敏感数据，请自行确认保存位置和访问权限。
+
 ## 空状态
 
 - 初次启动：主要 CTA 为 `Create Connection`、`Open SQLite File`、`Open SQL File`；展示最近连接但不得暴露凭证。

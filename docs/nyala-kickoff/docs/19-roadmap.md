@@ -17,7 +17,7 @@
 | P2 · 本机验证 | N-205 缓存内选择与复制 | 用键盘和鼠标选择区域，检查滚动后复制、带列名复制、重名列、NULL 和长整数。选区被淘汰时显示提醒 |
 | P2 · 收尾 | N-207/208 桌面验收 | 验证键盘操作、读屏、取消和异常恢复 |
 | P3 · 本机预览 | PostgreSQL 内置连接器、权限过滤与只读查询 | 浏览模式、表、视图、索引和列，生成 SELECT，检查跨库隔离、翻页、取消和断线 |
-| P3 · 后续 | SQL 补全、执行计划与导出 | 在真实库补全列名、查看 EXPLAIN 并导出 CSV 或 JSON |
+| P3 · 本机预览 | [SQL 补全、静态计划与完整导出](../../adr/0011-postgresql-tools.md) | 在真实库补全列名、查看 EXPLAIN 并导出 CSV 或 JSON |
 | P4 | MySQL 预览、事务、查询历史与升级恢复 | 提交时断线能识别结果未知，重连不重复提交。可关闭或清除历史，升级失败可回滚 |
 | P5 · 可选 | 数据库 AI 与 Codex 接入 | 用一条慢 SQL 核对索引建议，能追溯到表定义和执行计划节点，能拒绝建议或修改草稿 |
 | P6 | 1.0 发布候选 | macOS 和 Windows 均验证签名、安装、升级与回滚。同步 Code OSS 正式版本后复测核心查询流程 |
@@ -39,7 +39,7 @@
 | P0 | 0.0 · OSS Bootstrap | 官方基线启动、品牌身份、Hello Contribution | 1–3 周 | Electron 可复现启动 + UI 命令 |
 | P1 | 0.1-alpha · SQLite Runtime | Rust Sidecar、RPC、SQLite 查询/元数据 | 2–4 周 | headless Rust SQL 端到端测试 |
 | P2 | 0.1-beta · SQL Workbench | Connections、Query Editor、Result Grid、Draft | 3–6 周 | 完整 SQLite UI 任务闭环 |
-| P3 | 0.2 · PostgreSQL & Language | PG、LSP 补全、Explain、导出 | 3–5 周 | PG 真实数据库稳定闭环 |
+| P3 | 0.2 · PostgreSQL & Language | PG、元数据补全、Explain、导出 | 3–5 周 | PG 真实数据库稳定闭环 |
 | P4 | 0.3 · Stability | MySQL Preview、事务、断线恢复、发行 | 3–6 周 | Preview 可供自己日常使用 |
 | P5 | 0.4 · Deepening | SQL 性能实验 / 最小 Agent | 按需 | 可复查的实验闭环 |
 | P6 | 1.0 候选 | 文档、发行、上游升级测试 | 由风险决定 | 上游升级 + 多 OS 质量门禁 |
@@ -105,11 +105,11 @@ v1.1 细化：P1.1 的 Rust crate 独立于上游 `cli/`，帧格式、方法与
 
 **P3.1** PG TLS/Auth、metadata、Cancel/Timeout、Read-only。
 
-**P3.2** SQL 语言 Extension + Metadata Completion、最小格式化与 Diagnostics。
+**P3.2** 已接入 Monaco 原生元数据补全。独立语言服务、格式化和诊断后续评估。
 
-**P3.3** PG Explain JSON、Plan Tree UI，`EXPLAIN ANALYZE` 风险审批。
+**P3.3** 已提供 PG 静态计划树。暂不开放 `EXPLAIN ANALYZE`。
 
-**P3.4** 导出、性能基准、功能文档。
+**P3.4** 已支持完整结果 CSV、JSON 导出和真库验收。跨平台性能基准待补。
 
 Exit：PG 多窗口/多 Tab、不串连接；典型真实 SQL 可编辑执行和对比结果。
 

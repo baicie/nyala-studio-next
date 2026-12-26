@@ -82,6 +82,8 @@ fn only_one_read_query_passes_the_local_gate() {
 	}
 	for text in [
 		"COMMIT",
+		"EXPLAIN ANALYZE SELECT 1",
+		"EXPLAIN (ANALYZE TRUE, FORMAT JSON) SELECT pg_sleep(20)",
 		"SET transaction_read_only=off",
 		"RESET ALL",
 		"SELECT 1; SELECT 2",
@@ -150,15 +152,24 @@ fn metadata_cursors_are_scoped_to_schema_kind_and_session() {
 
 // scripts/nyala/pg-fixture.sh start <absolute-dir>, then set NYALA_TEST_PG_FIXTURE
 // to that directory and run cargo test --locked --lib live_postgres -- --ignored.
+fn fixture_file(name: &str) -> String {
+	let dir = std::path::PathBuf::from(std::env::var_os("NYALA_TEST_PG_FIXTURE").unwrap());
+	std::fs::read_to_string(dir.join(name)).unwrap()
+}
+
+fn fixture_params() -> Value {
+	let mut params = target();
+	params["port"] = json!(fixture_file("port").trim().parse::<u16>().unwrap());
+	params["database"] = json!("nyala_a");
+	params["user"] = json!("nyala_reader_a");
+	params["password"] = json!(fixture_file("a.password").trim_end());
+	params
+}
+
 #[test]
 #[ignore = "requires scripts/nyala/pg-fixture.sh and NYALA_TEST_PG_FIXTURE"]
 fn live_postgres() {
-	let fixture = std::path::PathBuf::from(std::env::var_os("NYALA_TEST_PG_FIXTURE").unwrap());
-	let read = |name: &str| std::fs::read_to_string(fixture.join(name)).unwrap();
-	let mut params = target();
-	params["port"] = json!(read("port").trim().parse::<u16>().unwrap());
-	params["database"] = json!("nyala_a");
-	params["user"] = json!("nyala_reader_a");
+	let mut params = fixture_params();
 	params["password"] = json!("deliberately-incorrect");
 	let error = connect(params.as_object().unwrap(), false).unwrap_err();
 	assert_eq!(error.kind, ErrorKind::AuthFailed);
@@ -166,7 +177,7 @@ fn live_postgres() {
 		.to_json()
 		.to_string()
 		.contains("deliberately-incorrect"));
-	params["password"] = json!(read("a.password").trim_end());
+	params = fixture_params();
 	let db = connect(params.as_object().unwrap(), true).unwrap();
 	params["sslMode"] = json!("verify-full");
 	assert_eq!(
@@ -176,7 +187,8 @@ fn live_postgres() {
 		ErrorKind::TlsError
 	);
 	// Give this connector alone a temporary CA. Production uses OS roots only.
-	let cert = native_tls::Certificate::from_pem(read("cluster/server.crt").as_bytes()).unwrap();
+	let cert =
+		native_tls::Certificate::from_pem(fixture_file("cluster/server.crt").as_bytes()).unwrap();
 	let tls = native_tls::TlsConnector::builder()
 		.add_root_certificate(cert)
 		.build()
@@ -199,6 +211,28 @@ fn live_postgres() {
 	);
 	assert_eq!(db.test_result()["ok"], true);
 	let stop = AtomicU8::new(Stop::Running as u8);
+	// A volatile call in the target would exceed the deadline if ANALYZE ran.
+	let sql = "SELECT 1 AS n FROM pg_sleep(20)";
+	validate(sql).unwrap();
+	let plan = db.explain(sql, Duration::from_secs(2), &stop);
+	assert_eq!(plan.state, State::Completed, "{plan:?}");
+	assert_eq!(plan.results.len(), 1);
+	assert_eq!(plan.results[0].columns.len(), 1);
+	assert_eq!(plan.results[0].rows.len(), 1);
+	let cell = &plan.results[0].rows[0][0];
+	assert_eq!(cell["type"], "string");
+	let parsed: Value = serde_json::from_str(cell["value"].as_str().unwrap()).unwrap();
+	assert!(parsed[0]["Plan"]["Node Type"].is_string());
+	assert!(parsed[0]["Plan"].get("Actual Rows").is_none());
+	let wide = "SELECT * FROM public.source_marker WHERE label = repeat('x',1100000)";
+	validate(wide).unwrap();
+	assert_eq!(
+		db.explain(wide, Duration::from_secs(5), &stop)
+			.error
+			.unwrap()
+			.kind,
+		ErrorKind::ResourceLimit
+	);
 	let execute = |sql: &str| {
 		validate(sql).unwrap();
 		db.execute(sql, Duration::from_secs(5), &stop)
@@ -312,4 +346,99 @@ fn live_postgres() {
 	});
 	stop.store(Stop::Running as u8, Ordering::SeqCst);
 	assert_eq!(execute("SELECT 1").state, State::Completed);
+}
+
+#[test]
+#[ignore = "requires scripts/nyala/pg-fixture.sh and NYALA_TEST_PG_FIXTURE"]
+fn live_postgres_tools_use_the_original_session_and_its_completed_handle() {
+	let mut server = crate::server::Server::new();
+	let mut rpc = |method: &str, params: Value| {
+		let request = json!({"jsonrpc":"2.0","id":"rq_tools","method":method,"params":params});
+		let reply = server.round_trip(&serde_json::to_vec(&request).unwrap());
+		server.settle();
+		reply
+			.messages
+			.into_iter()
+			.find(|m| m["id"] == "rq_tools")
+			.unwrap()
+	};
+	let hello = rpc(
+		"runtime.hello",
+		json!({
+			"protocolMajor":1,"protocolMinor":2,"clientBuild":"test",
+			"supportedFeatures":["postgresql","query.execute","query.explain","result.fetchPage","result.export"]
+		}),
+	);
+	assert_eq!(hello["result"]["protocolMinor"], 2);
+	let opened = rpc("connection.open", fixture_params());
+	let session = &opened["result"];
+	let query = |mode: &str, sql: &str| {
+		json!({
+			"sessionId":session["sessionId"],"sessionGeneration":session["sessionGeneration"],
+			"mode":mode,"sql":sql,"timeoutMs":5000,"maxInitialRows":1
+		})
+	};
+	let denied = rpc(
+		"query.execute",
+		query("explain", "UPDATE public.source_marker SET label='x'"),
+	);
+	assert_eq!(denied["error"]["data"]["kind"], "READ_ONLY_DENIED");
+	let mut export = json!({
+		"sessionId":session["sessionId"],"sessionGeneration":session["sessionGeneration"],
+		"format":"json","cursor":null
+	});
+	for (mode,sql) in [
+		("explain","SELECT pg_sleep(20) FROM public.source_marker"),
+		("statement","SELECT id, amount, n, repeat('雪',128) AS label FROM analytics.events CROSS JOIN generate_series(1,1001) AS g(n)"),
+	] {
+		let response = rpc("query.execute",query(mode,sql));
+		export["executionId"]=response["result"]["executionId"].clone();
+		let state=rpc("query.getState",json!({"executionId":export["executionId"]}));
+		assert_eq!(state["result"]["state"],"completed");
+		export["resultId"]=state["result"]["resultIds"][0].clone();
+		let page = rpc("result.fetchPage",json!({"resultId":export["resultId"],"cursor":null,"limit":1}));
+		if mode=="explain" {
+			assert_eq!(page["result"]["rows"][0][0]["type"],"string");
+			assert_eq!(rpc("result.export",export.clone())["error"]["data"]["kind"],"INVALID_PARAMS");
+		} else {
+			assert_eq!(page["result"]["hasMore"],true);
+		}
+	}
+	let mut stale = export.clone();
+	stale["sessionGeneration"] = json!(999);
+	assert_eq!(
+		rpc("result.export", stale)["error"]["data"]["kind"],
+		"INVALID_SESSION"
+	);
+	let mut text = String::new();
+	loop {
+		let reply = rpc("result.export", export.clone());
+		assert_eq!(reply["result"]["rowCount"], 1001);
+		let chunk = reply["result"]["text"].as_str().unwrap();
+		assert!(chunk.len() <= 256 * 1024);
+		text.push_str(chunk);
+		if reply["result"]["hasMore"] == false {
+			break;
+		}
+		export["cursor"] = reply["result"]["nextCursor"].clone();
+	}
+	assert!(text.len() > 256 * 1024);
+	let data: Value = serde_json::from_str(&text).unwrap();
+	assert_eq!(data["rows"].as_array().unwrap().len(), 1001);
+	assert_eq!(data["rows"][1000][0]["text"], "9223372036854775807");
+	assert_eq!(
+		data["rows"][1000][1]["text"],
+		"123456789012345678901.1234567890"
+	);
+	let closed = rpc(
+		"connection.close",
+		json!({
+			"sessionId":session["sessionId"],"sessionGeneration":session["sessionGeneration"]
+		}),
+	);
+	assert!(closed.get("result").is_some());
+	assert_eq!(
+		rpc("result.export", export)["error"]["data"]["kind"],
+		"INVALID_SESSION"
+	);
 }

@@ -8,7 +8,7 @@
 // schemas before it becomes a runtime request, and results the renderer receives are checked
 // against the same generated contract. Nothing here reads a database or a file.
 
-import { INyalaConnectionTestParams, INyalaConnectionTestParamsPostgresql, INyalaConnectionTestParamsSqlite } from './nyalaRuntimeContract.generated.js';
+import { INyalaConnectionTestParams, INyalaConnectionTestParamsPostgresql, INyalaConnectionTestParamsSqlite, INyalaQueryExecuteParams, INyalaResultExportParams } from './nyalaRuntimeContract.generated.js';
 import { INyalaRuntimeErrorObject } from './nyalaRuntimeProtocol.js';
 
 /** A request the runtime would refuse, raised before it is sent. */
@@ -206,7 +206,7 @@ export function describeParams(params: unknown): { sessionId: string; sessionGen
 }
 
 /** The declared v1 modes of `query.execute`; `statement` and `selection` run one statement each. */
-export type NyalaExecuteMode = 'statement' | 'selection' | 'script';
+export type NyalaExecuteMode = INyalaQueryExecuteParams['mode'];
 
 export interface INyalaExecuteRequest {
 	readonly sessionId: string;
@@ -233,8 +233,8 @@ export function executeParams(params: unknown): INyalaExecuteRequest {
 	if (sql.length > MAX_SQL_BYTES) {
 		fail(`sql must be at most ${MAX_SQL_BYTES} characters`);
 	}
-	if (params.mode !== 'statement' && params.mode !== 'selection' && params.mode !== 'script') {
-		fail('mode must be statement, selection or script');
+	if (params.mode !== 'statement' && params.mode !== 'selection' && params.mode !== 'script' && params.mode !== 'explain') {
+		fail('mode must be statement, selection, script or explain');
 	}
 	return {
 		...session,
@@ -287,6 +287,19 @@ export function fetchPageParams(params: unknown): { resultId: string; limit: num
 		}
 	}
 	return result;
+}
+
+export function exportParams(params: unknown): INyalaResultExportParams {
+	if (!isRecord(params) || Object.keys(params).some(key => !['sessionId', 'sessionGeneration', 'executionId', 'resultId', 'format', 'cursor'].includes(key))) {
+		fail('invalid export parameters');
+	}
+	if (params.format !== 'csv' && params.format !== 'json') {
+		fail('format must be csv or json');
+	}
+	if (params.cursor !== null && (typeof params.cursor !== 'string' || !params.cursor.length || params.cursor.length > 512)) {
+		fail('invalid export cursor');
+	}
+	return { ...sessionRef(params), ...executionRef(params), ...resultRef(params), format: params.format, cursor: params.cursor };
 }
 
 /** `result.release` parameters. */

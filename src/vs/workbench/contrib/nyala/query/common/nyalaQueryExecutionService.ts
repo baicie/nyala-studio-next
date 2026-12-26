@@ -32,7 +32,7 @@ import {
 	INyalaRuntimeState,
 	NyalaRuntimeCommand,
 } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeIpc.js';
-import { INyalaQueryGetStateResult, INyalaResultFetchPageResult, INyalaRuntimeErrorObject } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeContract.generated.js';
+import { INyalaQueryGetStateResult, INyalaResultExportParams, INyalaResultExportResult, INyalaResultFetchPageResult, INyalaRuntimeErrorObject } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeContract.generated.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
 import { INyalaConnectionService, INyalaRuntimeBridge } from '../../connections/common/nyalaConnectionService.js';
 import { INyalaQueryContextService } from './nyalaQueryContext.js';
@@ -76,13 +76,16 @@ export interface INyalaQueryExecutionService {
 	/** Fires whenever a run's state, results or error changes. */
 	readonly onDidChangeExecution: Event<INyalaExecutionRecord>;
 	/** Starts one run. Rejects synchronously (as a value) when the tab cannot run. */
-	execute(queryId: string, sql: string, mode: 'statement' | 'selection' | 'script'): Promise<NyalaExecutionStartResult>;
+	execute(queryId: string, sql: string, mode: INyalaExecutionSnapshot['mode']): Promise<NyalaExecutionStartResult>;
 	/** The newest run of a query, finished or not. */
 	getExecution(queryId: string): INyalaExecutionRecord | undefined;
 	getExecutionById(executionId: string): INyalaExecutionRecord | undefined;
 	/** Claims one result for a consumer; `undefined` when it is not (or no longer) available. */
 	acquireResult(executionId: string, resultId: string): INyalaResultLease | undefined;
 	fetchPage(lease: INyalaResultLease, cursor: string | null, limit?: number): Promise<INyalaResultPage>;
+	canExport(lease: INyalaResultLease): boolean;
+	/** Read a bounded fragment without moving the grid cursor or submitting SQL. */
+	exportChunk(lease: INyalaResultLease, format: INyalaResultExportParams['format'], cursor: string | null): Promise<INyalaResultExportResult>;
 	/** Asks a run to stop. The reply is a request outcome, never proof that it stopped. */
 	cancel(executionId: string): Promise<void>;
 	readonly executions: readonly INyalaExecutionRecord[];
@@ -223,7 +226,7 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 		return this.byExecution.get(executionId);
 	}
 
-	async execute(queryId: string, sql: string, mode: 'statement' | 'selection' | 'script'): Promise<NyalaExecutionStartResult> {
+	async execute(queryId: string, sql: string, mode: INyalaExecutionSnapshot['mode']): Promise<NyalaExecutionStartResult> {
 		// Everything up to the first await is the snapshot: the context may change while the runtime
 		// opens the run, but this execution must keep the target it saw here.
 		const context = this.contextService.get(queryId);
@@ -243,6 +246,9 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 			return { ok: false, message: localize('nyala.query.execute.unbound', 'This query has no current connection. Choose a connection before running it.') };
 		}
 
+		if (mode === 'explain' && (binding.driver !== 'postgresql' || !runtime.supportsExplain)) {
+			return { ok: false, message: localize('nyala.query.explain.unsupported', 'Explain Query requires a PostgreSQL connection and a runtime with query plan support.') };
+		}
 		const active = this.byQuery.get(queryId);
 		if (active && holdsMutex(active)) {
 			return { ok: false, message: localize('nyala.query.execute.busy', 'This query is already running. Cancel it before starting another.') };
@@ -257,6 +263,7 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 			runtimeGeneration: binding.runtimeGeneration,
 			sql,
 			mode,
+			...(binding.driver === 'postgresql' && runtime.supportsResultExport && mode !== 'explain' ? { exportable: true } : {}),
 			readOnly: context.readOnly,
 			startedAt: Date.now(),
 		};
@@ -289,7 +296,7 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 		// The wait above is the first one, so the target has to be re-checked: a restart or a rebind
 		// during it would otherwise send the request to a session that no longer exists.
 		const current = this.contextService.runtimeState;
-		if (context.isDisposed || !context.canExecute(current) || current.generation !== snapshot.runtimeGeneration) {
+		if (context.isDisposed || context.binding !== binding || !context.canExecute(current) || current.generation !== snapshot.runtimeGeneration) {
 			const error: INyalaRuntimeErrorObject = { code: -32012, message: 'The Nyala runtime is not available', data: { kind: 'RUNTIME_LOST', retryable: true, safeDetail: 'the runtime or the binding changed before the query was sent' } };
 			markNotSent(record, error, Date.now());
 			this._onDidChangeExecution.fire(record);
@@ -379,6 +386,45 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 			},
 		};
 		return lease;
+	}
+
+	canExport(lease: INyalaResultLease): boolean {
+		const { executionId, resultId, runtimeGeneration } = lease;
+		const record = this.byExecution.get(executionId);
+		const entry = this.results.get(resultId);
+		if (!record?.snapshot.exportable || !entry || lease.isDisposed || entry.released || entry.executionId !== executionId) {
+			return false;
+		}
+		const context = this.contextService.get(record.snapshot.queryId);
+		const binding = context?.binding;
+		const runtime = this.contextService.runtimeState;
+		return this.byQuery.get(record.snapshot.queryId) === record && !!runtime.supportsResultExport
+			&& runtime.generation === runtimeGeneration && !!context?.canExecute(runtime)
+			&& binding?.profileId === record.snapshot.profileId && binding.sessionId === record.snapshot.sessionId
+			&& binding.sessionGeneration === record.snapshot.sessionGeneration;
+	}
+
+	async exportChunk(lease: INyalaResultLease, format: INyalaResultExportParams['format'], cursor: string | null): Promise<INyalaResultExportResult> {
+		const { executionId, resultId, runtimeGeneration } = lease;
+		const record = this.byExecution.get(executionId);
+		const entry = this.results.get(resultId);
+		const unavailable = localize('nyala.query.export.unavailable', 'This result is no longer available for export. Run the query again.');
+		if (!record || !entry || !this.canExport(lease)) {
+			throw new Error(unavailable);
+		}
+		const { sessionId, sessionGeneration } = record.snapshot;
+		const reply = await this.bridge.call<INyalaResultExportResult>(NyalaRuntimeCommand.ResultExport, {
+			runtimeGeneration, sessionId, sessionGeneration, executionId, resultId, format, cursor,
+		} satisfies INyalaResultExportParams & { runtimeGeneration: number });
+		if (!reply.ok && reply.runtimeGeneration === runtimeGeneration && this.results.get(resultId) === entry
+			&& (reply.error.data.kind === 'RESULT_EXPIRED' || reply.error.data.kind === 'INVALID_SESSION')) {
+			this.forgetResult(entry);
+			this._onDidChangeExecution.fire(record);
+		}
+		if (!reply.ok || reply.runtimeGeneration !== runtimeGeneration || !this.canExport(lease)) {
+			throw new Error(unavailable);
+		}
+		return reply.result;
 	}
 
 	async fetchPage(lease: INyalaResultLease, cursor: string | null, limit = DEFAULT_PAGE_LIMIT): Promise<INyalaResultPage> {

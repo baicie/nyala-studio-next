@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { cancelParams, connectionParams, connectionTarget, describeParams, executeParams, executionRef, fetchPageParams, listObjectsParams, MAX_SQL_BYTES, NyalaRequestError, resultRef, sessionRef } from '../../common/nyalaRuntimeRequest.js';
+import { cancelParams, connectionParams, connectionTarget, describeParams, executeParams, executionRef, exportParams, fetchPageParams, listObjectsParams, MAX_SQL_BYTES, NyalaRequestError, resultRef, sessionRef } from '../../common/nyalaRuntimeRequest.js';
 
 suite('Nyala runtime bridge parameters', () => {
 
@@ -82,12 +82,21 @@ suite('Nyala runtime bridge parameters', () => {
 		}
 	});
 
+	test('export binds one session, execution and result, without an output path', () => {
+		const request = { sessionId: 's_1', sessionGeneration: 2, executionId: 'e_1', resultId: 'r_1', format: 'csv', cursor: null };
+		assert.deepStrictEqual(exportParams(request), request);
+		assert.strictEqual(exportParams({ ...request, format: 'json', cursor: 'next' }).cursor, 'next');
+		for (const change of [{ sessionGeneration: 0 }, { resultId: '' }, { executionId: undefined }, { format: 'sql' }, { cursor: undefined }, { cursor: '' }, { cursor: 'x'.repeat(513) }, { path: '/tmp/out' }]) {
+			assert.throws(() => exportParams({ ...request, ...change }), NyalaRequestError);
+		}
+	});
+
 	test('execute requires a session, non-empty SQL, a declared mode and bounded limits', () => {
 		assert.deepStrictEqual(
 			executeParams({ sessionId: 's_1', sessionGeneration: 1, sql: 'SELECT 1;', mode: 'statement', timeoutMs: 5000, maxInitialRows: 200 }),
 			{ sessionId: 's_1', sessionGeneration: 1, sql: 'SELECT 1;', mode: 'statement', timeoutMs: 5000, maxInitialRows: 200 },
 		);
-		for (const mode of ['statement', 'selection', 'script'] as const) {
+		for (const mode of ['statement', 'selection', 'script', 'explain'] as const) {
 			assert.strictEqual(executeParams({ sessionId: 's_1', sessionGeneration: 1, sql: 'SELECT 1;', mode, timeoutMs: 1, maxInitialRows: 1 }).mode, mode);
 		}
 	});

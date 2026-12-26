@@ -1,5 +1,14 @@
 # Nyala Studio · 项目进度快照
 
+## 2026-12-26 · P3 PostgreSQL 查询工具
+
+本机分支 `feat/postgresql-tools` 基于只读预览 `a6ce864ac5e`。[查询工具设计](../adr/0011-postgresql-tools.md)及[操作说明](docs/06-ui-ux.md#postgresql-只读预览)涵盖表名和字段建议、静态 EXPLAIN 与原始结果的 CSV / JSON 导出。
+
+- **PASS**　Rust 工作区 192 项，另显式运行两个 PostgreSQL 17.10 真库测试。格式与 Clippy 检查通过。
+- **PASS**　Nyala Node 277 项、Chromium 332 项，含过期、取消、失败清理和切库竞争。Nyala 范围类型检查、变更 TS 的 oxlint、脚本类型及 Shell 检查、RPC 1.2 合同与生成物、产品配置通过。
+- **PASS**　macOS arm64 开发版真库桌面 17/17。两库同名表的建议相互隔离，含慢函数的查询返回静态估算，写入计划被拒绝。仅显示 100 行时导出 4,501 行，原查询时间戳、结果标识及网格位置保持不变。
+- **NOT RUN**　受本机内存限制，未执行整仓类型检查。其他操作系统及生产网络未测。安装版证据按实际打包提交单独存档。
+
 ## 2026-12-26 · P3 PostgreSQL 只读预览
 
 本机分支 `feat/postgresql-readonly` 基于 P2 的 `7b69d0deb2d`，采用内置扩展、RPC 1.1 和 Rust 会话驱动。用命令面板的 `Nyala: Add PostgreSQL Connection` 添加只读角色，展开模式与对象，生成查询后手动执行。见[设计与限制](../adr/0010-postgresql-readonly.md)和[验收步骤](docs/15-testing-performance.md#postgresql-只读预览验收)。

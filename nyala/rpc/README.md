@@ -1,6 +1,6 @@
-# Nyala RPC 合同 v1.1（stdio · Length-prefixed JSON）
+# Nyala RPC 合同 v1.2（stdio · Length-prefixed JSON）
 
-> 状态：**Draft for review** · 协议版本 `1.1` · 更新日期 2026-12-26
+> 状态：**Draft for review** · 协议版本 `1.2` · 更新日期 2026-12-26
 > 上位设计：[08-ipc-contract.md](../../docs/nyala-kickoff/docs/08-ipc-contract.md)、[07-sql-runtime.md](../../docs/nyala-kickoff/docs/07-sql-runtime.md)
 > 本目录是 P1 的**可执行**合同：`v1/` 下的 envelope schema、错误码表和一致性样例必须与 Rust Runtime 同步演进，不得由实现单方面漂移。
 
@@ -35,7 +35,7 @@
 成功响应：
 
 ```json
-{"jsonrpc":"2.0","id":"rq_001","result":{"protocolMajor":1,"protocolMinor":1,"runtimeBuild":"0.1.0","features":["sqlite"],"limits":{"frameMaxBytes":8388608,"maxInitialRows":200,"maxPageRows":1000,"maxResultTtlSecs":300,"maxConcurrentExecutions":4}}}
+{"jsonrpc":"2.0","id":"rq_001","result":{"protocolMajor":1,"protocolMinor":2,"runtimeBuild":"0.1.0","features":["sqlite"],"limits":{"frameMaxBytes":8388608,"maxInitialRows":200,"maxPageRows":1000,"maxResultTtlSecs":300,"maxConcurrentExecutions":4}}}
 ```
 
 失败响应：
@@ -80,7 +80,14 @@
 - PostgreSQL 使用 `kinds=["schema"]` 单独列模式。展开后传入 `schema` 和目标类型，描述时传入 `object.schema` 与 `object.name`。分页沿用 `limit`、`hasMore`、`nextCursor`，禁止跨模式和类型使用游标。
 - 只读单语句沿用执行状态通知和有界分页结果，连接丢失时不得自动重放。见 [ADR 0010](../../docs/adr/0010-postgresql-readonly.md)。静态样例及反例见 `scripts/nyala/validate-rpc-contract.ts`，原有 SQLite conformance 回放仍可离线运行。
 
-## 4. 方法目录（v1.1）
+### 3.2 静态计划和完整导出
+
+1.2 在原有 PostgreSQL 功能位基础上分别协商 “query.explain” 和 `result.export`。缺少新功能位时旧版只读连接与查询仍可用。前者是 `query.execute` 的模式，后者是新方法。
+
+- 计划请求使用 `mode="explain"`，只传原始单条只读查询。Rust 先验证权限及语句，再构造静态 JSON 计划，不允许 ANALYZE。复用执行通知、取消、超时和结果释放。计划结果以单行单列 JSON 文本返回，按不可信数据处理。
+- 导出使用已完成的 PostgreSQL 结果，绑定原会话、代际、执行和结果，游标与网格独立。首个请求 cursor 为 null，后续只回传上个响应的 nextCursor。每次 text 为非空 UTF-8 片段，最多 256 KiB。rowCount 是固定的完整行数，hasMore 为假时 nextCursor 必须为 null。使用文件适配器增量写入，数据库运行时不接收路径。取消后不再请求下一个片段，清理未完成文件并释放租约。禁止重新执行或降级为只导出缓存行。
+
+## 4. 方法目录（v1.2）
 
 | Method | 请求参数 | 结果 | 幂等/语义 |
 |---|---|---|---|
@@ -96,6 +103,7 @@
 | `query.cancel` | executionId、reason? | accepted、state | 幂等；`CancelRequested` ≠ `Cancelled` |
 | `query.getState` | executionId | executionId、state、sequence、resultIds?、error?、elapsedMs? | 丢通知时的补偿读 |
 | `result.fetchPage` | resultId、cursor?、limit | columns[]、rows[][]、hasMore、nextCursor、rowCountEstimate? | 只前进，不回退 |
+| `result.export` | sessionId、sessionGeneration、executionId、resultId、format、cursor | text、rowCount、hasMore、nextCursor | 只读结果，csv 或 json |
 | `result.release` | resultId | released | 幂等；过期回 `RESULT_EXPIRED` |
 
 通知：

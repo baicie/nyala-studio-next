@@ -160,6 +160,13 @@ suite('Nyala runtime channel', function () {
 			}
 			assert.strictEqual(runtimeStateOf(first).status, 'ready');
 			assert.strictEqual(runtimeStateOf(first).supportsPostgreSQL, true);
+			assert.strictEqual(runtimeStateOf(first).supportsExplain, true);
+			assert.strictEqual(runtimeStateOf(first).supportsResultExport, true);
+			const stale = await channel.call<INyalaRuntimeCallResult>('window:1', NyalaRuntimeCommand.ResultExport, {
+				runtimeGeneration: first.generation + 1, sessionId: 's_1', sessionGeneration: 1,
+				executionId: 'ex_1', resultId: 'rs_1', format: 'csv', cursor: null,
+			});
+			assert.ok(!stale.ok && !stale.sent && stale.error.data.kind === 'INVALID_PARAMS');
 			assert.strictEqual(runtimeStateOf(second).status, 'ready');
 		} finally {
 			await first.stop();
@@ -197,9 +204,23 @@ suite('Nyala runtime channel', function () {
 				driver: 'postgresql', host: 'db.example', database: 'test', port: 5432, user: 'reader', sslMode: 'verify-full', password: 'private-fixture', readOnly: true,
 			});
 			assert.ok(!result.ok && result.error.data.kind === 'PROTOCOL_MISMATCH' && result.sent === false);
+			const explain = await channel.call<INyalaRuntimeCallResult>('window:1', NyalaRuntimeCommand.QueryExecute, {
+				sessionId: 's_1', sessionGeneration: 1, sql: 'SELECT 1', mode: 'explain', timeoutMs: 1000, maxInitialRows: 1,
+			});
+			assert.ok(!explain.ok && explain.error.data.kind === 'PROTOCOL_MISMATCH' && !explain.sent);
 			assert.ok(!JSON.stringify([result, logger.lines]).includes('private-fixture'));
 		} finally {
 			await supervisor.stop();
+		}
+	});
+
+	test('export requires bounded UTF-8 and a consistent, advancing cursor', () => {
+		const answer = { text: '界', rowCount: 0, hasMore: false, nextCursor: null };
+		const check = (change: object) => checkResultShape(NyalaRuntimeCommand.ResultExport, { ...answer, ...change }, { cursor: 'start' });
+		assert.strictEqual(check({}), undefined);
+		assert.strictEqual(check({ hasMore: true, nextCursor: 'next' }), undefined);
+		for (const invalid of [{ text: '界'.repeat(90000) }, { text: '' }, { rowCount: -1 }, { rowCount: 10001 }, { hasMore: true }, { hasMore: true, nextCursor: 'start' }, { nextCursor: 'next' }]) {
+			assert.ok(check(invalid));
 		}
 	});
 

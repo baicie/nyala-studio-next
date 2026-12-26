@@ -16,7 +16,7 @@ use crate::error::{ErrorKind, RpcError};
 
 pub const JSONRPC_VERSION: &str = "2.0";
 pub const PROTOCOL_MAJOR: i64 = 1;
-pub const PROTOCOL_MINOR: i64 = 1;
+pub const PROTOCOL_MINOR: i64 = 2;
 
 /// Reported as `runtimeBuild` in the `runtime.hello` result.
 pub const RUNTIME_BUILD: &str = env!("CARGO_PKG_VERSION");
@@ -32,9 +32,11 @@ pub const RUNTIME_FEATURES: &[&str] = &[
 	"postgresql",
 	"metadata.listObjects",
 	"query.execute",
+	"query.explain",
 	"query.cancel",
 	"result.fetchPage",
 	"result.release",
+	"result.export",
 ];
 
 /// Resource limits advertised in the `runtime.hello` result (README §7 defaults).

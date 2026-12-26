@@ -3,21 +3,24 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-// The three execution commands of N-203. They resolve the SQL, never the target: the target comes
+// The execution commands of N-203. They resolve the SQL, never the target: the target comes
 // from the execution service's snapshot, which asks the pane's context whether it can run.
 //
 // The commands do not log SQL text, connection paths or parameters; a failure notification names
 // the error the runtime returned and nothing else (ADR 0008 section 7).
 
 import { Codicon } from '../../../../../base/common/codicons.js';
+import { Disposable, MutableDisposable, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
 import { localize, localize2 } from '../../../../../nls.js';
 import { Action2, MenuId, registerAction2 } from '../../../../../platform/actions/common/actions.js';
-import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
+import { ContextKeyExpr, IContextKeyService, RawContextKey } from '../../../../../platform/contextkey/common/contextkey.js';
 import { InstantiationType, registerSingleton } from '../../../../../platform/instantiation/common/extensions.js';
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
+import { INyalaQueryContextService } from '../common/nyalaQueryContext.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { NyalaQueryEditorInput } from '../common/nyalaQueryEditorInput.js';
 import { INyalaQueryExecutionService, NyalaQueryExecutionService } from '../common/nyalaQueryExecutionService.js';
@@ -25,6 +28,7 @@ import { countStatements, NyalaSqlDialect, statementAt } from '../common/nyalaSq
 import { NYALA_QUERY_SCHEME } from '../common/nyalaQueryResource.js';
 import { NyalaQueryEditorPane } from './nyalaQueryEditorPane.js';
 
+export const NYALA_EXPLAIN_COMMAND_ID = 'nyala.query.explain';
 export const NYALA_EXECUTE_COMMAND_ID = 'nyala.query.execute';
 export const NYALA_EXECUTE_SELECTION_COMMAND_ID = 'nyala.query.executeSelection';
 export const NYALA_EXECUTE_SCRIPT_COMMAND_ID = 'nyala.query.executeScript';
@@ -101,7 +105,7 @@ function resolveSql(pane: NyalaQueryEditorPane, command: ExecutionCommand, drive
 	return { sql: statement.statement.text, mode: 'statement' };
 }
 
-async function runExecutionCommand(accessor: ServicesAccessor, command: ExecutionCommand): Promise<void> {
+async function runExecutionCommand(accessor: ServicesAccessor, command: ExecutionCommand | 'explain'): Promise<void> {
 	const editorService = accessor.get(IEditorService);
 	const notifications = accessor.get(INotificationService);
 	const executionService = accessor.get(INyalaQueryExecutionService);
@@ -115,12 +119,12 @@ async function runExecutionCommand(accessor: ServicesAccessor, command: Executio
 		return;
 	}
 
-	const resolved = resolveSql(pane, command, input.getContext().binding?.driver, message => notifications.warn(message));
+	const resolved = resolveSql(pane, command === 'explain' ? 'execute' : command, input.getContext().binding?.driver, message => notifications.warn(message));
 	if (!resolved) {
 		return;
 	}
 
-	const result = await executionService.execute(input.queryId, resolved.sql, resolved.mode);
+	const result = await executionService.execute(input.queryId, resolved.sql, command === 'explain' ? 'explain' : resolved.mode);
 	if (!result.ok) {
 		notifications.warn(result.message);
 	}
@@ -187,6 +191,49 @@ class NyalaExecuteScriptAction extends Action2 {
 		await runExecutionCommand(accessor, 'script');
 	}
 }
+
+const canExplain = new RawContextKey<boolean>('nyala.canExplain', false);
+
+class NyalaExplainContext extends Disposable {
+	static readonly ID = 'workbench.contrib.nyalaExplainContext';
+
+	constructor(
+		@IContextKeyService keys: IContextKeyService,
+		@IEditorService editors: IEditorService,
+		@INyalaQueryContextService queries: INyalaQueryContextService,
+	) {
+		super();
+		const enabled = canExplain.bindTo(keys);
+		const binding = this._register(new MutableDisposable<IDisposable>());
+		const sync = () => {
+			const input = editors.activeEditor;
+			const context = input instanceof NyalaQueryEditorInput ? input.getContext() : undefined;
+			const update = () => enabled.set(context?.binding?.driver === 'postgresql' && !!queries.runtimeState.supportsExplain && context.canExecute(queries.runtimeState));
+			binding.value = context?.onDidChangeBinding(update);
+			update();
+		};
+		this._register(editors.onDidActiveEditorChange(sync));
+		sync();
+	}
+}
+
+registerWorkbenchContribution2(NyalaExplainContext.ID, NyalaExplainContext, WorkbenchPhase.AfterRestored);
+
+registerAction2(class extends Action2 {
+	constructor() {
+		super({
+			id: NYALA_EXPLAIN_COMMAND_ID,
+			title: localize2('nyala.query.explain', 'Nyala: Explain Query'),
+			icon: Codicon.listTree,
+			menu: { id: MenuId.EditorTitle, group: 'navigation', order: 2, when: canExplain },
+			f1: true,
+		});
+	}
+
+	override run(accessor: ServicesAccessor): Promise<void> {
+		return runExecutionCommand(accessor, 'explain');
+	}
+});
 
 registerAction2(NyalaExecuteAction);
 registerAction2(NyalaExecuteSelectionAction);

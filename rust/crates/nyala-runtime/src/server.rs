@@ -660,6 +660,17 @@ impl Server {
 		// `query.execute` answers once its worker has prepared the statement; see the module
 		// comment.
 		if request.method == "query.execute" && self.ready_for("query.execute") {
+			if request.params.get("mode").and_then(Value::as_str) == Some("explain")
+				&& !self.features.contains("query.explain")
+			{
+				return Reply::send(failure(
+					Some(&request.id),
+					&RpcError::with_detail(
+						ErrorKind::ProtocolMismatch,
+						"query.explain was not negotiated",
+					),
+				));
+			}
 			return match self.sessions.begin_execution(&request.params) {
 				Ok(started) => {
 					self.owed
@@ -741,6 +752,7 @@ impl Server {
 				Err(error) => Err(error),
 			},
 			"result.release" => self.sessions.release(&request.params),
+			"result.export" => self.sessions.export(&request.params),
 			// `query.cancel` and `query.execute` were answered above; `required_feature` names only
 			// methods with a handler, and this arm keeps a future mismatch from panicking.
 			_ => Err(RpcError::with_detail(
@@ -851,6 +863,7 @@ fn required_feature(method: &str) -> Option<&'static str> {
 		"query.cancel" => Some("query.cancel"),
 		"result.fetchPage" => Some("result.fetchPage"),
 		"result.release" => Some("result.release"),
+		"result.export" => Some("result.export"),
 		_ => None,
 	}
 }
@@ -1182,13 +1195,15 @@ mod tests {
 
 	/// The feature a method needs, as `required_feature` maps it. The contract's §3 list is what a
 	/// client reads, so this is the list the test unlocks method by method.
-	const FEATURES: [&str; 6] = [
+	const FEATURES: [&str; 8] = [
 		"sqlite",
 		"metadata.listObjects",
 		"query.execute",
+		"query.explain",
 		"query.cancel",
 		"result.fetchPage",
 		"result.release",
+		"result.export",
 	];
 
 	fn hello_with(features: &[&str]) -> Value {
@@ -1234,6 +1249,40 @@ mod tests {
 	/// A statement that steps until something stops it.
 	const FOREVER: &str =
 		"WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT count(*) FROM n";
+
+	#[test]
+	fn postgres_tools_need_their_own_features_and_a_postgres_session() {
+		let mut server = Server::new();
+		call(
+			&mut server,
+			"runtime.hello",
+			hello_with(&["postgresql", "query.execute", "result.fetchPage"]),
+		);
+		let explain = json!({"mode":"explain"});
+		assert_eq!(
+			error_kind(&call(&mut server, "query.execute", explain)),
+			"PROTOCOL_MISMATCH"
+		);
+		assert_eq!(
+			error_kind(&call(&mut server, "result.export", json!({}))),
+			"PROTOCOL_MISMATCH"
+		);
+
+		let dir = TempDir::new("postgres-tools");
+		let mut server = negotiated();
+		let session = open(&mut server, &dir.database("sqlite.db"));
+		let mut query = execute_request("rq_1", &session, "SELECT 1", 1000);
+		query["params"]["mode"] = json!("explain");
+		assert_eq!(error_kind(&answered(&mut server, query)), "INVALID_PARAMS");
+		let export = json!({
+			"sessionId":session["sessionId"], "sessionGeneration":session["sessionGeneration"],
+			"executionId":"ex_1", "resultId":"rs_1", "format":"csv","cursor":null
+		});
+		assert_eq!(
+			error_kind(&call(&mut server, "result.export", export)),
+			"INVALID_PARAMS"
+		);
+	}
 
 	#[test]
 	fn postgres_is_negotiated_independently_and_never_opens_a_writable_session() {

@@ -696,6 +696,10 @@ fn every_sample_request_gets_exactly_one_conforming_reply() {
 					);
 				}
 			}
+			"result.export" => {
+				// A legacy SQLite handshake must not enable PostgreSQL export.
+				assert_eq!(message["error"]["data"], expected["error"]["data"]);
+			}
 			"result.release" => {
 				let result = message
 					.get("result")
@@ -831,7 +835,7 @@ fn hello_reply_agrees_with_the_sample_session() {
 	assert_eq!(result["protocolMajor"], expected["protocolMajor"]);
 	assert_eq!(result["protocolMinor"], expected["protocolMinor"]);
 	assert_eq!(result["limits"], expected["limits"]);
-	// A 1.0 SQLite client can use the 1.1 runtime without opting in to PostgreSQL.
+	// A 1.0 SQLite client can use the 1.2 runtime without opting in to PostgreSQL tools.
 	assert_eq!(result["features"], expected["features"]);
 	let offered = request["params"]["supportedFeatures"].as_array().unwrap();
 	for feature in result["features"].as_array().unwrap() {

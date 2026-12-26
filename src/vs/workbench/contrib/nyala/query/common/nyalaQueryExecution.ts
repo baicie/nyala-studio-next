@@ -16,6 +16,7 @@
 // An execution reaching `completed` stops the "one run at a time" mutex for its query. It does not
 // destroy the result: the user still has to read it. ADR 0008 section 3.
 
+import { NyalaExecuteMode } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeRequest.js';
 import { INyalaRuntimeErrorObject } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeContract.generated.js';
 
 /** Where a run can be, as the v1 state machine defines it. */
@@ -45,7 +46,8 @@ export interface INyalaExecutionSnapshot {
 	readonly sessionGeneration: number;
 	readonly runtimeGeneration: number;
 	readonly sql: string;
-	readonly mode: 'statement' | 'selection' | 'script';
+	readonly mode: NyalaExecuteMode;
+	readonly exportable?: boolean;
 	readonly readOnly: boolean;
 	readonly startedAt: number;
 }

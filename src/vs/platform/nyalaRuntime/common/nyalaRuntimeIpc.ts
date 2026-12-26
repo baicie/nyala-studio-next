@@ -35,7 +35,18 @@ export const enum NyalaRuntimeCommand {
 	ResultFetchPage = 'result.fetchPage',
 	/** Releases a result handle. Idempotent at the runtime; the service sends it at most once. */
 	ResultRelease = 'result.release',
+	/** Streams a fragment of a retained result. No file names cross this channel. */
+	ResultExport = 'result.export',
 }
+
+export const NYALA_POSTGRESQL_FEATURES: readonly string[] = [
+	'postgresql',
+	'metadata.listObjects',
+	'query.execute',
+	'query.cancel',
+	'result.fetchPage',
+	'result.release',
+];
 
 /**
  * `supportedFeatures` the supervisor negotiates in `runtime.hello`. It is every v1 feature the
@@ -45,12 +56,9 @@ export const enum NyalaRuntimeCommand {
  */
 export const NYALA_RUNTIME_FEATURES: readonly string[] = [
 	'sqlite',
-	'postgresql',
-	'metadata.listObjects',
-	'query.execute',
-	'query.cancel',
-	'result.fetchPage',
-	'result.release',
+	...NYALA_POSTGRESQL_FEATURES,
+	'query.explain',
+	'result.export',
 ];
 
 /** Events the renderer may listen to. */
@@ -85,6 +93,8 @@ export interface INyalaQueryStateChangedEvent {
 export interface INyalaRuntimeState {
 	/** Only advertised after the driver and all required query features are negotiated. */
 	readonly supportsPostgreSQL?: boolean;
+	readonly supportsExplain?: boolean;
+	readonly supportsResultExport?: boolean;
 	readonly generation: number;
 	readonly status: 'idle' | 'starting' | 'ready' | 'restarting' | 'failed' | 'stopped';
 	/** Present when `status` is `failed`; already sanitized by the supervisor. */

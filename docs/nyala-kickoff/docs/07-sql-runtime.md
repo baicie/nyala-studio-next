@@ -8,6 +8,8 @@
 
 [ADR 0010](../../adr/0010-postgresql-readonly.md) 对应 `nyala-runtime/src/postgres`。建连在独立线程执行，每个进程最多四个并发尝试，单次网络握手限时 5 秒。成功后将客户端交给会话工作线程。用户查询使用单独的只读事务，扩展协议绑定无参数语句，分批读取 portal，结束后回滚。取消请求送达后等待服务端确认和回滚。网络中断按 `unknown` 终止，旧句柄不可重用。
 
+启用 [PostgreSQL 查询工具](../../adr/0011-postgresql-tools.md) 后，计划与查询共用只读校验及会话工作线程。导出在完成态结果上独立编码，按句柄校验会话与游标，无文件系统访问，也不会重跑查询。
+
 ## Rust crate 规划（按垂直切片逐渐拆）
 
 - `nyala-protocol`：RPC envelope/version/error/serializable domain DTO。

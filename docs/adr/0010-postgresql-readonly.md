@@ -16,7 +16,7 @@
 
 [RPC 1.1](../../nyala/rpc/README.md) 增加可选的 `postgresql` 特性。新驱动请求和模式节点仅用于协商成功的会话，旧版 SQLite 请求、响应及既有会话标识语义保持不变。客户端不能指定任意连接串或客户端文件。建连单独限流，不占用帧处理循环。
 
-预览仅支持显式只读连接，使用权限最小的只读角色。每次用户查询限一条，系统控制事务和超时，禁止自行切换读写或拼接控制语句。只读事务的约束参见 [PostgreSQL 17 SET TRANSACTION](https://www.postgresql.org/docs/17/sql-set-transaction.html)。数据库管理员仍须限制角色可执行的函数及外部副作用。按 PostgreSQL 的[词法规则](https://www.postgresql.org/docs/17/sql-syntax-lexical.html)处理美元引号、转义串和嵌套注释。无法确认范围时不发送 SQL。结果受运行时预算限制，不静默截断或自动重跑。SQL 补全、执行计划、完整导出和写事务另行交付。
+预览仅支持显式只读连接，使用权限最小的只读角色。每次用户查询限一条，系统控制事务和超时，禁止自行切换读写或拼接控制语句。只读事务的约束参见 [PostgreSQL 17 SET TRANSACTION](https://www.postgresql.org/docs/17/sql-set-transaction.html)。数据库管理员仍须限制角色可执行的函数及外部副作用。按 PostgreSQL 的[词法规则](https://www.postgresql.org/docs/17/sql-syntax-lexical.html)处理美元引号、转义串和嵌套注释。无法确认范围时不发送 SQL。结果受运行时预算限制，不静默截断或自动重跑。补全、计划及完整导出的边界见 [ADR 0011](0011-postgresql-tools.md)。写事务另行交付。
 
 ## 实现与验收
 

@@ -207,7 +207,7 @@ export class NyalaResultsGrid extends Disposable {
 	update(state: INyalaQueryResultsState, title: string): void {
 		const previous = this.state;
 		const reset = !previous || previous.resultId !== state.resultId || previous.queryId !== state.queryId;
-		const show = !!state.columns.length;
+		const show = !state.isExplain && !!state.columns.length;
 		this.scroller.hidden = !show;
 		this.state = show ? state : undefined;
 		if (reset || !show) {

@@ -22,6 +22,7 @@ export const NYALA_RPC_REQUEST_METHODS = [
 	'query.cancel',
 	'query.getState',
 	'result.fetchPage',
+	'result.export',
 	'result.release',
 ] as const;
 
@@ -225,7 +226,7 @@ export interface INyalaQueryExecuteParams {
 	readonly sessionId: NyalaId;
 	readonly sessionGeneration: number;
 	readonly sql: string;
-	readonly mode: 'statement' | 'selection' | 'script';
+	readonly mode: 'statement' | 'selection' | 'script' | 'explain';
 	readonly timeoutMs: number;
 	readonly maxInitialRows: number;
 	readonly cancelTokenId?: string;
@@ -280,6 +281,22 @@ export interface INyalaResultFetchPageResultColumnsItem {
 	readonly nativeType: string;
 }
 
+export interface INyalaResultExportParams {
+	readonly sessionId: NyalaId;
+	readonly sessionGeneration: number;
+	readonly executionId: NyalaId;
+	readonly resultId: NyalaId;
+	readonly format: 'csv' | 'json';
+	readonly cursor: string | null;
+}
+
+export interface INyalaResultExportResult {
+	readonly text: string;
+	readonly rowCount: number;
+	readonly hasMore: boolean;
+	readonly nextCursor: string | null;
+}
+
 export interface INyalaResultReleaseParams {
 	readonly resultId: NyalaId;
 }
@@ -317,6 +334,7 @@ export interface INyalaRuntimeRequestParams {
 	readonly 'query.cancel': INyalaQueryCancelParams;
 	readonly 'query.getState': INyalaQueryGetStateParams;
 	readonly 'result.fetchPage': INyalaResultFetchPageParams;
+	readonly 'result.export': INyalaResultExportParams;
 	readonly 'result.release': INyalaResultReleaseParams;
 }
 
@@ -334,6 +352,7 @@ export interface INyalaRuntimeRequestResults {
 	readonly 'query.cancel': INyalaQueryCancelResult;
 	readonly 'query.getState': INyalaQueryGetStateResult;
 	readonly 'result.fetchPage': INyalaResultFetchPageResult;
+	readonly 'result.export': INyalaResultExportResult;
 	readonly 'result.release': INyalaResultReleaseResult;
 }
 

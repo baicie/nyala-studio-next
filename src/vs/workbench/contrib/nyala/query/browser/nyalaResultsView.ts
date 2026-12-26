@@ -19,10 +19,12 @@ import { IKeybindingService } from '../../../../../platform/keybinding/common/ke
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
+import { renderExplainPlan } from './nyalaExplainPlan.js';
 import { NyalaResultsGrid } from './nyalaResultsGrid.js';
 import { IViewDescriptorService } from '../../../../common/views.js';
 import { ViewPane } from '../../../../browser/parts/views/viewPane.js';
 import { IViewletViewOptions } from '../../../../browser/parts/views/viewsViewlet.js';
+import { INyalaResultExportService } from '../common/nyalaResultExport.js';
 import { INyalaQueryResultsService, INyalaQueryResultsState } from '../common/nyalaQueryResultsService.js';
 
 export const NYALA_RESULTS_VIEW_ID = 'nyala.results.view';
@@ -32,6 +34,8 @@ export class NyalaResultsView extends ViewPane {
 	static readonly ID = NYALA_RESULTS_VIEW_ID;
 
 	private content: HTMLElement | undefined;
+	private plan: HTMLElement | undefined;
+	private planRows: INyalaQueryResultsState['rows'] | undefined;
 	private summary: HTMLElement | undefined;
 	private grid: NyalaResultsGrid | undefined;
 	private displayedResult: string | undefined;
@@ -50,6 +54,7 @@ export class NyalaResultsView extends ViewPane {
 		@IHoverService hoverService: IHoverService,
 		@IClipboardService private readonly clipboardService: IClipboardService,
 		@INotificationService private readonly notificationService: INotificationService,
+		@INyalaResultExportService private readonly exportsService: INyalaResultExportService,
 		@INyalaQueryResultsService private readonly resultsService: INyalaQueryResultsService,
 	) {
 		super(options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
@@ -60,6 +65,10 @@ export class NyalaResultsView extends ViewPane {
 		const root = append(container, $('.nyala-results'));
 		this.content = root;
 		this.summary = append(root, $('.nyala-results-summary'));
+		this.plan = append(root, $('.nyala-explain-plan'));
+		this.plan.tabIndex = 0;
+		this.plan.setAttribute('role', 'region');
+		this.plan.setAttribute('aria-label', localize('nyala.plan.aria', 'PostgreSQL estimated query plan'));
 		this.grid = this._register(new NyalaResultsGrid(root, () => this.resultsService.nextPage(), text => {
 			this.clipboardService.writeText(text).catch(() => {
 				this.notificationService.error(localize('nyala.results.clipboardFailed', "Could not write the selection to the clipboard."));
@@ -76,7 +85,11 @@ export class NyalaResultsView extends ViewPane {
 
 	override focus(): void {
 		super.focus();
-		this.grid?.focus();
+		if (this.plan && !this.plan.hidden) {
+			this.plan.focus();
+		} else {
+			this.grid?.focus();
+		}
 	}
 
 	private update(): void {
@@ -88,6 +101,19 @@ export class NyalaResultsView extends ViewPane {
 		const title = state.connectionName || localize('nyala.results.name', 'Results');
 		this.updateTitle(state.connectionName ? localize('nyala.results.title', 'Results — {0}', state.connectionName) : title);
 		this.grid?.update(state, title);
+		if (this.plan) {
+			const cell = state.isExplain && state.phase === 'ready' ? state.rows[0]?.[0] : undefined;
+			this.plan.hidden = cell?.type !== 'string';
+			if (cell?.type === 'string') {
+				if (this.planRows !== state.rows) {
+					renderExplainPlan(this.plan, cell.value);
+					this.planRows = state.rows;
+				}
+			} else if (this.planRows) {
+				clearNode(this.plan);
+				this.planRows = undefined;
+			}
+		}
 		if (state.phase === 'loading' && state.rows.length && state.resultId === this.displayedResult) {
 			// Keep the toolbar and its focus stable during an automatic page request.
 			return;
@@ -121,7 +147,7 @@ export class NyalaResultsView extends ViewPane {
 		if (state.message) {
 			append(root, $('p.nyala-results-message')).textContent = state.message;
 		}
-		if (state.rows.length && this.grid) {
+		if (!state.isExplain && state.rows.length && this.grid) {
 			const grid = this.grid;
 			const copy = this.button(toolbar, localize('nyala.results.copy', "Copy"), () => grid.copy(false));
 			const headers = this.button(toolbar, localize('nyala.results.copyWithHeaders', "Copy with Headers"), () => grid.copy(true));
@@ -130,6 +156,10 @@ export class NyalaResultsView extends ViewPane {
 			};
 			this.controls.add(grid.onDidChangeSelection(updateButtons));
 			updateButtons();
+		}
+		if (state.exportExecutionId) {
+			this.button(toolbar, localize('nyala.results.exportCsv', 'Export CSV'), () => this.exportsService.save('csv'));
+			this.button(toolbar, localize('nyala.results.exportJson', 'Export JSON'), () => this.exportsService.save('json'));
 		}
 		if (state.canCancel) {
 			const label = state.resultId ? localize('nyala.results.stop', 'Stop Reading') : localize('nyala.results.cancel', 'Cancel Query');
@@ -175,6 +205,9 @@ function statusText(state: INyalaQueryResultsState): string {
 			? localize('nyala.results.stoppedAt', 'Rows {0}\u2013{1} · Reading stopped', state.rowOffset + 1, state.rowOffset + state.rows.length)
 			: localize('nyala.results.stopped', 'Reading stopped');
 		case 'ready': {
+			if (state.isExplain) {
+				return localize('nyala.plan.heading', 'Estimated plan · EXPLAIN without ANALYZE');
+			}
 			const end = state.rowOffset + state.rows.length;
 			if (state.rowOffset && !state.hasMore && !state.message) {
 				return localize('nyala.results.lastRows', 'Rows {0}\u2013{1} · End', state.rowOffset + 1, end);

@@ -33,6 +33,7 @@ mod values;
 pub(crate) use policy::validate;
 pub(crate) const DRIVER: &str = "postgresql";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_PLAN_BYTES: usize = 1024 * 1024;
 
 fn invalid() -> RpcError {
 	RpcError::new(ErrorKind::InvalidParams)
@@ -283,12 +284,29 @@ impl Database {
 		})
 	}
 
+	/// The worker has already validated the original query. Only this fixed
+	/// prefix may introduce EXPLAIN. ANALYZE is off by default.
+	pub(crate) fn explain(&self, sql: &str, duration: Duration, stop: &AtomicU8) -> Outcome {
+		let plan = format!("EXPLAIN (FORMAT JSON) {sql}");
+		self.execute_bounded(&plan, duration, stop, MAX_PLAN_BYTES)
+	}
+
 	pub(crate) fn execute(&self, sql: &str, duration: Duration, stop: &AtomicU8) -> Outcome {
+		self.execute_bounded(sql, duration, stop, MAX_RESULT_BYTES)
+	}
+
+	fn execute_bounded(
+		&self,
+		sql: &str,
+		duration: Duration,
+		stop: &AtomicU8,
+		budget: usize,
+	) -> Outcome {
 		let started = Instant::now();
 		let mut client = self.client.borrow_mut();
 		let cancel = client.cancel_token();
 		let result = self.runtime.block_on(async {
-			let run = run(&mut client, sql, duration, stop);
+			let run = run(&mut client, sql, duration, stop, budget);
 			tokio::pin!(run);
 			tokio::select! {
 				result = &mut run => result,
@@ -348,6 +366,7 @@ async fn run(
 	sql: &str,
 	duration: Duration,
 	stop: &AtomicU8,
+	budget: usize,
 ) -> Result<Collected, RpcError> {
 	let tx = client
 		.build_transaction()
@@ -355,7 +374,7 @@ async fn run(
 		.start()
 		.await
 		.map_err(pg_error)?;
-	let result = collect(&tx, sql, duration, stop).await;
+	let result = collect(&tx, sql, duration, stop, budget).await;
 	tx.rollback().await.map_err(pg_error)?;
 	result
 }
@@ -365,6 +384,7 @@ async fn collect(
 	sql: &str,
 	duration: Duration,
 	stop: &AtomicU8,
+	mut budget: usize,
 ) -> Result<Collected, RpcError> {
 	// Acquire a snapshot before user SQL so that read-only cannot be switched off.
 	// Only a validated integer enters this trusted batch. User text always goes
@@ -394,7 +414,6 @@ async fn collect(
 		.collect();
 	let portal = tx.bind(&statement, &[]).await.map_err(pg_error)?;
 	let mut rows = Vec::new();
-	let mut budget = MAX_RESULT_BYTES;
 	// Sample one row before requesting larger batches. Dropping a portal stream
 	// still drains its current batch before ROLLBACK, even after a budget error.
 	let mut batch = 1;

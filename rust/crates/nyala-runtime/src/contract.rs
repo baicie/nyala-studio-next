@@ -18,7 +18,7 @@ pub struct ErrorKindSpec {
 }
 
 /// Request methods of the v1 catalog (`nyala/rpc/README.md` section 4), in contract order.
-pub const REQUEST_METHODS: [&str; 13] = [
+pub const REQUEST_METHODS: [&str; 14] = [
 	"runtime.hello",
 	"runtime.health",
 	"connection.test",
@@ -31,6 +31,7 @@ pub const REQUEST_METHODS: [&str; 13] = [
 	"query.cancel",
 	"query.getState",
 	"result.fetchPage",
+	"result.export",
 	"result.release",
 ];
 

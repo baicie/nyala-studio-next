@@ -9,6 +9,8 @@
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { localize, localize2 } from '../../../../../nls.js';
+import { Action2, registerAction2 } from '../../../../../platform/actions/common/actions.js';
+import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { InstantiationType, registerSingleton } from '../../../../../platform/instantiation/common/extensions.js';
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
@@ -27,11 +29,30 @@ import { TERMINAL_VIEW_ID } from '../../../terminal/common/terminal.js';
 import { Testing } from '../../../testing/common/constants.js';
 import { INyalaQueryExecutionService } from '../common/nyalaQueryExecutionService.js';
 import { INyalaQueryResultsService, NyalaQueryResultsService } from '../common/nyalaQueryResultsService.js';
+import { INyalaResultExportService, NyalaResultExportService } from '../common/nyalaResultExport.js';
 import { NyalaResultsView, NYALA_RESULTS_VIEW_ID } from './nyalaResultsView.js';
 
 export const NYALA_RESULTS_CONTAINER_ID = 'nyala.results.container';
 
 registerSingleton(INyalaQueryResultsService, NyalaQueryResultsService, InstantiationType.Delayed);
+
+registerSingleton(INyalaResultExportService, NyalaResultExportService, InstantiationType.Delayed);
+
+for (const format of ['csv', 'json'] as const) {
+	registerAction2(class extends Action2 {
+		constructor() {
+			super({
+				id: 'nyala.results.export.' + format,
+				title: format === 'csv' ? localize2('nyala.export.csv', 'Nyala: Export Result as CSV') : localize2('nyala.export.json', 'Nyala: Export Result as JSON'),
+				f1: true,
+			});
+		}
+
+		override run(accessor: ServicesAccessor): Promise<void> {
+			return accessor.get(INyalaResultExportService).save(format);
+		}
+	});
+}
 
 const resultsIcon = registerIcon('nyala-results-view-icon', Codicon.table, localize('nyala.results.icon', 'Nyala results view icon'));
 

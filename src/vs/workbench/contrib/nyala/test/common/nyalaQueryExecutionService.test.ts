@@ -195,6 +195,67 @@ suite('Nyala query execution service', () => {
 		return { promise, request: pending[pending.length - 1] };
 	}
 
+	test('explain requires the bound PostgreSQL driver and the negotiated capability', async () => {
+		await boundTab('q_1');
+		connections.setRuntime({ generation: 1, status: 'ready', supportsExplain: true });
+		assert.strictEqual((await service.execute('q_1', 'SELECT 1', 'explain')).ok, false);
+		const context = contextService.get('q_1')!;
+		context.bind({ ...context.binding!, driver: 'postgresql' }, { readOnly: true });
+		connections.setRuntime({ generation: 1, status: 'ready', supportsPostgreSQL: true });
+		assert.strictEqual((await service.execute('q_1', 'SELECT 1', 'explain')).ok, false);
+		assert.strictEqual(bridge.requests.length, 0);
+	});
+
+	test('a connection change discards an in-flight export chunk and prevents continuation', async () => {
+		await boundTab('q_1');
+		connections.setRuntime({ generation: 1, status: 'ready', supportsResultExport: true, supportsPostgreSQL: true });
+		const context = contextService.get('q_1')!;
+		context.bind({ ...context.binding!, driver: 'postgresql' }, { readOnly: true });
+		const { promise, request } = await start('q_1');
+		request.answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'queued', sequence: 1 } });
+		await promise;
+		bridge.queryChanges.fire(stateEvent('ex_1', 'running', 2));
+		bridge.queryChanges.fire(stateEvent('ex_1', 'completed', 3, { resultIds: ['rs_1'] }));
+		const lease = store.add(service.acquireResult('ex_1', 'rs_1')!);
+		const chunk = service.exportChunk(lease, 'csv', null);
+		const exportRequest = bridge.pending(NyalaRuntimeCommand.ResultExport)[0];
+		assert.deepStrictEqual(exportRequest.params, { runtimeGeneration: 1, sessionId: 's_a', sessionGeneration: 1, executionId: 'ex_1', resultId: 'rs_1', format: 'csv', cursor: null });
+		context.bind({ ...context.binding!, sessionId: 's_b' }, { readOnly: true });
+		exportRequest.answer.complete({ ok: true, runtimeGeneration: 1, result: { text: 'a', rowCount: 1, nextCursor: 'next', hasMore: true } });
+		await assert.rejects(chunk);
+		await assert.rejects(service.exportChunk(lease, 'csv', 'next'));
+		assert.strictEqual(bridge.pending(NyalaRuntimeCommand.ResultExport).length, 1);
+	});
+
+	test('switching targets before dispatch invalidates the pending explain request', async () => {
+		await boundTab('q_1');
+		connections.setRuntime({ generation: 1, status: 'ready', supportsExplain: true });
+		const context = contextService.get('q_1')!;
+		context.bind({ ...context.binding!, driver: 'postgresql' }, { readOnly: true });
+		const pending = service.execute('q_1', 'SELECT 1', 'explain');
+		context.bind({ ...context.binding!, sessionId: 's_b' }, { readOnly: true });
+		assert.strictEqual((await pending).ok, false);
+		assert.strictEqual(bridge.requests.length, 0);
+	});
+
+	test('an expired export loses its lease and is not retried', async () => {
+		await boundTab('q_1');
+		connections.setRuntime({ generation: 1, status: 'ready', supportsResultExport: true });
+		const context = contextService.get('q_1')!;
+		context.bind({ ...context.binding!, driver: 'postgresql' }, { readOnly: true });
+		const { promise, request } = await start('q_1');
+		request.answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'queued', sequence: 1 } });
+		await promise;
+		bridge.queryChanges.fire(stateEvent('ex_1', 'running', 2));
+		bridge.queryChanges.fire(stateEvent('ex_1', 'completed', 3, { resultIds: ['rs_1'] }));
+		const lease = store.add(service.acquireResult('ex_1', 'rs_1')!);
+		const chunk = service.exportChunk(lease, 'json', null);
+		bridge.pending(NyalaRuntimeCommand.ResultExport)[0].answer.complete(failure('RESULT_EXPIRED'));
+		await assert.rejects(chunk);
+		assert.strictEqual(service.canExport(lease), false);
+		assert.strictEqual(service.acquireResult('ex_1', 'rs_1'), undefined);
+	});
+
 	test('a run snapshots the bound session and sends exactly one execute request', async () => {
 		await boundTab('q_1');
 

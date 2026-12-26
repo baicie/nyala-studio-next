@@ -106,6 +106,8 @@ CREATE TABLE public.source_marker(label text NOT NULL);
 INSERT INTO public.source_marker VALUES (upper('$s'));
 CREATE INDEX source_marker_label_idx ON public.source_marker(label);
 CREATE VIEW public.marker_view AS SELECT label FROM public.source_marker;
+CREATE TABLE public.completion_probe(shared_id integer PRIMARY KEY, only_${s}_marker text NOT NULL);
+INSERT INTO public.completion_probe VALUES (1, upper('$s'));
 CREATE TABLE analytics.events (id bigint PRIMARY KEY, amount numeric(31,10) NOT NULL, born date NOT NULL, seen_at timestamptz NOT NULL, optional text, active boolean, payload bytea);
 INSERT INTO analytics.events VALUES (9223372036854775807, 123456789012345678901.1234567890, '2024-02-29', '2024-02-29 17:30:00+08', NULL, TRUE, decode('00ff','hex'));
 CREATE INDEX events_amount_idx ON analytics.events(amount);
@@ -113,11 +115,11 @@ CREATE VIEW analytics.event_view AS SELECT id, amount FROM analytics.events;
 CREATE TABLE hidden.redacted(id integer);
 CREATE TABLE public.restricted_marker(id integer);
 GRANT USAGE ON SCHEMA public, analytics TO $role;
-GRANT SELECT ON public.source_marker, public.marker_view, analytics.events, analytics.event_view TO $role;
+GRANT SELECT ON public.source_marker, public.marker_view, public.completion_probe, analytics.events, analytics.event_view TO $role;
 SQL
 	verified=$(run_sql "$role" "$db" <<SQL
-SELECT count(*) FROM public.marker_view CROSS JOIN analytics.event_view
-WHERE label = upper('$s') AND id = 9223372036854775807 AND current_setting('transaction_read_only') = 'on'
+SELECT count(*) FROM public.marker_view CROSS JOIN analytics.event_view CROSS JOIN public.completion_probe
+WHERE label = upper('$s') AND only_${s}_marker = label AND id = 9223372036854775807 AND current_setting('transaction_read_only') = 'on'
 AND NOT has_table_privilege('public.source_marker','INSERT') AND NOT has_table_privilege('public.restricted_marker','SELECT');
 SQL
 )

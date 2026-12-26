@@ -497,6 +497,15 @@ impl Sessions {
 		}
 	}
 
+	/// Unlike a grid read, exporting requires the original session to remain open.
+	pub(crate) fn export(&self, params: &Map<String, Value>) -> Result<Value, RpcError> {
+		let session = self.open_session(params)?;
+		if session.key.driver != crate::postgres::DRIVER {
+			return Err(invalid("result.export requires a PostgreSQL session"));
+		}
+		session.executions.export(params)
+	}
+
 	/// `result.release`. An id of a closed session counts as released: its handles are gone.
 	pub fn release(&mut self, params: &Map<String, Value>) -> Result<Value, RpcError> {
 		let id = Self::id_param(params, "resultId", "result.release")?;

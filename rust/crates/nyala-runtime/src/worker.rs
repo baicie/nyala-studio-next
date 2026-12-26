@@ -138,6 +138,8 @@ impl State {
 enum Mode {
 	/// Exactly one statement.
 	Single,
+	/// PostgreSQL estimates a validated read query. The client cannot set plan options.
+	Explain,
 	/// Every statement of the text, in order.
 	Script,
 }
@@ -175,8 +177,13 @@ impl Request {
 			.ok_or_else(|| invalid("sql must be a non-empty string"))?;
 		let mode = match params.get("mode").and_then(Value::as_str) {
 			Some("statement" | "selection") => Mode::Single,
+			Some("explain") => Mode::Explain,
 			Some("script") => Mode::Script,
-			_ => return Err(invalid("mode must be statement, selection or script")),
+			_ => {
+				return Err(invalid(
+					"mode must be statement, selection, script or explain",
+				))
+			}
 		};
 		let timeout_ms = params
 			.get("timeoutMs")
@@ -245,6 +252,10 @@ impl Job {
 	/// The execution id the reply names.
 	pub(crate) fn execution(&self) -> &str {
 		&self.execution
+	}
+
+	pub(crate) fn is_explain(&self) -> bool {
+		self.request.mode == Mode::Explain
 	}
 
 	/// How many result handles the session can still hold when the job starts.
@@ -665,6 +676,9 @@ fn serve_session(
 				);
 				let outcome = match database {
 					SessionDatabase::Sqlite(db) => run_session(db, &job, &mut cursors),
+					SessionDatabase::Postgres(db) if job.is_explain() => {
+						db.explain(&job.request.sql, job.request.timeout, &job.stop)
+					}
 					SessionDatabase::Postgres(db) => {
 						db.execute(&job.request.sql, job.request.timeout, &job.stop)
 					}
@@ -707,6 +721,9 @@ fn serve_session(
 /// Prepares the first statement of the job and checks the statement-count rules, without running
 /// anything. Its error is the one `query.execute` replies with (`conformance.ndjson` rq_009).
 fn prepare(database: &Database, job: &Job) -> Result<(), RpcError> {
+	if job.is_explain() {
+		return Err(invalid("explain mode requires a PostgreSQL session"));
+	}
 	let request = &job.request;
 	let mut batch = Batch::new(database.connection(), &request.sql);
 	let Some(_statement) = batch
