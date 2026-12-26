@@ -44,7 +44,7 @@ test('shared package output rejects directory junctions and dangling portable li
 });
 
 function fixture(t: TestContext) {
-	const root = mkdtempSync(join(tmpdir(), 'nyala win 本机 '));
+	const root = mkdtempSync(join(tmpdir(), 'nyala win \u672c\u673a '));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
 	const app = join(root, 'Nyala Studio');
 	const setup = join(root, 'Setup.exe');
