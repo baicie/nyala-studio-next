@@ -1,0 +1,103 @@
+name: Nyala native preview
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['feat/*', 'fix/*']
+    paths:
+      - .github/workflows/nyala-native.yml
+      - scripts/nyala/*windows*
+      - scripts/nyala/*macos*
+      - scripts/nyala/smoke-sql*.ts
+      - src/vs/platform/nyalaRuntime/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nyala-native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  preview:
+    name: Install and query (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: win32-x64
+            runner: windows-2025
+          - target: darwin-arm64
+            runner: macos-15
+
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      GOMAXPROCS: '3'
+      CARGO_BUILD_JOBS: '3'
+      PNPM_CONFIG_FROZEN_LOCKFILE: 'true'
+
+    steps:
+      - name: Enable long Windows checkout paths
+        if: runner.os == 'Windows'
+        run: git config --global core.longpaths true
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+
+      - uses: ./.github/actions/setup-pnpm
+
+      - name: Prepare native dependencies
+        run: pnpm run preinstall
+
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check platform and installer safeguards
+        shell: bash
+        run: |
+          node -p "process.platform + '-' + process.arch"
+          rustc -Vv
+          node --experimental-strip-types --test scripts/nyala/windows-package.test.ts scripts/nyala/smoke-sql.test.ts
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            node --experimental-strip-types --test scripts/nyala/macos-*.test.ts
+          fi
+
+      - name: Build per-user Windows setup
+        if: runner.os == 'Windows'
+        run: node --experimental-strip-types scripts/nyala/install-windows.ts --build-only
+
+      - name: Install, query and uninstall on Windows
+        if: runner.os == 'Windows'
+        run: node --experimental-strip-types scripts/nyala/smoke-windows-install.ts
+
+      - name: Build and verify macOS application
+        if: runner.os == 'macOS'
+        run: scripts/nyala/install-macos.sh --build-only
+
+      - name: Install, query and uninstall on macOS
+        if: runner.os == 'macOS'
+        run: |
+          node --experimental-strip-types scripts/nyala/smoke-macos-install.ts --system-trash
+          mkdir -p .build/nyala-darwin-arm64
+          ditto -c -k --keepParent "../VSCode-darwin-arm64/Nyala Studio.app" .build/nyala-darwin-arm64/NyalaStudio-arm64.zip
+          cp .build/nyala-macos.json .build/nyala-darwin-arm64/receipt.json
+          cd .build/nyala-darwin-arm64
+          shasum -a 256 NyalaStudio-arm64.zip > SHA256SUMS
+
+      - name: Retain only the verified preview package and checksums
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nyala-${{ matrix.target }}-${{ github.sha }}
+          path: .build/nyala-${{ matrix.target }}/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

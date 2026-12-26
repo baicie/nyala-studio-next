@@ -9,32 +9,37 @@
 // through the smoke-only hook. Values are verified in the rendered table,
 // without an extra cursor read or a second execution path.
 //
-// Usage: node --experimental-strip-types scripts/nyala/smoke-sqlite.ts [--app <Nyala Studio.app>] [--evidence <dir>] [--port <n>] [--show-window] [--transactions] [--history] [--large-grid] [--large-catalog] [--grid-copy]
+// Usage: node --experimental-strip-types scripts/nyala/smoke-sqlite.ts [--app <installation directory>] [--evidence <dir>] [--port <n>] [--show-window] [--transactions] [--history] [--large-grid] [--large-catalog] [--grid-copy]
 // --grid-copy is opt-in on macOS and overwrites the system clipboard.
 
 import { execSync, spawnSync, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { release, tmpdir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { EOL, release, tmpdir } from 'node:os';
+import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { parseArgs } from 'node:util';
 import type { Browser, Page } from 'playwright-core';
 import { disableHistory, recordHistory, restoreHistory, verifyHistoryOff } from './smoke-history.ts';
-import { api, check, closeWindow, connect, connectionRow, executeAndWait, expectResult, focusEditor, isPortOpen, launch, modifier, openTreeMenu, pick, pickTreeAction, QUICK_INPUT, replaceEditorText, ROW_LABEL, runCommand, selectConnection, stop, texts, transactionCommand, TREE, TREE_ROW, until, whenRestored, type ISmokeConnection, type ISmokeContext, type ISmokeExecution } from './smoke-sql.ts';
+import { api, check, checkWorkbench, closeWindow, connect, connectionRow, executeAndWait, expectResult, focusEditor, isPortOpen, launch, modifier, openTreeMenu, packagedSmokeApp, pick, pickTreeAction, QUICK_INPUT, replaceEditorText, ROW_LABEL, runCommand, selectConnection, stop, texts, transactionCommand, TREE, TREE_ROW, until, whenRestored, type ISmokeConnection, type ISmokeContext, type ISmokeExecution } from './smoke-sql.ts';
 
 const root = resolve(import.meta.dirname, '..', '..');
-const argv = process.argv.slice(2);
-if (argv.includes('--help')) {
-	console.log('Usage: smoke-sqlite.ts [--app <Nyala Studio.app>] [--evidence <dir>] [--port <n>] [--show-window] [--transactions] [--history] [--large-grid] [--large-catalog] [--grid-copy]');
-	console.log('--grid-copy runs macOS copy checks and overwrites the system clipboard.');
+const flag = { type: 'boolean' } as const;
+const { values } = parseArgs({ options: {
+	app: { type: 'string' }, port: { type: 'string' }, evidence: { type: 'string' },
+	help: flag, 'show-window': flag, transactions: flag, history: flag, 'large-grid': flag, 'large-catalog': flag, 'grid-copy': flag
+} });
+if (values.help) {
+	console.log('Usage: smoke-sqlite.ts [--app <installation directory>] [--evidence <dir>] [--port <n>] [--show-window] [--transactions] [--history] [--large-grid] [--large-catalog] [--grid-copy]');
+	console.log('Use the Windows directory containing Nyala Studio.exe or the macOS .app. Evidence requires a new or empty directory.');
+	console.log('--large-grid and --grid-copy require macOS. --grid-copy overwrites the system clipboard.');
 	process.exit(0);
 }
-const option = (name: string, fallback: string) => {
-	const index = argv.indexOf(`--${name}`);
-	return index >= 0 && argv[index + 1] ? argv[index + 1] : fallback;
-};
-const evidenceDir = resolve(option('evidence', join(tmpdir(), `nyala-sqlite-smoke-${Date.now()}`)));
-const port = Number(option('port', '9334'));
-const app = option('app', '');
+check(values.app !== '' && values.evidence !== '', 'Expected nonempty paths');
+const evidenceDir = resolve(values.evidence ?? join(tmpdir(), `nyala-sqlite-smoke-${Date.now()}`));
+const port = Number(values.port ?? 9334);
+check(Number.isInteger(port) && port > 1024 && port < 65536, 'Invalid CDP port');
+const app = values.app ?? '';
+const installed = app ? packagedSmokeApp(app) : undefined;
 const CONNECTIONS_EMPTY = 'No connections yet. Right-click here to add a database connection.';
 const WARNING_MESSAGE = '.notifications-toasts .notification-list-item-message, .monaco-aria-container [role="alert"]';
 const OUTPUT_PICKER = '.part.panel > .title .nyala-output-picker';
@@ -75,7 +80,7 @@ async function addConnection(page: Page, path: string): Promise<void> {
 	await input.waitFor({ state: 'visible', timeout: 10_000 });
 	await until('the SQLite open dialog', async () =>
 		(await texts(page, '.quick-input-widget .quick-input-title')).some(text => text.includes('SQLite')) ||
-		(await input.inputValue({ timeout: 800 })).startsWith('/'), 12_000);
+		isAbsolute(await input.inputValue({ timeout: 800 })), 12_000);
 	await input.fill(path);
 	await until('the chosen file suggestion', async () =>
 		(await texts(page, ROW_LABEL)).some(text => text === basename(path)), 10_000);
@@ -125,13 +130,13 @@ async function chooseSqlFile(page: Page, key: string, path: string): Promise<voi
 	await page.keyboard.press(`${modifier}+${key}`);
 	const input = page.locator(QUICK_INPUT);
 	await input.waitFor({ state: 'visible', timeout: 7_000 });
-	await until('the file picker default path', async () => (await input.inputValue({ timeout: 800 })).includes('/'), 5_000);
+	await until('the file picker default path', async () => isAbsolute(await input.inputValue({ timeout: 800 })), 5_000);
 	await input.fill(path);
 	// The simple picker switches folders asynchronously. Wait for the target directory
 	// before confirming a new file, just as we wait for an existing file to appear.
 	const entry = existsSync(path) ? basename(path) : 'existing.sql';
 	await until('the SQL fixture directory', async () =>
-		await input.inputValue({ timeout: 800 }) === path && (await texts(page, ROW_LABEL)).includes(entry), 6_000);
+		relative(await input.inputValue({ timeout: 800 }), path) === '' && (await texts(page, ROW_LABEL)).includes(entry), 6_000);
 	await page.keyboard.press('Enter');
 }
 
@@ -380,8 +385,8 @@ async function checkLargeGrid(page: Page, launcher: ChildProcess, query: string,
 
 async function main(): Promise<void> {
 	mkdirSync(join(evidenceDir, 'screenshots'), { recursive: true });
-	if (argv.includes('--grid-copy')) {
-		check(process.platform === 'darwin', '--grid-copy requires macOS and pbpaste');
+	check(process.platform === 'darwin' || (!values['grid-copy'] && !values['large-grid']), '--grid-copy and --large-grid require macOS');
+	if (values['grid-copy']) {
 		console.warn('--grid-copy will overwrite the system clipboard.');
 	}
 	mkdirSync(join(evidenceDir, 'fixtures'), { recursive: true });
@@ -394,10 +399,14 @@ async function main(): Promise<void> {
 	const user = join(evidenceDir, 'user-data', 'User');
 	mkdirSync(user, { recursive: true });
 	writeFileSync(join(user, 'settings.json'), JSON.stringify({ 'files.simpleDialog.enable': true, 'window.dialogStyle': 'custom', 'window.menuStyle': 'custom', 'workbench.secondarySideBar.defaultVisibility': 'hidden' }));
-	const launcher = launch(app, evidenceDir, port, import.meta.filename, argv.includes('--show-window'));
+	const launcher = launch(app, evidenceDir, port, import.meta.filename, values['show-window']);
 	let browser: Browser | undefined;
+	let closed = false;
 	try {
 		({ browser, page } = await connect(port));
+		if (installed) {
+			checkWorkbench(page.url(), installed.workbench);
+		}
 		await whenRestored(page);
 
 		await step('Light 2026 on a fresh profile', async page => {
@@ -458,13 +467,14 @@ async function main(): Promise<void> {
 			return labels.join(', ');
 		});
 
+		const script = ['SELECT label FROM source_marker;', 'SELECT 42 AS answer;'].join(EOL);
 		let queryA = '';
 		let requestA: string | undefined;
 		await step('A3 bind query A and execute the statement under the cursor', async page => {
 			queryA = await newQuery(page);
 			await checkQueryTabs(page, ['Query 1']);
 			await selectConnection(page, basename(databaseA));
-			await replaceEditorText(page, 'SELECT label FROM source_marker;\nSELECT 42 AS answer;');
+			await replaceEditorText(page, script);
 			await page.keyboard.press('ArrowUp');
 			const execution = await executeAndWait(page, queryA, undefined, `${modifier}+Enter`);
 			requestA = execution.requestId;
@@ -494,7 +504,7 @@ async function main(): Promise<void> {
 		await step('A3 execute the script and preserve result order', async page => {
 			const execution = await executeAndWait(page, queryA, requestA, `Shift+${modifier}+Enter`);
 			requestA = execution.requestId;
-			check(execution.sql === 'SELECT label FROM source_marker;\nSELECT 42 AS answer;', `sql: ${execution.sql}`);
+			check(execution.sql === script, `sql: ${execution.sql}`);
 			check(execution.mode === 'script', `mode: ${execution.mode}`);
 			check(execution.resultIds.length === 2, `result ids: ${JSON.stringify(execution.resultIds)}`);
 			await expectResult(page, 'label', 'A');
@@ -503,7 +513,7 @@ async function main(): Promise<void> {
 			return `${execution.resultIds.length} results in order: A, 42`;
 		});
 
-		if (argv.includes('--transactions')) {
+		if (values.transactions) {
 			await step('N-402 SQLite reads share their owner until explicit commit or rollback', async page => {
 				const tab = (await api<ISmokeContext[]>(page, 'contexts')).find(c => c.queryId === queryA);
 				check(tab, 'Expected the original SQLite tab');
@@ -523,7 +533,7 @@ async function main(): Promise<void> {
 			});
 		}
 
-		if (argv.includes('--history')) {
+		if (values.history) {
 			await step('N-403 opt-in, search redacted SQL, favorite and delete', page => recordHistory(page, queryA));
 		}
 
@@ -595,12 +605,12 @@ async function main(): Promise<void> {
 			return 'unbounded source, 600 rows fetched on demand, retained the previous viewport';
 		});
 
-		if (argv.includes('--large-grid')) {
+		if (values['large-grid']) {
 			await step('N-205 stream 100000 rows by 20 columns through the virtual grid', page => checkLargeGrid(page, launcher, queryB, 20));
 			await step('N-205 enforce byte limits across 100000 rows by 100 columns', page => checkLargeGrid(page, launcher, queryB, 100));
 		}
 
-		if (argv.includes('--grid-copy')) {
+		if (values['grid-copy']) {
 			await step('N-205 copy a cell and TSV rectangles with optional headers', page => checkGridCopy(page, queryB));
 		}
 
@@ -679,7 +689,7 @@ async function main(): Promise<void> {
 			await chooseSqlFile(page, 's', generated);
 			await expectSavedFile(page, generated, 'SELECT * FROM "source_marker";');
 			await page.locator('.part.editor .tab .label-name').filter({ hasText: /^Query 1$/ }).click();
-			const multiline = 'SELECT \'\u4e2d\u6587\';\nSELECT 1;';
+			const multiline = ['SELECT \'\u4e2d\u6587\';', 'SELECT 1;'].join(EOL);
 			await replaceEditorText(page, multiline);
 			const copy = join(evidenceDir, 'fixtures', 'copy.sql');
 			await chooseSqlFile(page, 'Shift+s', copy);
@@ -784,7 +794,7 @@ async function main(): Promise<void> {
 			return 'the Output label and editor both point to the runtime log';
 		});
 
-		if (argv.includes('--history')) {
+		if (values.history) {
 			await step('N-403 reload without replay, downgrade privacy and clear history', restoreHistory);
 		}
 
@@ -808,7 +818,7 @@ async function main(): Promise<void> {
 			return 'restored file returned B, manual switch returned A';
 		});
 
-		if (argv.includes('--history')) {
+		if (values.history) {
 			await step('N-403 verify metadata and disable history', disableHistory);
 		}
 
@@ -872,28 +882,30 @@ async function main(): Promise<void> {
 			return 'the editor kept its text, saved SQL was untouched and the discarded draft stayed gone';
 		});
 
-		if (argv.includes('--history')) {
+		if (values.history) {
 			await step('N-403 history stays off after reload', verifyHistoryOff);
 		}
 
-		if (argv.includes('--large-catalog')) {
+		if (values['large-catalog']) {
 			await step('N-201 page and refresh a large SQLite catalog', checkLargeCatalog);
 		}
 	} finally {
-		const closed = page && results.at(-1)?.result !== 'FAIL' ? await closeWindow(page, launcher) : false;
+		closed = page && results.at(-1)?.result === 'PASS' ? await closeWindow(page, launcher) : false;
 		console.log(`window ${closed ? 'closed' : 'did not close; stopping the launcher'}`);
 		await browser?.close().catch(() => undefined);
 		stop(launcher);
 	}
 
+	check(closed && launcher.exitCode === 0 && launcher.signalCode === null, 'Expected a clean desktop shutdown');
 	const logFiles = existsSync(join(evidenceDir, 'logs'))
 		? readdirSync(join(evidenceDir, 'logs'), { recursive: true }).map(path => join(evidenceDir, 'logs', path.toString()))
 		: [];
-	const errors = logFiles
-		.filter(path => basename(path) === 'renderer.log')
+	const rendererLogs = logFiles.filter(path => basename(path) === 'renderer.log');
+	const errors = rendererLogs
 		.flatMap(path => readFileSync(path, 'utf8').split(/\r?\n/))
 		.filter(line => /\[error\].*nyala|nyala.*\[error\]/i.test(line));
 	await step('renderer log has no Nyala errors', async () => {
+		check(rendererLogs.length > 0, 'Missing renderer logs');
 		check(errors.length === 0, errors.slice(0, 5).join('\n'));
 		return `${logFiles.length} log file(s) scanned; 0 Nyala errors`;
 	});
@@ -907,7 +919,7 @@ async function main(): Promise<void> {
 	});
 }
 
-const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).stdout.trim();
+const head = installed?.commit ?? spawnSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).stdout.trim();
 const pnpmVersion = execSync('pnpm --version', { cwd: root, encoding: 'utf8' }).trim();
 const electronVersionFile = join(root, '.build', 'electron', 'version');
 const environment = {
@@ -920,6 +932,10 @@ const environment = {
 	evidence: evidenceDir,
 };
 console.log(JSON.stringify(environment, undefined, '\t'));
+
+// Never reuse a profile or overwrite evidence belonging to another run.
+mkdirSync(evidenceDir, { recursive: true, mode: 0o700 });
+check(lstatSync(evidenceDir).isDirectory() && !readdirSync(evidenceDir).length, 'Expected a new or empty evidence directory');
 
 let failure: unknown;
 try {

@@ -23,20 +23,30 @@ import { encodeNyalaFrame, NYALA_FRAME_MAX_BYTES, NYALA_PRE_HELLO_FRAME_MAX_BYTE
 /** Environment variable that points a development build at a specific `nyala-runtime` executable. */
 export const NYALA_RUNTIME_PATH_ENV = 'NYALA_RUNTIME_PATH';
 
+/** Recognize packaged layouts even when an inherited VSCODE_DEV makes isBuilt false. */
+export function getBundledNyalaRuntimePath(appRoot: string, platform: NodeJS.Platform): string | undefined {
+	if (platform !== 'darwin' && platform !== 'win32') {
+		return undefined;
+	}
+	const os = platform === 'win32' ? OperatingSystem.Windows : OperatingSystem.Macintosh;
+	const root = getAppBundleRoot(appRoot, os, false);
+	if (root === appRoot || !isAbsolute(root)) {
+		return undefined;
+	}
+	return platform === 'win32' ? join(root, 'nyala-runtime.exe') : join(root, 'MacOS', 'nyala-runtime');
+}
+
 /**
  * Finds the `nyala-runtime` executable of a development build: `NYALA_RUNTIME_PATH` when it names
  * an existing file by absolute path, otherwise the newer of `rust/target/{debug,release}` under
- * `appRoot`. The macOS bundle owns its runtime even if a development environment is inherited.
+ * `appRoot`. A packaged app owns its runtime even if a development environment is inherited.
  * Missing or invalid bundled executables must never fall back to a developer's build.
  */
 export async function findNyalaRuntimeExecutable(appRoot: string, isBuilt: boolean, env: IProcessEnvironment, platform: NodeJS.Platform): Promise<string | undefined> {
-	if (platform === 'darwin') {
-		const contents = getAppBundleRoot(appRoot, OperatingSystem.Macintosh, false);
-		if (contents !== appRoot) {
-			const runtime = join(contents, 'MacOS', 'nyala-runtime');
-			const stat = await fs.lstat(runtime).catch(() => undefined);
-			return stat?.isFile() && hasExecuteBits(stat.mode) ? runtime : undefined;
-		}
+	const bundled = getBundledNyalaRuntimePath(appRoot, platform);
+	if (bundled) {
+		const stat = await fs.lstat(bundled).catch(() => undefined);
+		return stat?.isFile() && (platform === 'win32' || hasExecuteBits(stat.mode)) ? bundled : undefined;
 	}
 	if (isBuilt) {
 		return undefined;
