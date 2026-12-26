@@ -59,7 +59,7 @@ let page: Page | undefined;
 // results. Keep failure diagnostics bounded when no frame is available.
 const hiddenRunner = process.env.GITHUB_ACTIONS === 'true' && !values['show-window'];
 async function capture(page: Page, file: string, disableAnimations = false): Promise<void> {
-	if (hiddenRunner && file !== 'failure.png') {
+	if (page.isClosed() || (hiddenRunner && file !== 'failure.png')) {
 		return;
 	}
 	await page.screenshot({
@@ -126,8 +126,11 @@ async function expandConnectionTree(page: Page, database: string): Promise<strin
 }
 
 async function checkQueryTabs(page: Page, expected: string[]): Promise<void> {
-	const names = await texts(page, '.part.editor .tabs-container .tab .label-name');
-	check(JSON.stringify(names) === JSON.stringify(expected), `expected tabs ${JSON.stringify(expected)}, got ${JSON.stringify(names)}`);
+	await until('the expected editor tabs', async () => {
+		const names = await texts(page, '.part.editor .tabs-container .tab .label-name');
+		check(JSON.stringify(names) === JSON.stringify(expected), `expected tabs ${JSON.stringify(expected)}, got ${JSON.stringify(names)}`);
+		return true;
+	}, 15_000);
 }
 
 async function newQuery(page: Page): Promise<string> {
@@ -140,23 +143,40 @@ async function newQuery(page: Page): Promise<string> {
 	return context.queryId;
 }
 
-async function chooseSqlFile(page: Page, key: string, path: string): Promise<void> {
+async function chooseSqlFile(page: Page, key: string, path: string, suggestion?: string): Promise<void> {
 	await page.keyboard.press(`${modifier}+${key}`);
 	const input = page.locator(QUICK_INPUT);
 	await input.waitFor({ state: 'visible', timeout: 7_000 });
-	await until('the file picker default path', async () => isAbsolute(await input.inputValue({ timeout: 800 })), 5_000);
+	// The picker first shows a directory. In Save mode an asynchronous listing
+	// then inserts the suggested file name, overwriting any earlier keystrokes.
+	await until('the file picker default path' + (suggestion ? ' for ' + suggestion : ''), async () => {
+		const value = await input.inputValue({ timeout: 1_000 });
+		return isAbsolute(value) && (!suggestion || basename(value) === suggestion);
+	}, 20_000);
 	await input.fill(path);
 	// The simple picker switches folders asynchronously. Wait for the target directory
 	// before confirming a new file, just as we wait for an existing file to appear.
-	const entry = existsSync(path) ? basename(path) : 'existing.sql';
-	await until('the SQL fixture directory', async () =>
-		relative(await input.inputValue({ timeout: 800 }), path) === '' && (await texts(page, ROW_LABEL)).includes(entry), 6_000);
-	await page.keyboard.press('Enter');
+	const existing = existsSync(path);
+	const entry = existing ? basename(path) : 'existing.sql';
+	await until('the SQL fixture directory', async () => {
+		if (relative(await input.inputValue({ timeout: 1_000 }), path) !== '' || !(await texts(page, ROW_LABEL)).includes(entry)) {
+			return false;
+		}
+		const focused = await texts(page, '.quick-input-widget .quick-input-list .monaco-list-row.focused .label-name');
+		return !focused.length || (existing && focused[0] === entry);
+	}, 20_000);
+	await input.press('Enter');
+	if (!existing || key === 'o') {
+		await input.waitFor({ state: 'hidden', timeout: 20_000 });
+	}
 }
 
 async function expectSavedFile(page: Page, path: string, text: string): Promise<void> {
-	await until(`saved ${basename(path)}`, async () => existsSync(path) && readFileSync(path, 'utf8') === text &&
-		(await texts(page, '.part.editor .tab.active:not(.dirty) .label-name'))[0] === basename(path), 8_000);
+	const name = basename(path);
+	await until('file on disk: ' + name, async () => existsSync(path), 20_000);
+	await until('exact file contents: ' + name, async () => readFileSync(path, 'utf8') === text, 20_000);
+	await until('clean active tab: ' + name, async () =>
+		(await texts(page, '.part.editor .tab.active:not(.dirty) .label-name'))[0] === name, 20_000);
 }
 
 async function checkResultsPanel(page: Page, database: string, rows: string): Promise<string> {
@@ -676,7 +696,7 @@ async function main(): Promise<void> {
 			await page.keyboard.press('Escape');
 			const existing = join(evidenceDir, 'fixtures', 'existing.sql');
 			writeFileSync(existing, 'SELECT 0;');
-			await chooseSqlFile(page, 's', existing);
+			await chooseSqlFile(page, 's', existing, 'Query 2.sql');
 			const overwrite = page.locator('.quick-input-title').filter({ hasText: 'overwrite' });
 			await overwrite.waitFor({ timeout: 6_000 });
 			await page.keyboard.press('Escape');
@@ -689,7 +709,7 @@ async function main(): Promise<void> {
 		});
 
 		await step('N-206 save a Chinese filename and update the same file', async page => {
-			await chooseSqlFile(page, 's', sqlPath);
+			await chooseSqlFile(page, 's', sqlPath, 'Query 2.sql');
 			await expectSavedFile(page, sqlPath, 'SELECT 42;');
 			await replaceEditorText(page, savedSql);
 			await page.keyboard.press(`${modifier}+s`);
@@ -703,13 +723,15 @@ async function main(): Promise<void> {
 		await step('N-206 save a generated SELECT and use Save As on a separate query', async page => {
 			const generated = join(evidenceDir, 'fixtures', 'source_marker.sql');
 			await page.locator('.part.editor .tab .label-name').filter({ hasText: /^source_marker$/ }).click();
-			await chooseSqlFile(page, 's', generated);
+			await page.locator('.part.editor .tab.active .label-name').filter({ hasText: /^source_marker$/ }).waitFor();
+			await focusEditor(page);
+			await chooseSqlFile(page, 's', generated, 'source_marker.sql');
 			await expectSavedFile(page, generated, 'SELECT * FROM "source_marker";');
 			await page.locator('.part.editor .tab .label-name').filter({ hasText: /^Query 1$/ }).click();
 			const multiline = ['SELECT \'\u4e2d\u6587\';', 'SELECT 1;'].join(EOL);
 			await replaceEditorText(page, multiline);
 			const copy = join(evidenceDir, 'fixtures', 'copy.sql');
-			await chooseSqlFile(page, 'Shift+s', copy);
+			await chooseSqlFile(page, 'Shift+s', copy, 'Query 1.sql');
 			await expectSavedFile(page, copy, multiline);
 			return 'table query saved without editing, multiline SQL copied verbatim';
 		});
@@ -844,15 +866,15 @@ async function main(): Promise<void> {
 			await replaceEditorText(page, edit);
 			const save = page.locator('.monaco-dialog-box .monaco-button').filter({ hasText: /^Save$/ });
 			await page.keyboard.press(`${modifier}+w`);
-			await save.waitFor({ timeout: 5_000 });
+			await save.waitFor({ timeout: 15_000 });
 			await page.keyboard.press('Escape');
-			await save.waitFor({ state: 'hidden', timeout: 5_000 });
+			await save.waitFor({ state: 'hidden', timeout: 15_000 });
 			check(readFileSync(sqlPath, 'utf8') === savedSql, 'cancelled close changed the file');
 			check((await texts(page, '.part.editor .tab.active.dirty .label-name'))[0] === basename(sqlPath), 'cancelled close lost the dirty editor');
 			await page.keyboard.press(`${modifier}+w`);
-			await save.click({ timeout: 5_000 });
+			await save.click({ timeout: 15_000 });
 			await until('saved file and closed tab', async () => readFileSync(sqlPath, 'utf8') === edit &&
-				!(await texts(page, '.part.editor .tab .label-name')).includes(basename(sqlPath)), 6_000);
+				!(await texts(page, '.part.editor .tab .label-name')).includes(basename(sqlPath)), 15_000);
 			return 'Cancel kept the tab dirty and the file intact, Save wrote and closed it';
 		});
 
@@ -890,7 +912,7 @@ async function main(): Promise<void> {
 			check(await visibleSql() === draftText && readFileSync(sqlPath, 'utf8') === 'SELECT 77;', 'clear changed the buffer or a saved file');
 			await focusEditor(page);
 			await page.keyboard.press(`${modifier}+w`);
-			await buttons.filter({ hasText: /^Don.t Save$/ }).click({ timeout: 5_000 });
+			await buttons.filter({ hasText: /^Don.t Save$/ }).click({ timeout: 15_000 });
 			// The draft was restored to the left of both untitled tabs, taking the first number.
 			await checkQueryTabs(page, ['copy.sql', 'source_marker.sql', 'Query 2', 'Query 3']);
 			await reloadWindow(page);

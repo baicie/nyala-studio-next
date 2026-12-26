@@ -262,6 +262,10 @@ export function launch(app: string, evidenceDir: string, port: number, entry: st
 	const electronArgs = [
 		// Code OSS only honors hidden windows for test entry points. Keep the workbench alive for the external driver.
 		...(showWindow ? [] : ['--hidden-window', `--extensionTestsPath=${entry}`, '--disable-extension=vscode.vscode-api-tests']),
+		// Keep the hosted Windows desktop responsive while the test window is hidden.
+		...(!showWindow && process.platform === 'win32' && process.env.GITHUB_ACTIONS === 'true'
+			? ['--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows']
+			: []),
 		`--user-data-dir=${join(evidenceDir, 'user-data')}`,
 		`--extensions-dir=${join(evidenceDir, 'extensions')}`,
 		`--logsPath=${join(evidenceDir, 'logs')}`,

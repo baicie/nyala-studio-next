@@ -58,7 +58,7 @@
 - [x] **N-402 只读事务。** 绑定原查询标签与会话，验证提交、回滚、读取断线及提交回执丢失后无重放。
 - [x] **N-403 本地查询历史。** 验证检索、收藏、删除、隐私设置、关闭与清空。
 - [x] **N-404 macOS arm64 本机升级。** [操作与恢复](../../adr/0016-macos-upgrade-recovery.md)覆盖分步打包、失败回滚、中断恢复和保留数据卸载。
-- [ ] **[N-405 原生打包](../../adr/0017-native-preview-packaging.md)** 补齐 Windows x64 原生包，验证 Windows 和 macOS 当前构建的安装、启动、查询、退出与卸载。正式签名和公证暂缓。
+- [x] **[N-405 原生打包](../../adr/0017-native-preview-packaging.md)** 提供 Windows x64 用户安装器与双平台安装、启动、查询、退出和卸载验证流程。按[每次构建结果](../PROGRESS.md)验收。正式签名和公证暂缓。
 - [ ] **N-406** 按正式标签演练 Code OSS 同步，记录冲突和当前构建的回归结果。无需适配旧预览版。
 - [ ] **P5 可选** 用真实慢 SQL 复查索引建议的依据。由 Codex 调用 Nyala 的本地 MCP 工具，验证越权请求被拒绝，生成草稿不执行。
 - [ ] **P6** 完成 macOS、Windows 安装升级回滚、上游同步回归、安全与许可审查、签名和发行文档。此项不依赖 P5。
@@ -138,7 +138,7 @@
 | N-402 | P0 | N-108 | Transaction ownership & uncertain state | [本机只读预览](../../adr/0014-transaction-ownership.md)已验证三驱动事务归属，MySQL 和 PostgreSQL 丢失 COMMIT 回执后显示未知并阻止重放 |
 | N-403 | P0 | N-206 | Query History/privacy settings | [本地预览](../../adr/0015-query-history.md)覆盖历史检索、脱敏、收藏、删除、不保存与清空 |
 | N-404 | P0 | N-004,N-207 | Installer/Update/signing audit | [macOS 本地预览](../../adr/0016-macos-upgrade-recovery.md)支持签名复检、安装升级、上一版回退、中断恢复和卸载 |
-| N-405 | P1 | N-404 | Windows/macOS native packaging | [macOS arm64 本地试用](../../adr/0009-sqlite-preview.md)已有临时签名与安装后查询冒烟。补齐 Windows x64 和双平台 CI 产物，按[当前预览范围](19-roadmap.md#路线摘要)验收 |
+| N-405 | P1 | N-404 | Windows/macOS native packaging | [Windows x64 与 macOS arm64 原生构建](../../adr/0017-native-preview-packaging.md)以当前提交两项安装任务及产物核验为准 |
 | N-406 | P1 | N-405 | Upstream bump rehearsal | 记录上游标签、冲突、工时和当前构建回归结果 |
 
 > 2026-12-16 已在 `sync/code-oss-1.151.0` 从 1.143.0 直接同步并验证 pnpm，见[同步报告](../../../nyala/upstream-compatibility.md)。尚未完成 N-405 的双平台打包，N-406 保持开放。

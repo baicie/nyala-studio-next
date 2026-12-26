@@ -1,5 +1,14 @@
 # Nyala Studio · 项目进度快照
 
+## 2026-12-26 · P4.3 N-405 Windows 与 macOS 原生预览
+
+[打包安装说明](../adr/0017-native-preview-packaging.md) · [测试矩阵](docs/15-testing-performance.md#双平台原生安装) · [分提交验收记录](https://github.com/baicie/nyala-studio-next/actions/workflows/nyala-native.yml)
+
+Windows x64 使用当前用户安装器和应用目录内的 Rust 引擎。macOS arm64 沿用本机临时签名。两个平台按提交核验安装包、SQLite 工作台、退出、卸载和数据保留，原生任务成功后提供对应平台的安装产物。以同一提交两项任务均通过作为验收依据。
+
+- **PASS**　本机 44 项安装及冒烟脚本检查，Nyala Node 329 项，Chromium 388 项。临时配置验证文件选择、另存为、查询、事务、历史与大目录 37/37。
+- **NOT RUN**　正式签名、公证和旧预览版兼容，按发版前范围跳过。
+
 ## 2026-12-26 · P4.3 N-404 macOS 本机安装与恢复
 
 [ADR 0016](../adr/0016-macos-upgrade-recovery.md) 和[测试矩阵](docs/15-testing-performance.md#macos-安装升级与恢复)。支持分步打包、安装后验证、失败自动恢复、切回上一版、处理进程中断与保留数据卸载。
