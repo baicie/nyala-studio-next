@@ -101,6 +101,8 @@ export interface INyalaQueryExecutionService {
 	/** Claims one result for a consumer; `undefined` when it is not (or no longer) available. */
 	acquireResult(executionId: string, resultId: string): INyalaResultLease | undefined;
 	fetchPage(lease: INyalaResultLease, cursor: string | null, limit?: number): Promise<INyalaResultPage>;
+	/** A transaction can temporarily block export without invalidating the original result. */
+	hasExportBinding(lease: INyalaResultLease): boolean;
 	canExport(lease: INyalaResultLease): boolean;
 	/** Read a bounded fragment without moving the grid cursor or submitting SQL. */
 	exportChunk(lease: INyalaResultLease, format: INyalaResultExportParams['format'], cursor: string | null): Promise<INyalaResultExportResult>;
@@ -425,7 +427,7 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 		return lease;
 	}
 
-	canExport(lease: INyalaResultLease): boolean {
+	hasExportBinding(lease: INyalaResultLease): boolean {
 		const { executionId, resultId, runtimeGeneration } = lease;
 		const record = this.byExecution.get(executionId);
 		const entry = this.results.get(resultId);
@@ -436,9 +438,15 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 		const binding = context?.binding;
 		const runtime = this.contextService.runtimeState;
 		return this.byQuery.get(record.snapshot.queryId) === record && supportsExport(binding?.driver, runtime)
-			&& runtime.generation === runtimeGeneration && !!context?.canExecute(runtime)
+			&& runtime.generation === runtimeGeneration && !!context?.isBindingCurrent(runtime)
 			&& binding?.profileId === record.snapshot.profileId && binding.sessionId === record.snapshot.sessionId
 			&& binding.sessionGeneration === record.snapshot.sessionGeneration;
+	}
+
+	canExport(lease: INyalaResultLease): boolean {
+		const record = this.byExecution.get(lease.executionId);
+		return !!record && this.hasExportBinding(lease)
+			&& !!this.contextService.get(record.snapshot.queryId)?.canExecute(this.contextService.runtimeState);
 	}
 
 	async exportChunk(lease: INyalaResultLease, format: INyalaResultExportParams['format'], cursor: string | null): Promise<INyalaResultExportResult> {
