@@ -11,10 +11,11 @@
 import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { Emitter } from '../../../../../base/common/event.js';
+import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { INyalaRuntimeState } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeIpc.js';
-import { INyalaCatalog, INyalaConnectionHandle, INyalaConnectionService, INyalaConnectionState } from '../../connections/common/nyalaConnectionService.js';
+import { INyalaCatalog, INyalaConnectionHandle, INyalaConnectionService, INyalaConnectionState, INyalaRuntimeBridge } from '../../connections/common/nyalaConnectionService.js';
 import { INyalaQueryBindingResult, NyalaQueryContext } from '../../query/common/nyalaQueryContext.js';
 import { NyalaQueryContextService } from '../../query/common/nyalaQueryContextService.js';
 
@@ -150,7 +151,7 @@ suite('Nyala query context', () => {
 	let service: NyalaQueryContextService;
 
 	function createService(): NyalaQueryContextService {
-		return store.add(new NyalaQueryContextService(connections, new NullLogService()));
+		return store.add(new NyalaQueryContextService(connections, new NullLogService(), new class extends mock<INyalaRuntimeBridge>() { }()));
 	}
 
 	async function bind(context: NyalaQueryContext, profileId: string): Promise<INyalaQueryBindingResult> {

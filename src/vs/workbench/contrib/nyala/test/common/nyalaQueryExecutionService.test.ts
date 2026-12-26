@@ -102,8 +102,12 @@ class FakeConnectionService implements INyalaConnectionService {
 	rows: INyalaConnectionState[] = [];
 	readonly losses: INyalaConnectionHandle[] = [];
 
-	reportConnectionLoss(handle: INyalaConnectionHandle): void {
+	reportConnectionLoss(handle: INyalaConnectionHandle, reason?: 'transaction'): void {
 		this.losses.push(handle);
+		if (reason === 'transaction') {
+			this.rows = this.rows.map(row => row.handle?.sessionId === handle.sessionId ? { ...row, status: 'lost', handle: undefined } : row);
+			this.changes.fire();
+		}
 	}
 	runtimeState: INyalaRuntimeState = { generation: 1, status: 'ready' };
 
@@ -176,7 +180,7 @@ suite('Nyala query execution service', () => {
 	setup(() => {
 		bridge = store.add(new FakeBridge());
 		connections = store.add(new FakeConnectionService());
-		contextService = store.add(new NyalaQueryContextService(connections, new NullLogService()));
+		contextService = store.add(new NyalaQueryContextService(connections, new NullLogService(), bridge));
 		service = store.add(new NyalaQueryExecutionService(bridge, contextService, connections, new NullLogService()));
 	});
 
@@ -194,6 +198,150 @@ suite('Nyala query execution service', () => {
 		const pending = bridge.pending(NyalaRuntimeCommand.QueryExecute);
 		return { promise, request: pending[pending.length - 1] };
 	}
+
+	function transaction(action: 'begin' | 'commit' | 'rollback', queryId = 'q_1') {
+		return contextService.transactions.run(contextService.get(queryId)!, action, 'Tab ' + queryId, service.executions);
+	}
+
+	async function begin() {
+		await boundTab('q_1');
+		connections.setRuntime({ generation: 1, status: 'ready', supportsTransactions: true });
+		const pending = transaction('begin');
+		const request = bridge.requests.at(-1)!;
+		assert.strictEqual(request.command, NyalaRuntimeCommand.TransactionBegin);
+		request.answer.complete({ ok: true, runtimeGeneration: 1, result: { transactionId: 'tx_a', state: 'active' } });
+		assert.strictEqual(await pending, undefined);
+		return contextService.get('q_1')!;
+	}
+
+	test('transactions pin one tab, session and generation, rejecting other tabs and concurrent operations before IPC', async () => {
+		const owner = await begin();
+		const params = bridge.requests[0].params;
+		assert.match(params.ownerId, /^tab_[0-9a-f]{32}$/);
+		assert.deepStrictEqual(params, { ownerId: params.ownerId, runtimeGeneration: 1, sessionId: 's_a', sessionGeneration: 1 });
+		const other = contextService.create('q_2');
+		await contextService.bind(other, 'p_a');
+		connections.rows.push(connected('p_b', 's_b'));
+		assert.deepStrictEqual([owner.transactionState, other.transactionState, other.canExecute(connections.runtimeState)], ['active', 'blocked', false]);
+		assert.strictEqual((await contextService.bind(owner, 'p_b')).ok, false);
+		assert.ok(await transaction('commit', 'q_2'));
+		assert.ok(await transaction('begin'));
+		assert.strictEqual((await service.execute('q_2', 'SELECT 1', 'statement')).ok, false);
+		assert.strictEqual((await service.execute('q_1', 'SELECT 1;', 'script')).ok, false);
+		assert.strictEqual((await service.execute('q_1', 'SELECT 1', 'explain')).ok, false);
+		assert.strictEqual(bridge.requests.length, 1);
+		const { promise, request } = await start('q_1');
+		assert.deepStrictEqual(request.params, { ...params, transactionId: 'tx_a', sql: 'SELECT 1;', mode: 'statement', maxInitialRows: 200, timeoutMs: 30000 });
+		assert.ok(await transaction('commit'));
+		request.answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'queued', sequence: 1 } });
+		await promise;
+		bridge.queryChanges.fire(stateEvent('ex_1', 'completed', 2));
+		const commit = transaction('commit');
+		assert.ok(await transaction('rollback'));
+		assert.strictEqual((await service.execute('q_1', 'SELECT 2', 'statement')).ok, false);
+		const finish = bridge.requests.at(-1)!;
+		assert.strictEqual(finish.command, NyalaRuntimeCommand.TransactionCommit);
+		assert.deepStrictEqual(finish.params, { ...params, transactionId: 'tx_a' });
+		finish.answer.complete({ ok: true, runtimeGeneration: 1, result: { transactionId: 'tx_a', state: 'committed' } });
+		await commit;
+		assert.deepStrictEqual([owner.transactionState, other.transactionState, other.canExecute(connections.runtimeState)], ['idle', 'idle', true]);
+	});
+
+	test('cancelled transactional query requires rollback and cannot commit', async () => {
+		const owner = await begin();
+		const { promise, request } = await start('q_1');
+		request.answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'queued', sequence: 1 } });
+		await promise;
+		bridge.queryChanges.fire(stateEvent('ex_1', 'cancelled', 2));
+		assert.strictEqual(owner.transactionState, 'rollback-only');
+		assert.ok(await transaction('commit'));
+		assert.strictEqual((await service.execute('q_1', 'SELECT 2', 'statement')).ok, false);
+		const rollback = transaction('rollback');
+		const finish = bridge.requests.at(-1)!;
+		assert.strictEqual(finish.command, NyalaRuntimeCommand.TransactionRollback);
+		finish.answer.complete({ ok: true, runtimeGeneration: 1, result: { transactionId: 'tx_a', state: 'rolledBack' } });
+		await rollback;
+		assert.strictEqual(owner.transactionState, 'idle');
+	});
+
+	test('an unknown commit retires the session and requires acknowledgement before a fresh binding', async () => {
+		const owner = await begin();
+		const commit = transaction('commit');
+		bridge.requests.at(-1)!.answer.complete(failure('UNKNOWN_COMMIT_STATUS', { answered: true }));
+		await commit;
+		assert.deepStrictEqual([owner.transactionState, owner.binding, connections.losses.length], ['unknown', undefined, 1]);
+		assert.match(owner.transactionIssue!.message, /Commit outcome unknown/);
+		connections.rows = [connected('p_a', 's_new')];
+		assert.strictEqual((await contextService.bind(owner, 'p_a')).ok, false);
+		assert.ok(await transaction('commit'));
+		owner.acknowledgeTransaction();
+		assert.strictEqual((await contextService.bind(owner, 'p_a')).ok, true);
+		assert.deepStrictEqual([owner.sessionId, owner.transactionState, bridge.requests.length], ['s_new', 'idle', 2]);
+	});
+
+	test('runtime loss while rolling back leaves an unknown outcome despite a late success', async () => {
+		const owner = await begin();
+		const rollback = transaction('rollback');
+		connections.setRuntime({ generation: 2, status: 'ready', supportsTransactions: true });
+		bridge.requests.at(-1)!.answer.complete({ ok: true, runtimeGeneration: 1, result: { transactionId: 'tx_a', state: 'rolledBack' } });
+		await rollback;
+		assert.strictEqual(owner.transactionState, 'unknown');
+		assert.match(owner.transactionIssue!.message, /Rollback outcome unknown/);
+		assert.deepStrictEqual(connections.losses, []);
+	});
+
+	test('a mismatched commit acknowledgement cannot end this transaction successfully', async () => {
+		const owner = await begin();
+		const commit = transaction('commit');
+		bridge.requests.at(-1)!.answer.complete({ ok: true, runtimeGeneration: 1, result: { transactionId: 'tx_other', state: 'committed' } });
+		await commit;
+		assert.deepStrictEqual([owner.transactionState, owner.isBound, connections.losses.length], ['unknown', false, 1]);
+	});
+
+	test('the owner losing its session cannot resume a transaction after manual reconnect', async () => {
+		const owner = await begin();
+		connections.rows = [connected('p_a', 'new_session')];
+		connections.changes.fire();
+		assert.deepStrictEqual([owner.transactionState, owner.isBound, connections.losses.length], ['lost', false, 0]);
+		assert.ok((await contextService.bind(owner, 'p_a')).ok);
+		assert.deepStrictEqual([owner.transactionState, owner.sessionId, owner.transaction], ['idle', 'new_session', undefined]);
+		assert.ok(await transaction('rollback'));
+		assert.strictEqual(bridge.requests.length, 1);
+	});
+
+	test('a streaming SQLite cursor rejection returns the session to idle with a recovery action', async () => {
+		await boundTab('q_1');
+		connections.setRuntime({ generation: 1, status: 'ready', supportsTransactions: true });
+		const pending = transaction('begin');
+		bridge.requests.at(-1)!.answer.complete(failure('INVALID_PARAMS', { answered: true, safeDetail: 'finish reading or release live result cursors before starting a transaction' }));
+		assert.match((await pending)!, /Stop Reading/);
+		assert.strictEqual(contextService.get('q_1')!.transactionState, 'idle');
+	});
+
+	test('shutdown rolls back a live transaction and never commits it', async () => {
+		const owner = await begin();
+		const shutdown = contextService.transactions.shutdown();
+		assert.strictEqual(bridge.requests.at(-1)!.command, NyalaRuntimeCommand.TransactionRollback);
+		bridge.requests.at(-1)!.answer.complete({ ok: true, runtimeGeneration: 1, result: { transactionId: 'tx_a', state: 'rolledBack' } });
+		await shutdown;
+		assert.strictEqual(owner.transactionState, 'idle');
+		assert.ok(await transaction('begin'));
+		assert.strictEqual(bridge.requests.length, 2);
+	});
+
+	test('closing the owner during begin rolls back the late transaction exactly once', async () => {
+		await boundTab('q_1');
+		assert.ok(await transaction('begin'));
+		assert.strictEqual(bridge.requests.length, 0);
+		connections.setRuntime({ generation: 1, status: 'ready', supportsTransactions: true });
+		const pending = transaction('begin');
+		contextService.release('q_1');
+		bridge.requests[0].answer.complete({ ok: true, runtimeGeneration: 1, result: { state: 'active', transactionId: 'tx_a' } });
+		await bridge.flush();
+		assert.deepStrictEqual(bridge.requests.map(r => r.command), [NyalaRuntimeCommand.TransactionBegin, NyalaRuntimeCommand.TransactionRollback]);
+		bridge.requests[1].answer.complete({ ok: true, runtimeGeneration: 1, result: { state: 'rolledBack', transactionId: 'tx_a' } });
+		await pending;
+	});
 
 	test('MySQL binds its database and rejects scripts, multiple statements and tools negotiated only for PostgreSQL', async () => {
 		const row = connected('mysql', 's_mysql');

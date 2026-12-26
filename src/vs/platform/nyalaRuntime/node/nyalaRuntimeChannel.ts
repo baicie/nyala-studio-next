@@ -17,8 +17,8 @@ import { CancellationToken } from '../../../base/common/cancellation.js';
 import { IServerChannel } from '../../../base/parts/ipc/common/ipc.js';
 import { ILogger } from '../../log/common/log.js';
 import { INyalaQueryStateChangedEvent, INyalaRuntimeCallResult, INyalaRuntimeState, NYALA_QUERY_FEATURES, NyalaRuntimeCommand, NyalaRuntimeEvent } from '../common/nyalaRuntimeIpc.js';
-import { INyalaRuntimeErrorObject, NyalaRuntimeError } from '../common/nyalaRuntimeProtocol.js';
-import { asRuntimeError, cancelParams, connectionParams, describeParams, executeParams, executionRef, exportParams, fetchPageParams, listObjectsParams, NyalaRequestError, resultRef, sessionRef } from '../common/nyalaRuntimeRequest.js';
+import { INyalaRuntimeErrorObject, isNyalaRequestId, NyalaRuntimeError } from '../common/nyalaRuntimeProtocol.js';
+import { asRuntimeError, cancelParams, connectionParams, describeParams, executeParams, executionRef, exportParams, fetchPageParams, listObjectsParams, NyalaRequestError, resultRef, sessionRef, transactionParams } from '../common/nyalaRuntimeRequest.js';
 import { NyalaRuntimeSupervisor } from './nyalaRuntimeSupervisor.js';
 
 /** What the channel needs from the handler that owns the supervisors. */
@@ -54,6 +54,7 @@ export function runtimeStateOf(supervisor: NyalaRuntimeSupervisor | undefined): 
 				status: 'ready',
 				...(supportsPostgreSQL ? { supportsPostgreSQL } : {}),
 				...(supportsMySQL ? { supportsMySQL } : {}),
+				...(supportsQueries && state.features.includes('transaction') ? { supportsTransactions: true } : {}),
 				...(supportsMySQLTools ? { supportsMySQLTools } : {}),
 				...(supportsTools && state.features.includes('query.explain') ? { supportsExplain: true } : {}),
 				...(supportsTools && state.features.includes('result.export') ? { supportsResultExport: true } : {}),
@@ -128,6 +129,7 @@ export class NyalaRuntimeChannel implements IServerChannel<string> {
 			const { driver, mode } = validated as { driver?: string; mode?: string };
 			if ((driver === 'mysql' && !runtime.supportsMySQL)
 				|| (driver === 'postgresql' && !runtime.supportsPostgreSQL)
+				|| (Object.hasOwn(validated, 'ownerId') && !runtime.supportsTransactions)
 				|| (mode === 'explain' && !runtime.supportsExplain)
 				|| (command === NyalaRuntimeCommand.ResultExport && !runtime.supportsResultExport)) {
 				throw new NyalaRuntimeError({
@@ -216,6 +218,9 @@ export const NYALA_RUNTIME_METHODS: ReadonlyMap<string, string> = new Map([
 	[NyalaRuntimeCommand.CloseConnection, 'connection.close'],
 	[NyalaRuntimeCommand.ListObjects, 'metadata.listObjects'],
 	[NyalaRuntimeCommand.DescribeObject, 'metadata.describe'],
+	[NyalaRuntimeCommand.TransactionBegin, 'transaction.begin'],
+	[NyalaRuntimeCommand.TransactionCommit, 'transaction.commit'],
+	[NyalaRuntimeCommand.TransactionRollback, 'transaction.rollback'],
 	[NyalaRuntimeCommand.QueryExecute, 'query.execute'],
 	[NyalaRuntimeCommand.QueryCancel, 'query.cancel'],
 	[NyalaRuntimeCommand.QueryGetState, 'query.getState'],
@@ -223,6 +228,18 @@ export const NYALA_RUNTIME_METHODS: ReadonlyMap<string, string> = new Map([
 	[NyalaRuntimeCommand.ResultExport, 'result.export'],
 	[NyalaRuntimeCommand.ResultRelease, 'result.release'],
 ]);
+
+/** A session id can outlive its runtime only in stale renderer state. Never send that id to a replacement process. */
+function currentRequest(params: unknown, generation: number): object {
+	if (!params || typeof params !== 'object' || Array.isArray(params)) {
+		throw new NyalaRequestError('invalid session request');
+	}
+	const { runtimeGeneration, ...request } = params as { runtimeGeneration?: number };
+	if (generation < 1 || runtimeGeneration !== generation) {
+		throw new NyalaRequestError('the request belongs to another runtime generation');
+	}
+	return request;
+}
 
 function validate(command: NyalaRuntimeCommand, params: unknown, generation: number): object {
 	try {
@@ -241,25 +258,26 @@ function validate(command: NyalaRuntimeCommand, params: unknown, generation: num
 				return listObjectsParams(params);
 			case NyalaRuntimeCommand.DescribeObject:
 				return describeParams(params);
-			case NyalaRuntimeCommand.QueryExecute:
-				return executeParams(params);
+			case NyalaRuntimeCommand.TransactionBegin:
+				return transactionParams(currentRequest(params, generation), 'begin');
+			case NyalaRuntimeCommand.TransactionCommit:
+			case NyalaRuntimeCommand.TransactionRollback:
+				return transactionParams(currentRequest(params, generation), 'finish');
+			case NyalaRuntimeCommand.QueryExecute: {
+				const execution = executeParams(params);
+				if (execution.transactionId) {
+					currentRequest(params, generation);
+				}
+				return execution;
+			}
 			case NyalaRuntimeCommand.QueryCancel:
 				return cancelParams(params);
 			case NyalaRuntimeCommand.QueryGetState:
 				return executionRef(params);
 			case NyalaRuntimeCommand.ResultFetchPage:
 				return fetchPageParams(params);
-			case NyalaRuntimeCommand.ResultExport: {
-				// The window generation is a bridge guard, never a runtime parameter.
-				if (!params || typeof params !== 'object' || Array.isArray(params)) {
-					throw new NyalaRequestError('invalid export request');
-				}
-				const { runtimeGeneration, ...request } = params as { runtimeGeneration?: number };
-				if (runtimeGeneration !== generation) {
-					throw new NyalaRequestError('the export belongs to another runtime generation');
-				}
-				return exportParams(request);
-			}
+			case NyalaRuntimeCommand.ResultExport:
+				return exportParams(currentRequest(params, generation));
 			case NyalaRuntimeCommand.ResultRelease:
 				return resultRef(params);
 			default:
@@ -373,6 +391,15 @@ export function checkResultShape(command: NyalaRuntimeCommand, result: unknown, 
 		case NyalaRuntimeCommand.DescribeObject:
 			return Array.isArray(answer.columns) && answer.columns.every(column => column && Number.isSafeInteger(column.ordinal) && column.ordinal >= 0 &&
 				typeof column.name === 'string' && typeof column.nativeType === 'string' && typeof column.nullable === 'boolean') ? undefined : 'invalid column metadata';
+		case NyalaRuntimeCommand.TransactionBegin:
+		case NyalaRuntimeCommand.TransactionCommit:
+		case NyalaRuntimeCommand.TransactionRollback: {
+			const begin = command === NyalaRuntimeCommand.TransactionBegin;
+			const expected = begin ? 'active' : command === NyalaRuntimeCommand.TransactionCommit ? 'committed' : 'rolledBack';
+			return answer.state === expected && isNyalaRequestId(answer.transactionId) && Object.keys(answer).length === 2
+				&& (begin || answer.transactionId === (params as { transactionId: string }).transactionId)
+				? undefined : 'invalid transaction acknowledgement';
+		}
 		case NyalaRuntimeCommand.QueryExecute: {
 			if (typeof answer.executionId !== 'string' || !BRIDGE_ID_PATTERN.test(answer.executionId)) {
 				return 'executionId is not a contract id';

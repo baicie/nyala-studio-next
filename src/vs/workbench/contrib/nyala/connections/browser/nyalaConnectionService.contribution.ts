@@ -43,7 +43,7 @@ export class BrowserNyalaConnectionService extends NyalaConnectionService {
 				if (wasAvailable && !available.get()) {
 					for (const row of this.connections) {
 						if (row.profile.target.driver === driver && (row.handle || row.status === 'connecting')) {
-							void this.disconnect(row.profile.profileId);
+							void this.disconnect(row.profile.profileId, true);
 						}
 					}
 				}

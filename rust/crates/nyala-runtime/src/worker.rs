@@ -16,11 +16,9 @@
 //! prepared statement before it runs anything, so that a statement SQLite cannot compile is
 //! answered with the structured error (`conformance.ndjson` rq_009) rather than with `queued`.
 //!
-//! The worker owns the session's only connection, so it also owns the session's transaction
-//! state. v1 has no `transaction.*` method: a script that opens a transaction with `BEGIN` or
-//! `SAVEPOINT` is the only way to one. When such a script ends in an error or a stop, the worker
-//! rolls back to the level it found, so a half-run script cannot leave its locks and its partial
-//! writes on the connection for the next execution.
+//! The same worker owns transaction control and statement execution. A manual
+//! transaction never suspends a cursor across a transaction boundary; ordinary
+//! SQLite jobs keep their previous streaming behavior.
 
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc};
@@ -35,6 +33,7 @@ use crate::error::{ErrorKind, Rollback, RpcError};
 use crate::events::{self, Event};
 use crate::remote::Remote;
 use crate::sqlite::{ConnectionInterrupt, Database};
+use crate::transaction::Action;
 use crate::value::cell;
 
 mod cursor;
@@ -154,6 +153,7 @@ struct Request {
 	mode: Mode,
 	timeout: Duration,
 	read_only: bool,
+	manual: bool,
 	max_rows: usize,
 	max_bytes: usize,
 }
@@ -170,6 +170,8 @@ impl Request {
 					| "timeoutMs"
 					| "maxInitialRows"
 					| "cancelTokenId"
+					| "ownerId"
+					| "transactionId"
 			) {
 				return Err(invalid("unexpected query.execute parameter"));
 			}
@@ -205,12 +207,19 @@ impl Request {
 			}
 		}
 		// Read-only cursors bound their initial window. Writers still have a hard result cap.
-		let max_rows = usize::try_from(max_initial_rows).unwrap_or(MAX_RESULT_ROWS);
+		// Admission has already matched both IDs to the owning session.
+		let manual = params.contains_key("transactionId");
+		let max_rows = if manual {
+			MAX_RESULT_ROWS
+		} else {
+			usize::try_from(max_initial_rows).unwrap_or(MAX_RESULT_ROWS)
+		};
 		Ok(Request {
 			sql: sql.to_owned(),
 			mode,
 			timeout: Duration::from_millis(timeout_ms),
 			read_only,
+			manual,
 			max_rows,
 			max_bytes: MAX_RESULT_BYTES,
 		})
@@ -319,6 +328,10 @@ pub(crate) enum MetadataCall {
 /// What the request loop asks a session worker to do.
 enum Command {
 	Execute(Job),
+	Transaction {
+		request: String,
+		action: Action,
+	},
 	Fetch {
 		request: String,
 		control: Arc<cursor::Control>,
@@ -333,13 +346,36 @@ enum Command {
 		request: String,
 	},
 	Shutdown {
-		ack: mpsc::Sender<Result<(), RpcError>>,
+		ack: Shutdown,
 	},
+}
+
+enum Shutdown {
+	Wait(mpsc::Sender<Result<(), RpcError>>),
+	NetworkTransaction(String),
 }
 
 enum SessionDatabase {
 	Sqlite(Database),
 	Network(Remote),
+}
+
+impl SessionDatabase {
+	fn transaction(&self, action: Action) -> Result<(), RpcError> {
+		match self {
+			Self::Sqlite(db) => db.transaction(action),
+			Self::Network(Remote::Postgres(db)) => match action {
+				Action::Begin => db.begin_transaction(),
+				Action::Commit => db.commit_transaction(),
+				Action::Rollback => db.rollback_transaction(),
+			},
+			Self::Network(Remote::MySql(db)) => match action {
+				Action::Begin => db.begin_transaction(),
+				Action::Commit => db.commit_transaction(),
+				Action::Rollback => db.rollback_transaction(),
+			},
+		}
+	}
 }
 
 enum Interrupt {
@@ -444,6 +480,13 @@ impl Worker {
 		self.send(Command::Execute(job))
 	}
 
+	pub(crate) fn transaction(&self, request: &str, action: Action) -> Result<(), RpcError> {
+		self.send(Command::Transaction {
+			request: request.to_owned(),
+			action,
+		})
+	}
+
 	/// Resumes a cursor on the session thread. Never block the request loop on SQLite.
 	pub(crate) fn fetch(
 		&self,
@@ -497,6 +540,15 @@ impl Worker {
 		}
 	}
 
+	/// A network query may need a bounded remote cancellation exchange before
+	/// its connection closes. Report the close only once both sockets are gone.
+	pub(crate) fn close_transaction(&self, request: &str) -> Result<(), RpcError> {
+		self.interrupt();
+		self.send(Command::Shutdown {
+			ack: Shutdown::NetworkTransaction(request.to_owned()),
+		})
+	}
+
 	/// Asks the worker to close the connection and waits for its answer. On `Err` the connection
 	/// is still open and the worker keeps serving, so the session stays usable.
 	pub(crate) fn shutdown(&mut self) -> Result<(), RpcError> {
@@ -504,7 +556,13 @@ impl Worker {
 			closing.store(true, Ordering::Release);
 		}
 		let (ack, answer) = mpsc::channel();
-		if self.commands.send(Command::Shutdown { ack }).is_err() {
+		if self
+			.commands
+			.send(Command::Shutdown {
+				ack: Shutdown::Wait(ack),
+			})
+			.is_err()
+		{
 			self.join();
 			return Ok(());
 		}
@@ -524,7 +582,9 @@ impl Worker {
 	/// Stops serving without an answer: used when the whole registry goes away.
 	pub(crate) fn stop(&mut self) {
 		let (ack, _answer) = mpsc::channel();
-		let _ = self.commands.send(Command::Shutdown { ack });
+		let _ = self.commands.send(Command::Shutdown {
+			ack: Shutdown::Wait(ack),
+		});
 		self.interrupt();
 		self.join();
 	}
@@ -573,6 +633,23 @@ fn worker_loop(
 		let Some(ack) = ack else {
 			return;
 		};
+		let ack = match ack {
+			Shutdown::Wait(ack) => ack,
+			Shutdown::NetworkTransaction(request) => {
+				let result = closed
+					.map(|()| json!({"closed":true}))
+					.map_err(|(_, error)| error);
+				events::report(
+					events,
+					Event::Response {
+						session: session.to_owned(),
+						request,
+						result,
+					},
+				);
+				return;
+			}
+		};
 		match closed {
 			Ok(()) => {
 				let _ = ack.send(Ok(()));
@@ -592,7 +669,7 @@ fn serve_session(
 	commands: &mpsc::Receiver<Command>,
 	session: &str,
 	events: &events::Sender,
-) -> Option<mpsc::Sender<Result<(), RpcError>>> {
+) -> Option<Shutdown> {
 	let mut cursors: Vec<Cursor<'_>> = Vec::new();
 	loop {
 		cursors.retain(Cursor::alive);
@@ -608,6 +685,21 @@ fn serve_session(
 		cursors.retain(Cursor::alive);
 		match command {
 			Command::Reap => {}
+			Command::Transaction { request, action } => {
+				let result = if cursors.is_empty() {
+					database.transaction(action)
+				} else {
+					Err(invalid("finish reading or release live result cursors before starting a transaction"))
+				};
+				events::report(
+					events,
+					Event::Transaction {
+						session: session.to_owned(),
+						request,
+						result,
+					},
+				);
+			}
 			Command::Fetch {
 				request,
 				control,
@@ -685,6 +777,12 @@ fn serve_session(
 				);
 				let outcome = match database {
 					SessionDatabase::Sqlite(db) => run_session(db, &job, &mut cursors),
+					SessionDatabase::Network(Remote::Postgres(db)) if job.request.manual => {
+						db.execute_in_transaction(&job.request.sql, job.request.timeout, &job.stop)
+					}
+					SessionDatabase::Network(Remote::MySql(db)) if job.request.manual => {
+						db.execute_in_transaction(&job.request.sql, job.request.timeout, &job.stop)
+					}
 					SessionDatabase::Network(Remote::Postgres(db)) if job.is_explain() => {
 						db.explain(&job.request.sql, job.request.timeout, &job.stop)
 					}
@@ -742,12 +840,17 @@ fn prepare(database: &Database, job: &Job) -> Result<(), RpcError> {
 	}
 	let request = &job.request;
 	let mut batch = Batch::new(database.connection(), &request.sql);
-	let Some(_statement) = batch
+	let Some(statement) = batch
 		.next()
 		.map_err(|error| query_error(error, request.read_only))?
 	else {
 		return Err(invalid("the SQL text contains no statement"));
 	};
+	if request.manual
+		&& (!statement.readonly() || statement.is_explain() != 0 || statement.column_count() == 0)
+	{
+		return Err(RpcError::new(ErrorKind::ReadOnlyDenied));
+	}
 	if request.mode == Mode::Single {
 		// A second statement means the caller sent more than one; answering the first and
 		// dropping the rest would be a silent partial execution of a write script.
@@ -774,9 +877,7 @@ fn run(database: &Database, job: &Job) -> Outcome {
 /// When the script ends in an error or a stop, a transaction it opened is rolled back before the
 /// outcome is reported. The connection belongs to the session, not to the execution: leaving it
 /// inside a transaction would keep its locks and its half-applied writes for every later
-/// execution, and v1 has no `transaction.*` method with which a client could end it. Only what
-/// this script opened is rolled back; a transaction that was already open on the connection is
-/// left to whoever opened it.
+/// execution. A transaction already open on the connection stays with its owner.
 ///
 /// A failed execution reports what it did to the database in `rollback` (`executionRollback` on
 /// the error): a failure whose statements all changed nothing or were undone says `rolled_back`,
@@ -808,7 +909,18 @@ fn run_session<'db>(database: &'db Database, job: &Job, cursors: &mut Vec<Cursor
 			elapsed_ms,
 			rollback: None,
 		},
-		Err((state, error)) => {
+		Err((state, mut error)) => {
+			if job.request.manual {
+				// The owner must explicitly roll back; no rollback has been acknowledged yet.
+				error.rollback = None;
+				return Outcome {
+					state,
+					error: Some(error),
+					results: Vec::new(),
+					elapsed_ms,
+					rollback: None,
+				};
+			}
 			// `run_statements` always decides this for a failure it observed; a failure raised
 			// before the statements ran changed nothing.
 			let rollback = match error.rollback {
@@ -934,7 +1046,7 @@ fn step<'db>(
 		return Ok(());
 	}
 
-	if request.read_only && statement.readonly() {
+	if request.read_only && !request.manual && statement.readonly() {
 		if results.len() >= job.spare_results {
 			return Err((
 				State::Failed,
@@ -973,7 +1085,7 @@ fn step<'db>(
 				let value = row
 					.get_ref(index)
 					.map_err(|error| query_error(error, request.read_only))?;
-				row_bytes += cell_size(&value);
+				row_bytes += cell_size(&value) + if request.manual { 64 } else { 0 };
 				slot.get_or_insert(storage_class(&value));
 				cells.push(cell(value)?);
 			}
@@ -1154,6 +1266,10 @@ fn query_error(error: rusqlite::Error, read_only: bool) -> RpcError {
 				ErrorKind::PermissionDenied
 			},
 			"the statement needs write access to the database",
+		),
+		ErrorCode::AuthorizationForStatementDenied if read_only => RpcError::with_detail(
+			ErrorKind::ReadOnlyDenied,
+			"the read-only session denied this operation",
 		),
 		ErrorCode::PermissionDenied | ErrorCode::AuthorizationForStatementDenied => {
 			RpcError::with_detail(

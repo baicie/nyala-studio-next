@@ -9,7 +9,7 @@
 // through the smoke-only hook. Values are verified in the rendered table,
 // without an extra cursor read or a second execution path.
 //
-// Usage: node --experimental-strip-types scripts/nyala/smoke-sqlite.ts [--app <Nyala Studio.app>] [--evidence <dir>] [--port <n>] [--show-window] [--large-grid] [--large-catalog] [--grid-copy]
+// Usage: node --experimental-strip-types scripts/nyala/smoke-sqlite.ts [--app <Nyala Studio.app>] [--evidence <dir>] [--port <n>] [--show-window] [--transactions] [--large-grid] [--large-catalog] [--grid-copy]
 // --grid-copy is opt-in on macOS and overwrites the system clipboard.
 
 import { execSync, spawnSync, type ChildProcess } from 'node:child_process';
@@ -18,12 +18,12 @@ import { release, tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Browser, Page } from 'playwright-core';
-import { api, check, closeWindow, connect, connectionRow, executeAndWait, expectResult, focusEditor, isPortOpen, launch, modifier, openTreeMenu, pick, pickTreeAction, QUICK_INPUT, replaceEditorText, ROW_LABEL, runCommand, selectConnection, stop, texts, TREE, TREE_ROW, until, whenRestored, type ISmokeConnection, type ISmokeContext, type ISmokeExecution } from './smoke-sql.ts';
+import { api, check, closeWindow, connect, connectionRow, executeAndWait, expectResult, focusEditor, isPortOpen, launch, modifier, openTreeMenu, pick, pickTreeAction, QUICK_INPUT, replaceEditorText, ROW_LABEL, runCommand, selectConnection, stop, texts, transactionCommand, TREE, TREE_ROW, until, whenRestored, type ISmokeConnection, type ISmokeContext, type ISmokeExecution } from './smoke-sql.ts';
 
 const root = resolve(import.meta.dirname, '..', '..');
 const argv = process.argv.slice(2);
 if (argv.includes('--help')) {
-	console.log('Usage: smoke-sqlite.ts [--app <Nyala Studio.app>] [--evidence <dir>] [--port <n>] [--show-window] [--large-grid] [--large-catalog] [--grid-copy]');
+	console.log('Usage: smoke-sqlite.ts [--app <Nyala Studio.app>] [--evidence <dir>] [--port <n>] [--show-window] [--transactions] [--large-grid] [--large-catalog] [--grid-copy]');
 	console.log('--grid-copy runs macOS copy checks and overwrites the system clipboard.');
 	process.exit(0);
 }
@@ -501,6 +501,26 @@ async function main(): Promise<void> {
 			await expectResult(page, 'answer', '42');
 			return `${execution.resultIds.length} results in order: A, 42`;
 		});
+
+		if (argv.includes('--transactions')) {
+			await step('N-402 SQLite reads share their owner until explicit commit or rollback', async page => {
+				const tab = (await api<ISmokeContext[]>(page, 'contexts')).find(c => c.queryId === queryA);
+				check(tab, 'Expected the original SQLite tab');
+				const first = await transactionCommand(page, tab, 'Begin');
+				for (const value of [31, 32]) {
+					await replaceEditorText(page, `SELECT ${value} AS answer;`);
+					const record = await executeAndWait(page, queryA, requestA, `${modifier}+Enter`);
+					requestA = record.requestId;
+					check(record.state === 'completed', 'Read transaction failed');
+					await expectResult(page, 'answer', String(value));
+				}
+				await transactionCommand(page, tab, 'Commit');
+				const next = await transactionCommand(page, tab, 'Begin');
+				check(next.transactionId !== first.transactionId, 'SQLite transaction id was reused');
+				await transactionCommand(page, tab, 'Rollback');
+				return 'two reads, one commit and an independent rollback';
+			});
+		}
 
 		await step('A3 refuse blank, comment-only and multi-statement selections without executing', async page => {
 			const before = await api<ISmokeExecution | undefined>(page, 'execution', [queryA]);

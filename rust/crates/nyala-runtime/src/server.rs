@@ -36,6 +36,7 @@ use crate::protocol::{
 	MAX_PAGE_ROWS, MAX_RESULT_TTL_SECS, PROTOCOL_MAJOR, PROTOCOL_MINOR, RUNTIME_BUILD,
 	RUNTIME_FEATURES, V1_REQUEST_METHODS,
 };
+use crate::transaction::Action;
 use crate::worker::MetadataCall;
 
 /// Process exit status. Only [`ExitStatus::ProtocolMismatch`] (2) is fixed by the contract
@@ -521,9 +522,12 @@ impl Server {
 				Reply::send_all(messages)
 			}
 			Event::Response {
-				request, result, ..
+				session,
+				request,
+				result,
 			} => {
 				self.owed.remove(&request);
+				self.sessions.complete_transaction_close(&session, &request);
 				// The request id is echoed back as the worker received it, so a metadata call
 				// queued behind a running statement is answered when it finally runs.
 				Reply::send(match result {
@@ -531,8 +535,28 @@ impl Server {
 					Err(error) => failure(Some(&request), &error),
 				})
 			}
+			Event::Transaction {
+				session,
+				request,
+				result,
+			} => {
+				self.owed.remove(&request);
+				Reply::send(
+					match self
+						.sessions
+						.complete_transaction(&session, &request, result)
+					{
+						Ok(value) => success(&request, value),
+						Err(error) => failure(Some(&request), &error),
+					},
+				)
+			}
 			Event::WorkerGone { session } => {
 				let mut messages = self.sessions.worker_gone(&session);
+				if let Some((request, error)) = self.sessions.lost_transaction(&session) {
+					self.owed.remove(&request);
+					messages.push(failure(Some(&request), &error));
+				}
 				// A request whose worker died before preparing is still owed an answer.
 				let mut index = 0;
 				while index < self.pending.len() {
@@ -541,6 +565,7 @@ impl Server {
 						continue;
 					}
 					let pending = self.pending.remove(index);
+					self.owed.remove(&pending.request);
 					let error = RpcError::with_detail(
 						ErrorKind::Internal,
 						"the session worker stopped before the statement ran",
@@ -656,6 +681,36 @@ impl Server {
 				_ => {}
 			}
 		}
+		if let Some(action) =
+			Action::from_method(&request.method).filter(|_| self.ready_for(&request.method))
+		{
+			// A queued cursor page, metadata read or control operation cannot
+			// straddle a transaction boundary on this physical connection.
+			if request
+				.params
+				.get("sessionId")
+				.and_then(Value::as_str)
+				.is_some_and(|id| self.owed.values().any(|session| session == id))
+			{
+				return Reply::send(failure(
+					Some(&request.id),
+					&RpcError::with_detail(
+						ErrorKind::InvalidParams,
+						"the session has a pending request",
+					),
+				));
+			}
+			return match self
+				.sessions
+				.transaction(action, &request.params, &request.id)
+			{
+				Ok(session) => {
+					self.owed.insert(request.id.clone(), session);
+					Reply::none()
+				}
+				Err(error) => Reply::send(failure(Some(&request.id), &error)),
+			};
+		}
 		// `query.cancel` answers with its reply first, then with the notification it produced.
 		if request.method == "query.cancel" && self.ready_for("query.cancel") {
 			return match self.sessions.cancel(&request.params) {
@@ -671,6 +726,18 @@ impl Server {
 		// `query.execute` answers once its worker has prepared the statement; see the module
 		// comment.
 		if request.method == "query.execute" && self.ready_for("query.execute") {
+			if !self.features.contains("transaction")
+				&& (request.params.contains_key("ownerId")
+					|| request.params.contains_key("transactionId"))
+			{
+				return Reply::send(failure(
+					Some(&request.id),
+					&RpcError::with_detail(
+						ErrorKind::ProtocolMismatch,
+						"transaction was not negotiated",
+					),
+				));
+			}
 			if request.params.get("mode").and_then(Value::as_str) == Some("explain")
 				&& !self.features.contains("query.explain")
 			{
@@ -736,6 +803,17 @@ impl Server {
 			"connection.test" => connection::test(&request.params),
 			"connection.open" => self.sessions.open(&request.params),
 			"connection.close" => {
+				match self
+					.sessions
+					.start_transaction_close(&request.params, &request.id)
+				{
+					Ok(Some((session, notifications))) => {
+						self.owed.insert(request.id.clone(), session);
+						return Reply::send_all(notifications);
+					}
+					Ok(None) => {}
+					Err(error) => return Reply::send(failure(Some(&request.id), &error)),
+				}
 				// A close that stopped an execution owes its `cancel_requested` notification too, and
 				// sends the reply first.
 				return match self.sessions.close(&request.params) {
@@ -823,6 +901,7 @@ impl Server {
 
 		self.hello_completed = true;
 		self.features = features.iter().copied().collect();
+		self.sessions.transactions_enabled = self.features.contains("transaction");
 		Reply::send(success(
 			&request.id,
 			json!({
@@ -870,6 +949,7 @@ fn required_feature(method: &str) -> Option<&'static str> {
 			Some("sqlite")
 		}
 		"metadata.listObjects" | "metadata.describe" => Some("metadata.listObjects"),
+		"transaction.begin" | "transaction.commit" | "transaction.rollback" => Some("transaction"),
 		"query.execute" | "query.getState" => Some("query.execute"),
 		"query.cancel" => Some("query.cancel"),
 		"result.fetchPage" => Some("result.fetchPage"),
@@ -970,6 +1050,7 @@ fn write_message(output: &mut impl Write, message: &Value) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+	mod transactions;
 	use super::*;
 	use crate::sqlite::test_files::{text, TempDir};
 
@@ -1167,7 +1248,12 @@ mod tests {
 	fn unknown_methods_are_method_not_found_before_and_after_hello() {
 		let mut server = Server::new();
 		for _ in 0..2 {
-			for method in ["runtime.shutdown", "transaction.begin", "query.Execute", ""] {
+			for method in [
+				"runtime.shutdown",
+				"transaction.savepoint",
+				"query.Execute",
+				"",
+			] {
 				let reply = call(&mut server, method, json!({}));
 				assert_eq!(error_kind(&reply), "METHOD_NOT_FOUND", "{method:?}");
 				assert_eq!(reply.exit, None);
@@ -1206,8 +1292,9 @@ mod tests {
 
 	/// The feature a method needs, as `required_feature` maps it. The contract's §3 list is what a
 	/// client reads, so this is the list the test unlocks method by method.
-	const FEATURES: [&str; 8] = [
+	const FEATURES: [&str; 9] = [
 		"sqlite",
+		"transaction",
 		"metadata.listObjects",
 		"query.execute",
 		"query.explain",

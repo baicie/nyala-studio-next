@@ -64,6 +64,12 @@ Status Bar: Active Profile/DB/Schema · READ ONLY · Query State · Elapsed
 - 编辑器状态 `unbound/ready/running/cancel-requested/error/closed`，与执行任务终态分别维护。
 - 查询错误对应行/列与错误区间（后端若没有精确区间，不伪造高亮范围）。
 
+### 只读事务
+
+在已绑定的只读查询标签中，使用编辑器标题菜单或命令面板的 **Nyala: Begin Transaction**。状态区显示所有者和连接，使用同一会话的其他查询标签暂停执行。切换到其他连接上的标签不影响事务。只有原标签可使用 **Nyala: Commit Transaction** 或 **Nyala: Rollback Transaction**。事务内的查询执行失败时只保留回滚。
+
+读取中断时，先从连接树重新连接，再用 **Nyala: Change Query Connection** 选择新会话。若提示提交或回滚结果未知，先核实数据库状态，使用 **Nyala: Acknowledge Transaction Outcome** 确认已知悉，再重连并重新绑定。确认提示不会重发请求。详见 [ADR 0014](../../adr/0014-transaction-ownership.md)。
+
 ## Results
 
 - 底部面板默认只固定 `SQL Results` 和 `Output`，前者排第一。用户可通过原生右键菜单恢复其他面板。升级保留手动调整的顺序和窗口布局。

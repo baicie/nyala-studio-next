@@ -32,6 +32,10 @@ export const NYALA_EXPLAIN_COMMAND_ID = 'nyala.query.explain';
 export const NYALA_EXECUTE_COMMAND_ID = 'nyala.query.execute';
 export const NYALA_EXECUTE_SELECTION_COMMAND_ID = 'nyala.query.executeSelection';
 export const NYALA_EXECUTE_SCRIPT_COMMAND_ID = 'nyala.query.executeScript';
+export const NYALA_BEGIN_TRANSACTION_COMMAND_ID = 'nyala.query.beginTransaction';
+export const NYALA_COMMIT_TRANSACTION_COMMAND_ID = 'nyala.query.commitTransaction';
+export const NYALA_ROLLBACK_TRANSACTION_COMMAND_ID = 'nyala.query.rollbackTransaction';
+export const NYALA_ACKNOWLEDGE_TRANSACTION_COMMAND_ID = 'nyala.query.acknowledgeTransaction';
 
 registerSingleton(INyalaQueryExecutionService, NyalaQueryExecutionService, InstantiationType.Delayed);
 
@@ -192,6 +196,7 @@ class NyalaExecuteScriptAction extends Action2 {
 }
 
 const canExplain = new RawContextKey<boolean>('nyala.canExplain', false);
+const transactionState = new RawContextKey<string>('nyala.transactionState', '');
 
 class NyalaExplainContext extends Disposable {
 	static readonly ID = 'workbench.contrib.nyalaExplainContext';
@@ -203,11 +208,15 @@ class NyalaExplainContext extends Disposable {
 	) {
 		super();
 		const enabled = canExplain.bindTo(keys);
+		const transaction = transactionState.bindTo(keys);
 		const binding = this._register(new MutableDisposable<IDisposable>());
 		const sync = () => {
 			const input = editors.activeEditor;
 			const context = input instanceof NyalaQueryEditorInput ? input.getContext() : undefined;
-			const update = () => enabled.set(!!context && supportsExplain(context.binding?.driver, queries.runtimeState) && context.canExecute(queries.runtimeState));
+			const update = () => {
+				enabled.set(!!context && !context.transaction && supportsExplain(context.binding?.driver, queries.runtimeState) && context.canExecute(queries.runtimeState));
+				transaction.set(context && (context.transactionIssue || (queries.runtimeState.supportsTransactions && context.readOnly && context.binding)) ? context.transactionState : '');
+			};
 			binding.value = context?.onDidChangeBinding(update);
 			update();
 		};
@@ -217,6 +226,44 @@ class NyalaExplainContext extends Disposable {
 }
 
 registerWorkbenchContribution2(NyalaExplainContext.ID, NyalaExplainContext, WorkbenchPhase.AfterRestored);
+
+for (const [action, id, title, when, order] of [
+	['begin', NYALA_BEGIN_TRANSACTION_COMMAND_ID, localize2('nyala.tx.begin', "Nyala: Begin Transaction"), transactionState.isEqualTo('idle'), 1],
+	['commit', NYALA_COMMIT_TRANSACTION_COMMAND_ID, localize2('nyala.tx.commit', "Nyala: Commit Transaction"), transactionState.isEqualTo('active'), 2],
+	['rollback', NYALA_ROLLBACK_TRANSACTION_COMMAND_ID, localize2('nyala.tx.rollback', "Nyala: Rollback Transaction"), ContextKeyExpr.or(transactionState.isEqualTo('active'), transactionState.isEqualTo('rollback-only')), 3],
+	['acknowledge', NYALA_ACKNOWLEDGE_TRANSACTION_COMMAND_ID, localize2('nyala.tx.ack', "Nyala: Acknowledge Transaction Outcome"), transactionState.isEqualTo('unknown'), 4],
+] as const) {
+	registerAction2(class extends Action2 {
+		constructor() {
+			super({
+				id, title, f1: true,
+				menu: { id: MenuId.EditorTitle, group: '2_transactions', order, when: ContextKeyExpr.and(ContextKeyExpr.equals('resourceScheme', NYALA_QUERY_SCHEME), when) },
+			});
+		}
+
+		override async run(accessor: ServicesAccessor): Promise<void> {
+			const input = accessor.get(IEditorService).activeEditor;
+			const notifications = accessor.get(INotificationService);
+			if (!(input instanceof NyalaQueryEditorInput)) {
+				notifications.info(localize('nyala.tx.noQuery', "Open a Nyala query tab first."));
+				return;
+			}
+			const context = input.getContext();
+			if (action === 'acknowledge') {
+				if (context.transactionState === 'unknown') {
+					context.acknowledgeTransaction();
+					notifications.info(localize('nyala.tx.acknowledged', "Outcome acknowledged. Reconnect, then use Nyala: Change Query Connection."));
+				}
+				return;
+			}
+			const transactions = accessor.get(INyalaQueryContextService).transactions;
+			const message = await transactions.run(context, action, input.getName(), accessor.get(INyalaQueryExecutionService).executions);
+			if (message) {
+				notifications.warn(message);
+			}
+		}
+	});
+}
 
 registerAction2(class extends Action2 {
 	constructor() {

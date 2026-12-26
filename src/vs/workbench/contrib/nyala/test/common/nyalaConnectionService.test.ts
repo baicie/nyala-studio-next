@@ -430,6 +430,27 @@ suite('Nyala connection service', () => {
 		assert.ok(state.error && hasKey(state.error, { data: true }) && state.error.data.kind === 'INVALID_PARAMS');
 	});
 
+	test('pinned sessions reject manual disconnect, reconnect and metadata until the transaction releases them', async () => {
+		const profileId = await addProfile();
+		await service.connect(profileId);
+		const handle = stateOf(profileId).handle!;
+		const calls = bridge.calls.length;
+		const listener = store.add(service.onWillAccessSession(event => {
+			if (event.profileId === profileId) {
+				event.veto();
+			}
+		}));
+		await service.disconnect(profileId);
+		await service.connect(profileId);
+		await service.refresh(profileId);
+		await assert.rejects(service.listObjects(handle, ['table']));
+		await assert.rejects(service.describe(handle, { name: 'books' }));
+		assert.deepStrictEqual([stateOf(profileId).handle, bridge.calls.length], [handle, calls]);
+		listener.dispose();
+		service.reportConnectionLoss(handle, 'transaction');
+		assert.deepStrictEqual([stateOf(profileId).status, service.catalog(profileId), bridge.commands(calls)], ['lost', undefined, [NyalaRuntimeCommand.CloseConnection]]);
+	});
+
 	test('disconnect closes the session and clears the catalog', async () => {
 		const profileId = await addProfile();
 		await service.connect(profileId);

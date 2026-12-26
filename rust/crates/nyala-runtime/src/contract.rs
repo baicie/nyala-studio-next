@@ -18,7 +18,7 @@ pub struct ErrorKindSpec {
 }
 
 /// Request methods of the v1 catalog (`nyala/rpc/README.md` section 4), in contract order.
-pub const REQUEST_METHODS: [&str; 14] = [
+pub const REQUEST_METHODS: [&str; 17] = [
 	"runtime.hello",
 	"runtime.health",
 	"connection.test",
@@ -33,6 +33,9 @@ pub const REQUEST_METHODS: [&str; 14] = [
 	"result.fetchPage",
 	"result.export",
 	"result.release",
+	"transaction.begin",
+	"transaction.commit",
+	"transaction.rollback",
 ];
 
 /// Notification methods of the v1 catalog. v1 defines none in the client-to-runtime direction.

@@ -7,7 +7,7 @@
 // node --experimental-strip-types scripts/nyala/smoke-mysql.ts --fixture <dir> [--app <Nyala Studio.app>] [--port <cdp port>] [--evidence <new dir>]
 
 import {
-	api, check, complete, connectionRow, execute, executeCurrent, expand, expectResult, explain, exportResults,
+	api, cancelRead, check, complete, connectionRow, execute, executeCurrent, expand, expectResult, explain, exportResults,
 	focusEditor, modifier, networkSmoke, pickTreeAction, replaceEditorText, selectConnection, texts, TREE_ROW, until,
 	type ISmokeConnection, type ISmokeContext, type ISmokeExecution
 } from './smoke-sql.ts';
@@ -123,10 +123,7 @@ await run(async (page, a, b) => {
 		await readMarker(tab);
 	});
 	await step('Cancel a running MySQL statement and query again', async () => {
-		await replaceEditorText(page, 'SELECT SLEEP(20);');
-		await page.keyboard.press(`${modifier}+Enter`);
-		await page.getByRole('button', { name: 'Cancel Query', exact: true }).click({ timeout: 7_000 });
-		await until('confirmed cancellation', async () => (await execution()).state === 'cancelled', 10_000);
+		await cancelRead(page, tab, true);
 		await readMarker(tab);
 	});
 	await step('Disconnect and reconnect B without replaying the last statement', async () => {

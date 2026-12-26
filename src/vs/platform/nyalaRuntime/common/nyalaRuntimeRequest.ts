@@ -8,8 +8,8 @@
 // schemas before it becomes a runtime request, and results the renderer receives are checked
 // against the same generated contract. Nothing here reads a database or a file.
 
-import { INyalaConnectionTestParams, INyalaConnectionTestParamsMysql, INyalaConnectionTestParamsPostgresql, INyalaConnectionTestParamsSqlite, INyalaQueryExecuteParams, INyalaResultExportParams } from './nyalaRuntimeContract.generated.js';
-import { INyalaRuntimeErrorObject } from './nyalaRuntimeProtocol.js';
+import { INyalaConnectionTestParams, INyalaConnectionTestParamsMysql, INyalaConnectionTestParamsPostgresql, INyalaConnectionTestParamsSqlite, INyalaQueryExecuteParams, INyalaResultExportParams, INyalaTransactionBeginParams, INyalaTransactionCommitParams } from './nyalaRuntimeContract.generated.js';
+import { INyalaRuntimeErrorObject, isNyalaRequestId } from './nyalaRuntimeProtocol.js';
 
 /** A request the runtime would refuse, raised before it is sent. */
 export class NyalaRequestError extends Error {
@@ -218,27 +218,46 @@ export function describeParams(params: unknown): { sessionId: string; sessionGen
 	};
 }
 
+function transactionOwner(params: Record<string, unknown>): INyalaTransactionBeginParams {
+	if (!isNyalaRequestId(params.ownerId) || !isNyalaRequestId(params.sessionId)) {
+		fail('invalid transaction owner or session');
+	}
+	return { ...sessionRef(params), ownerId: params.ownerId };
+}
+
+function transactionRef(params: Record<string, unknown>): INyalaTransactionCommitParams {
+	if (!isNyalaRequestId(params.transactionId)) {
+		fail('a valid transaction id is required');
+	}
+	return { ...transactionOwner(params), transactionId: params.transactionId };
+}
+
+/** Commit and rollback have identical ownership requirements. Never accept SQL or control options. */
+export function transactionParams(params: unknown, action: 'begin' | 'finish'): INyalaTransactionBeginParams | INyalaTransactionCommitParams {
+	if (!isRecord(params) || Object.keys(params).some(key => !['sessionId', 'sessionGeneration', 'ownerId'].includes(key) && !(action === 'finish' && key === 'transactionId'))) {
+		fail('invalid transaction parameters');
+	}
+	return action === 'begin' ? transactionOwner(params) : transactionRef(params);
+}
+
 /** The declared v1 modes of `query.execute`; `statement` and `selection` run one statement each. */
 export type NyalaExecuteMode = INyalaQueryExecuteParams['mode'];
 
-export interface INyalaExecuteRequest {
-	readonly sessionId: string;
-	readonly sessionGeneration: number;
-	readonly sql: string;
-	readonly mode: NyalaExecuteMode;
-	readonly timeoutMs: number;
-	readonly maxInitialRows: number;
-}
+export type INyalaExecuteRequest = Omit<INyalaQueryExecuteParams, 'cancelTokenId'>;
 
 /** Largest SQL text the bridge forwards: the frame limit is 8 MiB, this leaves room for the envelope. */
 export const MAX_SQL_BYTES = 1024 * 1024;
 
-/** `query.execute` parameters. Every field is required by the v1 schema; the bridge adds none. */
+/** Never drop a partial transaction reference and accidentally dispatch a standalone query. */
 export function executeParams(params: unknown): INyalaExecuteRequest {
 	if (!isRecord(params)) {
 		fail('parameters must be an object');
 	}
-	const session = sessionRef(params);
+	const transactional = Object.hasOwn(params, 'ownerId') || Object.hasOwn(params, 'transactionId');
+	const session = transactional ? transactionRef(params) : sessionRef(params);
+	if (transactional && params.mode !== 'statement' && params.mode !== 'selection') {
+		fail('manual transactions accept only single queries');
+	}
 	const sql = params.sql;
 	if (typeof sql !== 'string' || sql.trim().length === 0) {
 		fail('sql must be a non-empty string');

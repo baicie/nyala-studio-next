@@ -45,6 +45,7 @@ export interface INyalaExecutionSnapshot {
 	readonly sessionId: string;
 	readonly sessionGeneration: number;
 	readonly runtimeGeneration: number;
+	readonly transactionId?: string;
 	readonly sql: string;
 	readonly mode: NyalaExecuteMode;
 	readonly exportable?: boolean;

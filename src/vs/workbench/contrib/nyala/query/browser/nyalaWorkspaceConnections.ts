@@ -52,6 +52,9 @@ export class NyalaWorkspaceConnections extends Disposable implements IWorkbenchC
 		}).then(() => {
 			if (!this._store.isDisposed) {
 				this.restore(queriesAtStartup);
+				// Remove the prior saved binding when BEGIN reserves its session, even
+				// if the window never reaches its normal shutdown save.
+				this._register(queries.transactions.onDidReserve(() => this.save()));
 				this._register(storage.onWillSaveState(() => this.save()));
 			}
 		});
@@ -71,7 +74,7 @@ export class NyalaWorkspaceConnections extends Disposable implements IWorkbenchC
 	private save(): void {
 		const profiles = new Set<string>();
 		for (const row of this.connections.connections) {
-			if (row.status === 'connected' && row.handle) {
+			if (row.status === 'connected' && row.handle && this.queries.transactions.canRestore(row.handle)) {
 				profiles.add(row.profile.profileId);
 			}
 		}
@@ -81,7 +84,7 @@ export class NyalaWorkspaceConnections extends Disposable implements IWorkbenchC
 		}
 		const bindings: Record<string, string> = {};
 		for (const [key, query] of this.openQueries()) {
-			if (query.profileId && profiles.has(query.profileId) && query.isBindingCurrent(this.connections.runtimeState)) {
+			if (!query.transaction && !query.transactionIssue && query.profileId && profiles.has(query.profileId) && query.isBindingCurrent(this.connections.runtimeState)) {
 				bindings[key] = query.profileId;
 			}
 		}

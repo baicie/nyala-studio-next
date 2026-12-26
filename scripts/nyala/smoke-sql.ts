@@ -11,6 +11,7 @@ import { release, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { chromium, type Browser, type Page } from 'playwright-core';
+import { startCommitFault } from './commit-fault.ts';
 
 const root = resolve(import.meta.dirname, '..', '..');
 export const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
@@ -41,6 +42,8 @@ export interface ISmokeContext {
 	readonly profileId?: string;
 	readonly connectionName?: string;
 	readonly canExecute: boolean;
+	readonly transactionState: string;
+	readonly transactionId?: string;
 }
 
 export interface ISmokeConnection {
@@ -411,13 +414,48 @@ export async function exportResults(page: Page, tab: ISmokeContext, evidenceDir:
 	await firstPage();
 }
 
+async function startLongRead(page: Page, tab: ISmokeContext, mysql: boolean): Promise<ISmokeExecution> {
+	const sql = mysql ? 'SELECT SLEEP(20);' : 'SELECT 1 FROM pg_sleep(20);';
+	const record = () => api<ISmokeExecution | undefined>(page, 'execution', [tab.queryId]);
+	const prior = await record();
+	await replaceEditorText(page, sql);
+	await page.keyboard.press(`${modifier}+Enter`);
+	// The toolbar is rebuilt as the request goes from queued to running.
+	return until('the new read to start', async () => {
+		const next = await record();
+		return next && next.sql === sql && next.requestId !== prior?.requestId && next.state === 'running' && next;
+	}, 8_000);
+}
+
+export async function cancelRead(page: Page, tab: ISmokeContext, mysql: boolean): Promise<void> {
+	const pending = await startLongRead(page, tab, mysql);
+	await page.getByRole('button', { name: 'Cancel Query', exact: true }).click({ timeout: 7_000 });
+	await until('confirmed cancellation of the same read', async () => {
+		const current = await api<ISmokeExecution>(page, 'execution', [tab.queryId]);
+		return current.requestId === pending.requestId && current.state === 'cancelled';
+	}, 10_000);
+}
+
+export async function transactionCommand(page: Page, tab: ISmokeContext, command: 'Begin' | 'Commit' | 'Rollback', expected = command === 'Begin' ? 'active' : 'idle'): Promise<ISmokeContext> {
+	await runCommand(page, `Nyala: ${command} Transaction`);
+	const context = await until(`transaction state ${expected}`, async () =>
+		(await api<ISmokeContext[]>(page, 'contexts')).find(c => c.queryId === tab.queryId && c.transactionState === expected), 15_000);
+	if (expected === 'active') {
+		check(context.transactionId && context.profileId === tab.profileId && context.canExecute, 'Transaction has no valid owner');
+		await page.locator('.nyala-query-transaction[data-state="active"]').first().waitFor({ state: 'visible', timeout: 5_000 });
+	} else {
+		check(!context.transactionId, 'An ended transaction is still attached');
+	}
+	return context;
+}
+
 // Both network suites use disposable loopback fixtures and identical login, leakage and shutdown checks.
 // Only the login fields receive fixture credentials. Keep them out of reports and diagnostic output.
 export function networkSmoke(driver: 'PostgreSQL' | 'MySQL', entry: string) {
 	const mysql = driver === 'MySQL';
 	const kind = mysql ? 'mysql' : 'pg';
 	const { values } = parseArgs({ options: {
-		fixture: { type: 'string' }, app: { type: 'string' }, port: { type: 'string' }, evidence: { type: 'string' }
+		transactions: { type: 'boolean' }, fixture: { type: 'string' }, app: { type: 'string' }, port: { type: 'string' }, evidence: { type: 'string' }
 	} });
 	check(values.fixture, `Supply --fixture <directory created by ${kind}-fixture.sh>`);
 	check(!process.env['DEBUG'] && !process.env['PWDEBUG'], 'Disable debug tracing before running a password smoke');
@@ -470,15 +508,18 @@ export function networkSmoke(driver: 'PostgreSQL' | 'MySQL', entry: string) {
 		}
 	}
 
+	let fault: Awaited<ReturnType<typeof startCommitFault>> | undefined;
+
 	async function login(page: Page, suffix: 'a' | 'b', mode: 'wrong' | 'verified' | 'local'): Promise<ISmokeConnection> {
 		const before = await api<ISmokeConnection[]>(page, 'connections');
 		await runCommand(page, `Nyala: Add ${driver} Connection`);
 		const title = (field: string) => page.locator('.quick-input-widget .quick-input-title')
 			.filter({ hasText: `${driver}: ${field}` }).waitFor({ state: 'visible', timeout: 10_000 });
+		const loginPort = suffix === 'b' && fault ? fault.port : dbPort;
 		const database = 'nyala_' + suffix;
 		const user = 'nyala_reader_' + suffix;
 		const input = page.locator(QUICK_INPUT);
-		for (const [field, value] of [['Host', '127.0.0.1'], ['Port', dbPort], ['Database', database], ['User', user]]) {
+		for (const [field, value] of [['Host', '127.0.0.1'], ['Port', loginPort], ['Database', database], ['User', user]]) {
 			await title(field);
 			await input.fill(value);
 			await page.keyboard.press('Enter');
@@ -491,7 +532,7 @@ export function networkSmoke(driver: 'PostgreSQL' | 'MySQL', entry: string) {
 		await secret.fill(mode === 'wrong' ? credentials.invalid : credentials[suffix]);
 		await page.keyboard.press('Enter');
 		await input.waitFor({ state: 'hidden', timeout: 5_000 });
-		const label = `${database} @ 127.0.0.1:${dbPort} (${user})`;
+		const label = `${database} @ 127.0.0.1:${loginPort} (${user})`;
 		return until(`${driver} ${mode} login`, async () => (await api<ISmokeConnection[]>(page, 'connections')).find(c =>
 			c.displayName === label && c.status === (mode === 'local' ? 'connected' : 'error') &&
 			(mode !== 'verified' || !before.some(previous => previous.profileId === c.profileId))));
@@ -512,6 +553,9 @@ export function networkSmoke(driver: 'PostgreSQL' | 'MySQL', entry: string) {
 			return { a, b: await login(page, 'b', 'local') };
 		});
 		await exercise(page, a, b);
+		if (fault) {
+			await exerciseTransactions(page, a, b, fault);
+		}
 		await step(`Reject a ${mysql ? 'private CA' : 'self-signed server'} with verify-full and keep both local sessions`, async () => {
 			const tls = await login(page, 'a', 'verified');
 			// Both modes have the same display name and different TLS descriptions.
@@ -535,6 +579,94 @@ export function networkSmoke(driver: 'PostgreSQL' | 'MySQL', entry: string) {
 				}
 				await until('closed SQL tab', async () => (await tabs.count()) === remaining, 5_000);
 			}
+		});
+	}
+
+	async function exerciseTransactions(page: Page, a: ISmokeConnection, b: ISmokeConnection, fault: Awaited<ReturnType<typeof startCommitFault>>): Promise<void> {
+		const contexts = () => api<ISmokeContext[]>(page, 'contexts');
+		const connections = () => api<ISmokeConnection[]>(page, 'connections');
+		const tab = (await contexts()).find(c => c.profileId === b.profileId && c.canExecute);
+		check(tab, 'Expected the original tab on B');
+		const marker = async () => {
+			await execute(page, tab, 'SELECT label FROM source_marker;');
+			await expectResult(page, 'label', 'B');
+		};
+		await step('Bind a transaction to one tab, block a sibling on B and leave A independent', async () => {
+			await pickTreeAction(page, b.displayName, 'New Query');
+			const sibling = await until('a second tab on B', async () => (await contexts()).find(c => c.profileId === b.profileId && c.queryId !== tab.queryId && c.canExecute));
+			const owner = await transactionCommand(page, sibling, 'Begin');
+			const rows = await contexts();
+			check(rows.some(c => c.queryId === tab.queryId && c.transactionState === 'blocked' && !c.canExecute && !c.transactionId), 'B is not reserved for its owner');
+			check(rows.some(c => c.profileId === a.profileId && c.canExecute), 'A was blocked by B');
+			await transactionCommand(page, sibling, 'Rollback');
+			const next = await transactionCommand(page, sibling, 'Begin');
+			check(next.transactionId !== owner.transactionId, 'Transaction id was reused');
+			await focusEditor(page);
+			await page.keyboard.press(`${modifier}+w`);
+			await until('owner close releases B', async () => {
+				const remaining = await contexts();
+				return remaining.length === 2 && remaining.some(c => c.queryId === tab.queryId && c.transactionState === 'idle' && c.canExecute);
+			});
+			await page.locator('.part.editor .tab .label-name').filter({ hasText: /^Query 1$/ }).click();
+		});
+		await step('Commit the same transaction after two reads, then explicitly roll back a failed query', async () => {
+			const tx = await transactionCommand(page, tab, 'Begin');
+			await marker();
+			await marker();
+			check((await contexts()).some(c => c.queryId === tab.queryId && c.transactionId === tx.transactionId), 'Transaction changed between reads');
+			await transactionCommand(page, tab, 'Commit');
+			await transactionCommand(page, tab, 'Begin');
+			await execute(page, tab, 'SELECT * FROM restricted_marker;', /permission|privilege/i);
+			await until('rollback-only on query error', async () => (await contexts()).some(c => c.queryId === tab.queryId && c.transactionState === 'rollback-only' && !c.canExecute));
+			await transactionCommand(page, tab, 'Rollback');
+			await marker();
+		});
+		const record = () => api<ISmokeExecution | undefined>(page, 'execution', [tab.queryId]);
+		const assertLost = async () => {
+			await until('isolated lost B', async () => (await connections()).some(c => c.profileId === b.profileId && c.status === 'lost'));
+			check((await connections()).some(c => c.profileId === a.profileId && c.status === 'connected'), 'Failure affected A');
+		};
+		const reconnect = async (prior: ISmokeExecution | undefined) => {
+			await pickTreeAction(page, b.displayName, 'Connect');
+			await until('new session for B', async () => (await connections()).some(c => c.profileId === b.profileId && c.status === 'connected'));
+			await selectConnection(page, b.displayName);
+			await until('original tab rebound with no transaction', async () => (await contexts()).some(c =>
+				c.queryId === tab.queryId && c.profileId === b.profileId && c.canExecute && c.transactionState === 'idle' && !c.transactionId));
+			const latest = await record();
+			check(!latest || latest.requestId === prior?.requestId, 'Last query replayed on reconnect');
+			await marker();
+		};
+		await step('Cancel a transactional read, require rollback and reuse the same connection', async () => {
+			await transactionCommand(page, tab, 'Begin');
+			await cancelRead(page, tab, mysql);
+			await until('rollback-only on cancellation', async () => (await contexts()).some(c => c.queryId === tab.queryId && c.transactionState === 'rollback-only' && !c.canExecute));
+			await transactionCommand(page, tab, 'Rollback');
+			await marker();
+		});
+		await step('Lose an open transaction during a read and recover on a fresh session only', async () => {
+			await transactionCommand(page, tab, 'Begin');
+			await marker();
+			const pending = await startLongRead(page, tab, mysql);
+			fault.disconnect();
+			await assertLost();
+			await until('transaction lost', async () => (await contexts()).some(c =>
+				c.queryId === tab.queryId && c.transactionState === 'lost' && !c.canExecute && !c.transactionId));
+			await reconnect(pending);
+		});
+		await step('Drop a real COMMIT acknowledgement, display unknown, confirm and rebind without replay', async () => {
+			await transactionCommand(page, tab, 'Begin');
+			await marker();
+			const prior = await record();
+			fault.arm();
+			const uncertain = await transactionCommand(page, tab, 'Commit', 'unknown');
+			check(fault.acknowledged && fault.commits === 1 && !uncertain.canExecute, 'Expected a dropped server COMMIT acknowledgement');
+			await page.locator('.nyala-query-transaction[data-state="unknown"]').first().waitFor({ state: 'visible', timeout: 5_000 });
+			check(/Commit outcome unknown/i.test((await texts(page, '.nyala-query-status-detail')).join(' ')), 'Missing commit warning');
+			await assertLost();
+			await runCommand(page, 'Nyala: Acknowledge Transaction Outcome');
+			await until('explicit acknowledgement', async () => (await contexts()).some(c => c.queryId === tab.queryId && c.transactionState !== 'unknown' && !c.canExecute));
+			await reconnect(prior);
+			check(fault.commits === 1, 'The original COMMIT was replayed');
 		});
 	}
 
@@ -571,9 +703,14 @@ export function networkSmoke(driver: 'PostgreSQL' | 'MySQL', entry: string) {
 	async function run(exercise: Exercise): Promise<void> {
 		let failed = false;
 		try {
+			if (values.transactions) {
+				fault = await startCommitFault(mysql, Number(dbPort));
+			}
 			await main(exercise);
 		} catch {
 			failed = true;
+		} finally {
+			fault?.close();
 		}
 		try {
 			await step('Scan logs and profile files for plaintext fixture credentials', scan);

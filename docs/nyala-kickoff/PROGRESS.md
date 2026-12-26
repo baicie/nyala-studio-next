@@ -1,5 +1,14 @@
 # Nyala Studio · 项目进度快照
 
+## 2026-12-26 · P4.2 N-402 手动只读事务
+
+[ADR 0014](../adr/0014-transaction-ownership.md) 和[测试矩阵](docs/15-testing-performance.md#只读事务与断线恢复)。SQLite、PostgreSQL 和 MySQL 的事务绑定原查询标签和物理连接。执行失败或取消后只允许回滚。失联后隔离会话，结果未知时要核实并确认，重连不重发命令。
+
+- **PASS**　Rust 工作区 205 项，另显式运行 MySQL 8.4.13 与 PostgreSQL 17.10 真库测试共 16 项。格式、Clippy、调试与发布构建、三库并行事务和旧客户端兼容性通过。
+- **PASS**　Nyala Node 308 项、Chromium 362 项。相关类型检查、33 个 TS 文件的 oxlint、桌面脚本类型检查、ShellCheck、RPC 1.5 合同及生成物、产品配置通过。
+- **PASS**　macOS arm64 开发版 SQLite 32/32，两个网络驱动各 22/22。PostgreSQL 一轮取消确认超时，脚本改为先等待本次查询进入运行态，并增加事务内取消后回滚检查。两种网络库均实测读取断线和丢失服务端 COMMIT 成功回执。安装版证据按打包提交另存。
+- **NOT RUN**　受本机内存限制未跑整仓类型检查。其他平台、生产网络和写事务不在本轮验收范围。
+
 ## 2026-12-26 · P4.1 MySQL 查询工具
 
 本机分支 `feat/mysql-tools` 基于 `61c6e2c9ccc`。本轮扩展 N-401，事务和历史另行验收。使用 [MySQL 查询工具](../adr/0013-mysql-query-tools.md) 时，可在表名前缀或别名点号后触发建议，运行 `Nyala: Explain Query` 查看估算计划，执行普通查询后导出 CSV 或 JSON。详见[操作说明](docs/06-ui-ux.md#mysql-只读预览)和[测试矩阵](docs/15-testing-performance.md#mysql-只读预览验收)。

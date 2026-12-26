@@ -33,7 +33,7 @@ const readJson = path => JSON.parse(readFileSync(path, 'utf8'));
 const KEYWORDS = new Set([
 	'$schema', '$id', '$defs', '$ref', 'title', 'description', 'oneOf', 'type', 'const', 'enum',
 	'minLength', 'maxLength', 'pattern', 'minimum', 'maximum', 'minItems', 'maxItems', 'uniqueItems', 'items',
-	'minProperties', 'maxProperties', 'required', 'properties', 'additionalProperties',
+	'minProperties', 'maxProperties', 'required', 'dependentRequired', 'properties', 'additionalProperties',
 ]);
 
 function assertSupported(node, path) {

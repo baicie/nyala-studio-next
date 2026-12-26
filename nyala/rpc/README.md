@@ -1,6 +1,6 @@
-# Nyala RPC 合同 v1.4（stdio · Length-prefixed JSON）
+# Nyala RPC 合同 v1.5（stdio · Length-prefixed JSON）
 
-> 状态：**Draft for review** · 协议版本 `1.4` · 更新日期 2026-12-26
+> 状态：**Draft for review** · 协议版本 `1.5` · 更新日期 2026-12-26
 > 上位设计：[08-ipc-contract.md](../../docs/nyala-kickoff/docs/08-ipc-contract.md)、[07-sql-runtime.md](../../docs/nyala-kickoff/docs/07-sql-runtime.md)
 > 本目录是 P1 的**可执行**合同：`v1/` 下的 envelope schema、错误码表和一致性样例必须与 Rust Runtime 同步演进，不得由实现单方面漂移。
 
@@ -35,7 +35,7 @@
 成功响应：
 
 ```json
-{"jsonrpc":"2.0","id":"rq_001","result":{"protocolMajor":1,"protocolMinor":4,"runtimeBuild":"0.1.0","features":["sqlite"],"limits":{"frameMaxBytes":8388608,"maxInitialRows":200,"maxPageRows":1000,"maxResultTtlSecs":300,"maxConcurrentExecutions":4}}}
+{"jsonrpc":"2.0","id":"rq_001","result":{"protocolMajor":1,"protocolMinor":5,"runtimeBuild":"0.1.0","features":["sqlite"],"limits":{"frameMaxBytes":8388608,"maxInitialRows":200,"maxPageRows":1000,"maxResultTtlSecs":300,"maxConcurrentExecutions":4}}}
 ```
 
 失败响应：
@@ -58,7 +58,7 @@
 
 约定：
 
-- `method` 形如 `<domain>.<verb>`，域名固定为 `runtime`、`connection`、`metadata`、`query`、`result`、`transaction`（v1 未实现 `transaction.*`）。
+- `method` 形如 `<domain>.<verb>`，域名固定为 `runtime`、`connection`、`metadata`、`query`、`result`、`transaction`。
 - `params` 必须是 object（无参数时传 `{}`），不接受按位置传参。
 - 每个请求必须收到且只收到一个响应；未知 `method` 回 `METHOD_NOT_FOUND`。
 - 执行类方法额外返回 `executionId`，状态通过 `query.stateChanged` 通知推进，用 `sequence`（每 execution 单调递增）防乱序。
@@ -69,7 +69,7 @@
 
 - `protocolMajor` 不同：回 `PROTOCOL_MISMATCH`，Runtime 以退出码 2 结束，客户端不得重试同一进程。
 - `protocolMinor` 不同：按 `features` 能力位协商，客户端**不得**调用 `features` 中缺失的方法；未知通知必须静默忽略。
-- `features` 是稳定字符串集合，v1 已知取值：`sqlite`、`postgresql`、`mysql`、`mysql.tools`、“query.explain”、`result.export`、`metadata.listObjects`、`query.execute`、`query.cancel`、`result.fetchPage`、`result.release`。
+- `features` 是稳定字符串集合，v1 已知取值：`sqlite`、`postgresql`、`mysql`、`mysql.tools`、`transaction`、“query.explain”、`result.export`、`metadata.listObjects`、`query.execute`、`query.cancel`、`result.fetchPage`、`result.release`。
 - 新增可选字段属于 minor；改字段语义、删字段、改枚举默认值属于 major（见 §8）。
 
 ### 3.1 PostgreSQL 可选能力
@@ -93,7 +93,15 @@
 
 1.4 新增可选功能位 `mysql.tools`。在 MySQL 连接能力基础上，计划需要同时协商 `mysql.tools` 和 “query.explain”，完整结果导出需要同时协商 `mysql.tools` 和 `result.export`。缺失时拒绝对应操作并返回 PROTOCOL_MISMATCH，原有只读流程不受影响。运行时检查实际会话驱动，不接收客户端提供的驱动覆盖。沿用 §3.2 请求及结果形状。计划使用 MySQL JSON 版本 1，不能导出。补全仅通过已有元数据契约。见 [ADR 0013](../../docs/adr/0013-mysql-query-tools.md)。
 
-## 4. 方法目录（v1.4）
+### 3.4 只读事务
+
+1.5 新增可选功能位 `transaction`。仅在已协商、会话支持且以只读模式打开时使用。旧客户端未协商该能力时不能发送控制请求或事务查询。缺少应答不能视为提交或回滚完成。
+
+- 工作台为所属标签分配不可复用的 ownerId。运行时成功开启后颁发 transactionId。每次控制请求使用新请求 id。客户端到主进程还需 runtimeGeneration 校验，此字段不进入 stdio。会话 id、代际、ownerId 和 transactionId 必须同时匹配，控制指令不可重放。
+- 事务查询仅允许 statement 或 selection，两个可选身份字段同时出现，缺一拒绝。事务独占原物理连接。查询执行期间不能结束事务。执行错误后需要回滚，不能将失败事务当作成功提交。脚本、静态计划与其他标签不能复用该事务。
+- COMMIT 或 ROLLBACK 的最终状态无法确认时用 `UNKNOWN_COMMIT_STATUS`，传输失败同样保守处理。不得自动重试，丢弃原会话。重连取得新代际，不能恢复旧事务。详见 [ADR 0014](../../docs/adr/0014-transaction-ownership.md)。
+
+## 4. 方法目录（v1.5）
 
 | Method | 请求参数 | 结果 | 幂等/语义 |
 |---|---|---|---|
@@ -105,7 +113,10 @@
 | `connection.listSessions` | `{}` | sessions[] | 只读 |
 | `metadata.listObjects` | sessionId、sessionGeneration、schema?、kinds?、cursor?、limit | objects[]、hasMore、nextCursor | cursor 不透明 |
 | `metadata.describe` | sessionId、sessionGeneration、object | columns[] | 只读 |
-| `query.execute` | sessionId、sessionGeneration、sql、mode、timeoutMs、maxInitialRows、cancelTokenId? | executionId、state、sequence | 写语句不自动重试 |
+| `transaction.begin` | sessionId、sessionGeneration、ownerId | transactionId、state=active | 单会话独占 |
+| `transaction.commit` | sessionId、sessionGeneration、ownerId、transactionId | transactionId、state=committed | 仅接受确定的提交确认 |
+| `transaction.rollback` | sessionId、sessionGeneration、ownerId、transactionId | transactionId、state=rolledBack | 仅接受确定的回滚确认 |
+| `query.execute` | sessionId、sessionGeneration、ownerId?、transactionId?、sql、mode、timeoutMs、maxInitialRows、cancelTokenId? | executionId、state、sequence | 写语句不自动重试 |
 | `query.cancel` | executionId、reason? | accepted、state | 幂等；`CancelRequested` ≠ `Cancelled` |
 | `query.getState` | executionId | executionId、state、sequence、resultIds?、error?、elapsedMs? | 丢通知时的补偿读 |
 | `result.fetchPage` | resultId、cursor?、limit | columns[]、rows[][]、hasMore、nextCursor、rowCountEstimate? | 只前进，不回退 |
@@ -161,7 +172,7 @@ Created → Queued → Running → Streaming → Completed
 - `-32700/-32600/-32601/-32602/-32603` 保留给 JSON-RPC 层；领域错误使用 `-32001..-32014`。
 - `message` 面向开发者，可本地化；`safeDetail` 已脱敏，不得含密码、连接串、文件系统路径中的用户名。
 - 仅 `retryable: true` 的错误允许自动重试，且写语句与事务永不自动重放。
-- `executionRollback` 只出现在执行失败且没有交付结果时：`rolled_back` 表示这次执行的所有改动都已撤销（语句从未运行，或语句/脚本未进入任何写入），`unknown` 表示**可能已经有写入提交**，客户端必须按“结果未知”处理而不能当失败重放。v1 没有执行级事务（脚本自己的 `BEGIN`/`COMMIT` 属于客户端），所以带 `RETURNING` 的写语句被行数上限截断、被取消或超时后，SQLite 的提交状态不由 runtime 断言；ADR 0002 后续项 14 记录了这一限制。失败**之前**已有语句成功的脚本同样报 `unknown`：SQLite 按语句自动提交，前面那条已经落库。
+- `executionRollback` 只出现在执行失败且没有交付结果时：`rolled_back` 表示这次执行的所有改动都已撤销（语句从未运行，或语句/脚本未进入任何写入），`unknown` 表示**可能已经有写入提交**，客户端必须按“结果未知”处理而不能当失败重放。独立执行的旧版可写 SQLite 脚本没有执行级事务（脚本自己的 `BEGIN`/`COMMIT` 属于客户端），所以带 `RETURNING` 的写语句被行数上限截断、被取消或超时后，SQLite 的提交状态不由 runtime 断言；ADR 0002 后续项 14 记录了这一限制。失败**之前**已有语句成功的脚本同样报 `unknown`：SQLite 按语句自动提交，前面那条已经落库。
 - 资源限制（默认值可被 hello 覆盖，实现须压测校准）：`frameMaxBytes` 8 MiB、`maxInitialRows` 200、`maxPageRows` 1000、`maxResultTtlSecs` 300、`maxConcurrentExecutions` 4。超限回 `RESOURCE_LIMIT`，不允许静默截断。
 - SQLite 只读游标使用既有 v1 字段。初始行数限制预读，首个请求不传游标或传 null，后续原样回传上一页的 `nextCursor`。总数未知时省略估计。句柄就绪后发生的错误由取数请求返回。停止读取使用 `result.release`，关闭连接使活动游标失效。
 

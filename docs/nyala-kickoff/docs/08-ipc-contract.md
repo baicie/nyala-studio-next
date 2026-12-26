@@ -25,6 +25,8 @@ RPC 1.3 增加可选 mysql 能力及 connection.test / connection.open 的独立
 
 RPC 1.4 增加可选 `mysql.tools`，与 `mysql` 和各自的 `query.explain`、`result.export` 功能位组合使用。两个网络驱动共用原有请求和返回结构。旧运行时只开放原有 MySQL 只读功能，补全复用元数据。见 [ADR 0013](../../adr/0013-mysql-query-tools.md)。
 
+RPC 1.5 新增可选 `transaction`。只读会话协商成功后，开始请求携带 ownerId，后续事务查询及结束请求同时携带 ownerId 和 transactionId。失联且无法确认提交或回滚时返回不可重试的 `UNKNOWN_COMMIT_STATUS`。见 [ADR 0014](../../adr/0014-transaction-ownership.md)。
+
 ## Envelope 示例
 
 ```json
@@ -60,7 +62,7 @@ Fetch Result：
 | Metadata | `metadata.listObjects`, `metadata.describe` | pagination/cancel/permissions |
 | Query | `query.execute`, `query.cancel`, `query.getState` | 状态机、幂等取消 |
 | Result | `result.fetchPage`, `result.release` | typed cells、limits、TTL |
-| Transaction | `transaction.begin/commit/rollback` | 后续版本、物理连接绑定 |
+| Transaction | `transaction.begin/commit/rollback` | 1.5 可选，只读事务绑定原物理连接 |
 
 ## 错误模型
 
@@ -109,6 +111,6 @@ Error taxonomy：`AUTH_FAILED`,`NETWORK_UNREACHABLE`,`TLS_ERROR`,`QUERY_TIMEOUT`
 此前文档 `runtime.hello` 字段、方法目录和 `deadlineMs` 等表述是设计示意。**真正已冻结的可执行合同（实现基线）**：仓库 `nyala/rpc/README.md` 与 `nyala/rpc/v1/nyala-rpc.v1.schema.json`、`error-codes.json`、`conformance.ndjson`（PR #11）。
 
 - 不得直接把此设计里的 `deadlineMs`、`requestId` 等示意扩展当成 schema 已声明的字段；先读合同，例如当前合同以请求 `id`、`timeoutMs`、`sessionGeneration` 为准。
-- `transaction.*` 为后续版本，除非合同发布新能力位，不在 P1 v1.0 默认可用。
+- 未协商 `transaction` 时拒绝事务控制和携带事务身份的查询。旧客户端沿用原有查询流程。
 - 任何字段语义更改先提出合同修订及兼容性 ADR，再做 TS/Rust 双端一致性、负向测试和 conformance；不能为了实现方便偷偷修改 `v1`。
 - [`../examples/`](../examples/) 下的 `rpc-envelope.schema.json`、`rpc-sample.ndjson` 是 v1.0 设计包的历史示例，明确禁用作正式生成源。

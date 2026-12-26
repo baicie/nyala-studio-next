@@ -256,6 +256,11 @@ registerAction2(class extends Action2 {
 			return;
 		}
 
+		const blocked = contextService.transactions.switchBlocked(input.getContext());
+		if (blocked) {
+			notifications.warn(blocked);
+			return;
+		}
 		const profiles = connectionService.connections;
 		if (profiles.length === 0) {
 			notifications.info(localize('nyala.query.noProfiles', 'Add a database connection first.'));

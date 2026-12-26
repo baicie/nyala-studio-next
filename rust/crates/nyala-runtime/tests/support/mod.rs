@@ -197,6 +197,7 @@ const KEYWORDS: &[&str] = &[
 	"minProperties",
 	"maxProperties",
 	"required",
+	"dependentRequired",
 	"properties",
 	"additionalProperties",
 ];
@@ -373,6 +374,20 @@ impl Schema {
 					let required = required.as_str().expect("required names are strings");
 					if !object.contains_key(required) {
 						errors.push(format!("{path}: missing required property \"{required}\""));
+					}
+				}
+				if let Some(dependencies) = schema.get("dependentRequired") {
+					for (name, required) in
+						dependencies.as_object().expect("property dependency map")
+					{
+						if object.contains_key(name) {
+							for other in required.as_array().expect("dependent property names") {
+								let other = other.as_str().expect("dependent property name");
+								if !object.contains_key(other) {
+									errors.push(format!("{path}: {name} requires {other}"));
+								}
+							}
+						}
 					}
 				}
 				let properties = schema.get("properties");

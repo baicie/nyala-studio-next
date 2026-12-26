@@ -13,7 +13,7 @@ import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import type { Page } from 'playwright-core';
 import {
-	api, check, complete, connectionRow, execute, executeCurrent, expand, expectResult, explain, exportResults,
+	api, cancelRead, check, complete, connectionRow, execute, executeCurrent, expand, expectResult, explain, exportResults,
 	focusEditor, modifier, networkSmoke, pickTreeAction, replaceEditorText,
 	selectConnection, texts, TREE_ROW, until, type ISmokeConnection, type ISmokeContext, type ISmokeExecution
 } from './smoke-sql.ts';
@@ -138,10 +138,7 @@ async function exercise(page: Page, a: ISmokeConnection, b: ISmokeConnection): P
 		await readMarker(page, tabB, 'B');
 	});
 	await step('Cancel a running PostgreSQL statement and query again', async () => {
-		await replaceEditorText(page, 'SELECT 1 FROM pg_sleep(20);');
-		await page.keyboard.press(`${modifier}+Enter`);
-		await page.getByRole('button', { name: 'Cancel Query', exact: true }).click({ timeout: 7_000 });
-		await until('confirmed cancellation', async () => (await api<ISmokeExecution>(page, 'execution', [tabB.queryId])).state === 'cancelled', 10_000);
+		await cancelRead(page, tabB, false);
 		await readMarker(page, tabB, 'B');
 	});
 	await step('Interrupt fixture B only and reconnect explicitly without replay', async () => {

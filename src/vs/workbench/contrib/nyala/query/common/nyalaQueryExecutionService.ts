@@ -176,6 +176,7 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 		super();
 
 		this.lastSeenGeneration = this.connectionService.runtimeState.generation;
+		this._register(this.onDidChangeExecution(record => this.contextService.transactions.onExecution(record)));
 		this._register(this.bridge.onDidChangeQueryState(event => this.onQueryState(event)));
 		this._register(this.connectionService.onDidChangeRuntime(state => this.onRuntimeState(state)));
 		this._register(this.contextService.onDidRelease(queryId => this.onQueryReleased(queryId)));
@@ -252,6 +253,18 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 			return { ok: false, message: localize('nyala.query.execute.closed', 'This query tab is no longer open.') };
 		}
 		const runtime = this.contextService.runtimeState;
+		const tx = context.transaction;
+		if (context.transactionIssue) {
+			return { ok: false, message: context.transactionIssue.message };
+		}
+		if (tx && (tx.ownerId !== context.ownerId || tx.state !== 'active' || !tx.transactionId || tx.binding !== context.binding)) {
+			return { ok: false, message: tx.state === 'rollback-only'
+				? localize('nyala.tx.rollbackOnly', "The transaction in {0} can only be rolled back. Use Nyala: Rollback Transaction.", tx.tabName)
+				: localize('nyala.tx.owned', "The transaction in {0} on {1} is using this connection.", tx.tabName, tx.binding.profileName) };
+		}
+		if (tx && (mode === 'script' || mode === 'explain' || countStatements(sql, tx.binding.driver) !== 1)) {
+			return { ok: false, message: localize('nyala.tx.single', "Use Nyala: Execute to run one read-only statement at a time in a transaction.") };
+		}
 		if (context.bindingState === 'switching') {
 			return { ok: false, message: localize('nyala.query.execute.switching', 'This query is switching connections. Wait for the switch to finish.') };
 		}
@@ -282,6 +295,7 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 			sessionId: binding.sessionId,
 			sessionGeneration: binding.sessionGeneration,
 			runtimeGeneration: binding.runtimeGeneration,
+			...(tx ? { transactionId: tx.transactionId } : {}),
 			sql,
 			mode,
 			...(mode !== 'explain' && supportsExport(binding.driver, runtime) ? { exportable: true } : {}),
@@ -317,7 +331,7 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 		// The wait above is the first one, so the target has to be re-checked: a restart or a rebind
 		// during it would otherwise send the request to a session that no longer exists.
 		const current = this.contextService.runtimeState;
-		if (context.isDisposed || context.binding !== binding || !context.canExecute(current) || current.generation !== snapshot.runtimeGeneration) {
+		if (context.isDisposed || context.binding !== binding || context.transaction !== tx || this.contextService.transactions.get(binding) !== tx || !context.canExecute(current) || current.generation !== snapshot.runtimeGeneration) {
 			const error: INyalaRuntimeErrorObject = { code: -32012, message: 'The Nyala runtime is not available', data: { kind: 'RUNTIME_LOST', retryable: true, safeDetail: 'the runtime or the binding changed before the query was sent' } };
 			markNotSent(record, error, Date.now());
 			this._onDidChangeExecution.fire(record);
@@ -329,6 +343,7 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 			answer = await this.bridge.call<{ executionId: string; state: NyalaExecutionState; sequence: number }>(NyalaRuntimeCommand.QueryExecute, {
 				sessionId: snapshot.sessionId,
 				sessionGeneration: snapshot.sessionGeneration,
+				...(tx ? { runtimeGeneration: snapshot.runtimeGeneration, ownerId: tx.ownerId, transactionId: snapshot.transactionId } : {}),
 				sql,
 				mode,
 				timeoutMs: DEFAULT_TIMEOUT_MS,

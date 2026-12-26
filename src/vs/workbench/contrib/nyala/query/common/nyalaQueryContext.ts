@@ -19,9 +19,11 @@
 
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
+import { generateUuid } from '../../../../../base/common/uuid.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
 import { INyalaRuntimeState } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeIpc.js';
 import { NyalaSqlDialect } from './nyalaSqlStatements.js';
+import type { INyalaTransaction, INyalaTransactionIssue, NyalaTransactions } from './nyalaTransactions.js';
 
 /**
  * The session one query tab is allowed to talk to. Captured when the user binds the tab; never
@@ -78,6 +80,39 @@ export class NyalaQueryContext extends Disposable {
 	private _readOnly = true;
 	private _defaultDatabase: string | undefined;
 	private _defaultSchema: string | undefined;
+
+	/** A fresh owner even if the same file or restored query id is opened again. Never persisted. */
+	readonly ownerId = 'tab_' + generateUuid().replaceAll('-', '');
+	private _transaction: INyalaTransaction | undefined;
+	private _transactionIssue: INyalaTransactionIssue | undefined;
+
+	get transaction(): INyalaTransaction | undefined {
+		return this._transaction;
+	}
+
+	get transactionIssue(): INyalaTransactionIssue | undefined {
+		return this._transactionIssue;
+	}
+
+	get transactionState(): INyalaTransaction['state'] | INyalaTransactionIssue['state'] | 'blocked' | 'idle' {
+		if (this._transactionIssue) {
+			return this._transactionIssue.state;
+		}
+		const tx = this._transaction;
+		return !tx ? 'idle' : tx.ownerId === this.ownerId ? tx.state : 'blocked';
+	}
+
+	setTransaction(transaction: INyalaTransaction | undefined, issue?: INyalaTransactionIssue): void {
+		this._transaction = transaction;
+		this._transactionIssue = issue;
+		this._onDidChangeBinding.fire();
+	}
+
+	acknowledgeTransaction(): void {
+		if (this._transactionIssue?.state === 'unknown') {
+			this.setTransaction(undefined);
+		}
+	}
 
 	constructor(readonly queryId: string) {
 		super();
@@ -152,8 +187,10 @@ export class NyalaQueryContext extends Disposable {
 		return this._reason;
 	}
 
-	bind(binding: INyalaQueryBinding, options: INyalaQueryBindingOptions): void {
+	bind(binding: INyalaQueryBinding, options: INyalaQueryBindingOptions, transaction?: INyalaTransaction): void {
 		this._binding = binding;
+		this._transaction = transaction;
+		this._transactionIssue = undefined;
 		this._state = 'idle';
 		this._switchingTo = undefined;
 		this._reason = 'never-bound';
@@ -170,6 +207,7 @@ export class NyalaQueryContext extends Disposable {
 	 */
 	beginSwitch(profileName: string): void {
 		this._binding = undefined;
+		this._transaction = undefined;
 		this._readOnly = true;
 		this._defaultDatabase = undefined;
 		this._defaultSchema = undefined;
@@ -201,6 +239,7 @@ export class NyalaQueryContext extends Disposable {
 			return;
 		}
 		this._binding = undefined;
+		this._transaction = undefined;
 		this._state = 'idle';
 		this._switchingTo = undefined;
 		this._reason = reason;
@@ -227,7 +266,7 @@ export class NyalaQueryContext extends Disposable {
 	 * connection by accident.
 	 */
 	canExecute(runtime: INyalaRuntimeState): boolean {
-		return this.isBindingCurrent(runtime);
+		return this.isBindingCurrent(runtime) && (this.transactionState === 'idle' || this.transactionState === 'active');
 	}
 }
 
@@ -247,6 +286,7 @@ export const INyalaQueryContextService = createDecorator<INyalaQueryContextServi
 
 export interface INyalaQueryContextService {
 	readonly _serviceBrand: undefined;
+	readonly transactions: NyalaTransactions;
 	/** Fires with the query id when its tab is closed; the execution service abandons its runs. */
 	readonly onDidRelease: Event<string>;
 

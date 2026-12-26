@@ -101,9 +101,16 @@ export interface INyalaRuntimeBridge {
 }
 
 export const INyalaConnectionService = createDecorator<INyalaConnectionService>('nyalaConnectionService');
+interface INyalaSessionAccess {
+	readonly profileId: string;
+	readonly action: 'disconnect' | 'metadata' | 'refresh';
+	veto(): void;
+}
+
 export interface INyalaConnectionService {
 	readonly _serviceBrand: undefined;
 	readonly onDidChangeConnections: Event<void>;
+	readonly onWillAccessSession?: Event<INyalaSessionAccess>;
 	readonly onDidChangeRuntime: Event<INyalaRuntimeState>;
 	readonly connections: readonly INyalaConnectionState[];
 	readonly runtimeState: INyalaRuntimeState;
@@ -121,7 +128,7 @@ export interface INyalaConnectionService {
 	connect(profileId: string): Promise<void>;
 	disconnect(profileId: string): Promise<void>;
 	/** Notify the service that the server behind this exact session was lost. */
-	reportConnectionLoss?(handle: INyalaConnectionHandle): void;
+	reportConnectionLoss?(handle: INyalaConnectionHandle, reason?: 'transaction'): void;
 	refresh(profileId: string): Promise<void>;
 	/** The root catalog a connected profile last loaded. */
 	catalog(profileId: string): INyalaCatalog | undefined;
@@ -153,6 +160,8 @@ export class NyalaConnectionService extends Disposable implements INyalaConnecti
 
 	private readonly _onDidChangeConnections = this._register(new Emitter<void>());
 	readonly onDidChangeConnections = this._onDidChangeConnections.event;
+	private readonly _onWillAccessSession = this._register(new Emitter<INyalaSessionAccess>());
+	readonly onWillAccessSession = this._onWillAccessSession.event;
 
 	private readonly _onDidChangeRuntime = this._register(new Emitter<INyalaRuntimeState>());
 	readonly onDidChangeRuntime = this._onDidChangeRuntime.event;
@@ -349,9 +358,15 @@ export class NyalaConnectionService extends Disposable implements INyalaConnecti
 		}
 	}
 
+	private isPinned(profileId: string, action: INyalaSessionAccess['action'] = 'disconnect'): boolean {
+		let vetoed = false;
+		this._onWillAccessSession.fire({ profileId, action, veto: () => { vetoed = true; } });
+		return vetoed;
+	}
+
 	async connect(profileId: string): Promise<void> {
 		const state = this.states.get(profileId);
-		if (!state) {
+		if (!state || this.isPinned(profileId)) {
 			return;
 		}
 		const attempt = this.beginAttempt(profileId);
@@ -477,7 +492,10 @@ export class NyalaConnectionService extends Disposable implements INyalaConnecti
 		});
 	}
 
-	async disconnect(profileId: string): Promise<void> {
+	async disconnect(profileId: string, force = false): Promise<void> {
+		if (!force && this.isPinned(profileId)) {
+			return;
+		}
 		const attempt = this.beginAttempt(profileId);
 		const state = this.states.get(profileId);
 		if (!state) {
@@ -501,10 +519,10 @@ export class NyalaConnectionService extends Disposable implements INyalaConnecti
 		this.update(profileId, { status: 'disconnected', handle: undefined, error: undefined });
 	}
 
-	reportConnectionLoss(handle: INyalaConnectionHandle): void {
+	reportConnectionLoss(handle: INyalaConnectionHandle, reason?: 'transaction'): void {
 		const { profileId } = handle;
 		const state = this.states.get(profileId);
-		if (!state || state.profile.target.driver === 'sqlite' || state.status !== 'connected' || !this.sameHandle(profileId, handle)) {
+		if (!state || (!reason && state.profile.target.driver === 'sqlite') || state.status !== 'connected' || !this.sameHandle(profileId, handle)) {
 			return;
 		}
 		this.beginAttempt(profileId);
@@ -516,19 +534,21 @@ export class NyalaConnectionService extends Disposable implements INyalaConnecti
 		void closing.then(() => this.closingLostSessions.delete(profileId));
 		this.update(profileId, {
 			status: 'lost', handle: undefined,
-			error: { message: localize('nyala.connection.networkLost', "The {0} connection was lost. Reconnect to continue.", networkDriverName(state.profile.target.driver)) },
+			error: { message: reason || state.profile.target.driver === 'sqlite'
+				? localize('nyala.connection.transactionLost', "The transaction session is unavailable. Reconnect to continue.")
+				: localize('nyala.connection.networkLost', "The {0} connection was lost. Reconnect to continue.", networkDriverName(state.profile.target.driver)) },
 		});
 	}
 
 	async refresh(profileId: string): Promise<void> {
 		const state = this.states.get(profileId);
-		if (state?.status !== 'connected' || !state.handle) {
+		if (state?.status !== 'connected' || !state.handle || this.isPinned(profileId, 'refresh')) {
 			return;
 		}
 		const attempt = this.beginAttempt(profileId);
 		const handle = state.handle;
 		const catalog = await this.readCatalog(handle);
-		if (!this.isCurrent(profileId, attempt) || !this.sameHandle(profileId, handle)) {
+		if (!this.isCurrent(profileId, attempt) || !this.sameHandle(profileId, handle) || this.isPinned(profileId, 'metadata')) {
 			return;
 		}
 		if (catalog.ok) {
@@ -613,6 +633,9 @@ export class NyalaConnectionService extends Disposable implements INyalaConnecti
 
 	/** Refuses a handle from an earlier runtime generation before a request is sent at all. */
 	private assertCurrent(handle: INyalaConnectionHandle): void {
+		if (this.isPinned(handle.profileId, 'metadata')) {
+			throw new NyalaRequestError(localize('nyala.connection.transactionMetadata', "Finish the transaction before loading database objects."));
+		}
 		if (this.currentRuntimeState.status !== 'ready' || this.currentRuntimeState.generation !== handle.runtimeGeneration) {
 			throw new NyalaRequestError(localize('nyala.connection.staleGeneration', 'The runtime restarted; this connection must be opened again.'));
 		}

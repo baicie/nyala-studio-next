@@ -162,6 +162,7 @@ suite('Nyala runtime channel', function () {
 			assert.strictEqual(runtimeStateOf(first).supportsPostgreSQL, true);
 			assert.strictEqual(runtimeStateOf(first).supportsMySQL, true);
 			assert.strictEqual(runtimeStateOf(first).supportsMySQLTools, true);
+			assert.strictEqual(runtimeStateOf(first).supportsTransactions, true);
 			assert.strictEqual(runtimeStateOf(first).supportsExplain, true);
 			assert.strictEqual(runtimeStateOf(first).supportsResultExport, true);
 			const stale = await channel.call<INyalaRuntimeCallResult>('window:1', NyalaRuntimeCommand.ResultExport, {
@@ -181,7 +182,7 @@ suite('Nyala runtime channel', function () {
 		const logger = store.add(new TestRuntimeLogger());
 		const channel = new NyalaRuntimeChannel(supervisors, logger);
 
-		for (const command of ['query.explain', 'result.fetchAll', 'transaction.begin', 'runtime.hello']) {
+		for (const command of ['query.explain', 'result.fetchAll', 'transaction.replay', 'runtime.hello']) {
 			await assert.rejects(() => channel.call('window:1', command, {}), /not allowed/, command);
 		}
 	});
@@ -229,12 +230,49 @@ suite('Nyala runtime channel', function () {
 		}
 	});
 
+	test('transaction commands and queries reject a stale window before touching the session', async () => {
+		const channel = new NyalaRuntimeChannel(new FakeSupervisors(), store.add(new TestRuntimeLogger()));
+		const ref = { sessionId: 's_1', sessionGeneration: 1, ownerId: 'tab_1' };
+		const tx = { ...ref, transactionId: 'tx_1' };
+		for (const [command, params] of [
+			[NyalaRuntimeCommand.TransactionBegin, ref],
+			[NyalaRuntimeCommand.TransactionCommit, tx],
+			[NyalaRuntimeCommand.TransactionRollback, tx],
+			[NyalaRuntimeCommand.QueryExecute, { ...tx, mode: 'statement', sql: 'SELECT 1', timeoutMs: 1000, maxInitialRows: 1 }],
+		] as const) {
+			for (const runtimeGeneration of [2, undefined]) {
+				const answer = await channel.call<INyalaRuntimeCallResult>('window:1', command, { ...params, runtimeGeneration });
+				assert.ok(!answer.ok && !answer.sent && answer.error.data.kind === 'INVALID_PARAMS');
+			}
+		}
+	});
+
+	test('only an exact transaction acknowledgement proves commit or rollback', () => {
+		for (const [command, state] of [
+			[NyalaRuntimeCommand.TransactionBegin, 'active'],
+			[NyalaRuntimeCommand.TransactionCommit, 'committed'],
+			[NyalaRuntimeCommand.TransactionRollback, 'rolledBack'],
+		] as const) {
+			const ref = { transactionId: 'tx_1' };
+			assert.strictEqual(checkResultShape(command, { ...ref, state }, ref), undefined);
+			assert.ok(checkResultShape(command, { ...ref, state: 'unknown' }, ref));
+			assert.ok(checkResultShape(command, { transactionId: 'invalid', state }, ref));
+			if (state !== 'active') {
+				assert.ok(checkResultShape(command, { transactionId: 'tx_2', state }, ref));
+			}
+		}
+	});
+
 	test('an old handshake cannot forward PostgreSQL credentials or expose them in an error', async () => {
 		const logger = store.add(new TestRuntimeLogger());
 		const supervisor = store.add(new NyalaRuntimeSupervisor({ label: 'legacy', clientBuild: 'test', supportedFeatures: ['sqlite'], resolveLaunch: async () => launch! }, logger));
 		try {
 			await supervisor.start();
 			const channel = new NyalaRuntimeChannel({ get: () => supervisor }, logger);
+			const begin = await channel.call<INyalaRuntimeCallResult>('window:1', NyalaRuntimeCommand.TransactionBegin, {
+				runtimeGeneration: supervisor.generation, sessionId: 's_1', sessionGeneration: 1, ownerId: 'tab_1',
+			});
+			assert.ok(!begin.ok && !begin.sent && begin.error.data.kind === 'PROTOCOL_MISMATCH');
 			const result = await channel.call<INyalaRuntimeCallResult>('window:1', NyalaRuntimeCommand.TestConnection, {
 				driver: 'postgresql', host: 'db.example', database: 'test', port: 5432, user: 'reader', sslMode: 'verify-full', password: 'private-fixture', readOnly: true,
 			});

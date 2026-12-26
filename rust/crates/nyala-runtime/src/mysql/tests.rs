@@ -167,6 +167,125 @@ fn live_mysql_authentication_and_transaction_boundary() {
 
 #[test]
 #[ignore = "requires NYALA_TEST_MYSQL_FIXTURE"]
+fn live_mysql_manual_snapshot_and_rollback_after_failure() {
+	let db = connect(fixture("a").as_object().unwrap(), true).unwrap();
+	let stop = AtomicU8::new(0);
+	let identity = "SELECT CONNECTION_ID(), label FROM source_marker";
+	let execute = |sql| db.execute_in_transaction(sql, Duration::from_secs(4), &stop);
+	db.begin_transaction().unwrap();
+	assert_eq!(
+		db.begin_transaction().unwrap_err().kind,
+		ErrorKind::InvalidSession
+	);
+	let before = execute(identity);
+	assert_eq!(before.state, State::Completed, "{before:?}");
+	assert_eq!(
+		db.execute(identity, Duration::from_secs(2), &stop).state,
+		State::Failed
+	);
+	// A savepoint would disappear on any intervening automatic transaction.
+	{
+		let mut holder = db.pair.borrow_mut();
+		let data = &mut holder.as_mut().unwrap().data;
+		db.runtime
+			.block_on(data.execute("SAVEPOINT test_snapshot"))
+			.unwrap();
+	}
+	let many = execute("SELECT n FROM export_rows ORDER BY n");
+	assert_eq!(many.state, State::Completed, "{many:?}");
+	assert_eq!(many.results[0].rows.len(), 4501);
+	assert_eq!(before.results[0].rows, execute(identity).results[0].rows);
+	{
+		let mut holder = db.pair.borrow_mut();
+		let data = &mut holder.as_mut().unwrap().data;
+		db.runtime
+			.block_on(data.execute("RELEASE SAVEPOINT test_snapshot"))
+			.unwrap();
+	}
+	db.commit_transaction().unwrap();
+	assert!(db.commit_transaction().is_err());
+	for (sql, kind) in [
+		(
+			"SELECT * FROM restricted_marker",
+			ErrorKind::PermissionDenied,
+		),
+		(
+			"UPDATE source_marker SET label = label",
+			ErrorKind::ReadOnlyDenied,
+		),
+	] {
+		db.begin_transaction().unwrap();
+		let outcome = execute(sql);
+		assert_eq!(outcome.state, State::Failed, "{outcome:?}");
+		assert_eq!(outcome.error.unwrap().kind, kind);
+		assert!(outcome.rollback.is_none());
+		assert!(db.commit_transaction().is_err());
+		assert_eq!(execute("SELECT 1").state, State::Failed);
+		db.rollback_transaction().unwrap();
+	}
+	for cancel in [false, true] {
+		db.begin_transaction().unwrap();
+		let outcome = std::thread::scope(|scope| {
+			let duration = if cancel {
+				scope.spawn(|| {
+					std::thread::sleep(Duration::from_millis(180));
+					stop.store(Stop::Cancelled as u8, Ordering::SeqCst);
+				});
+				Duration::from_secs(4)
+			} else {
+				Duration::from_millis(180)
+			};
+			db.execute_in_transaction("SELECT SLEEP(20)", duration, &stop)
+		});
+		assert_eq!(outcome.state, State::Cancelled, "{outcome:?}");
+		assert!(outcome.rollback.is_none());
+		assert!(db.commit_transaction().is_err());
+		stop.store(0, Ordering::SeqCst);
+		db.rollback_transaction().unwrap();
+	}
+	let after = db.execute(identity, Duration::from_secs(2), &stop);
+	assert_eq!(after.results[0].rows, before.results[0].rows);
+}
+
+#[test]
+#[ignore = "requires NYALA_TEST_MYSQL_FIXTURE"]
+fn live_mysql_manual_loss_discards_both_sockets() {
+	for operation in ["query", "commit", "rollback"] {
+		let db = connect(fixture("b").as_object().unwrap(), true).unwrap();
+		db.begin_transaction().unwrap();
+		let execute =
+			|| db.execute_in_transaction("SELECT 1", Duration::from_secs(2), &AtomicU8::new(0));
+		assert_eq!(execute().state, State::Completed);
+		{
+			let mut holder = db.pair.borrow_mut();
+			let pair = holder.as_mut().unwrap();
+			// Only kill this fixture reader's own active data connection.
+			let kill = format!("KILL CONNECTION {}", pair.id);
+			db.runtime
+				.block_on(pair.control.execute(kill.as_str()))
+				.unwrap();
+		}
+		if operation == "query" {
+			assert_eq!(execute().state, State::Unknown);
+		} else {
+			let result = if operation == "commit" {
+				db.commit_transaction()
+			} else {
+				db.rollback_transaction()
+			};
+			assert_eq!(result.unwrap_err().kind, ErrorKind::UnknownCommitStatus);
+		}
+		assert!(db.pair.borrow().is_none());
+		assert_eq!(
+			db.begin_transaction().unwrap_err().kind,
+			ErrorKind::NetworkUnreachable
+		);
+		assert_eq!(execute().state, State::Unknown);
+	}
+}
+
+#[test]
+#[ignore = "requires NYALA_TEST_MYSQL_FIXTURE"]
 fn live_mysql_metadata_values_and_permissions() {
 	let db = connect(fixture("a").as_object().unwrap(), true).unwrap();
 	let list = |params: Value| {
@@ -342,6 +461,10 @@ fn live_mysql_estimates_pin_the_plan_version_and_limit_payloads_without_losing_t
 }
 
 fn rpc_session(features: &[&str]) -> (Value, impl FnMut(&str, Value) -> Value) {
+	rpc_session_version(3, features)
+}
+
+fn rpc_session_version(minor: u32, features: &[&str]) -> (Value, impl FnMut(&str, Value) -> Value) {
 	let mut server = crate::server::Server::new();
 	let mut rpc = move |method: &str, params: Value| {
 		let request = json!({"jsonrpc":"2.0","method":method,"id":"rq_mysql","params":params});
@@ -356,7 +479,7 @@ fn rpc_session(features: &[&str]) -> (Value, impl FnMut(&str, Value) -> Value) {
 	let hello = rpc(
 		"runtime.hello",
 		json!({
-			"protocolMajor":1, "protocolMinor":3,"clientBuild":"test",
+			"protocolMajor":1, "protocolMinor":minor,"clientBuild":"test",
 			"supportedFeatures":features
 		}),
 	);
@@ -368,9 +491,66 @@ fn rpc_session(features: &[&str]) -> (Value, impl FnMut(&str, Value) -> Value) {
 	let session = &opened["result"];
 	assert_eq!(session["capabilities"]["driver"], "mysql");
 	assert_eq!(session["capabilities"]["readOnly"], true);
+	assert_eq!(
+		session["capabilities"]["supportsTransactions"],
+		features.contains(&"transaction")
+	);
 	let key =
 		json!({"sessionId":session["sessionId"],"sessionGeneration":session["sessionGeneration"]});
 	(key, rpc)
+}
+
+#[test]
+#[ignore = "requires NYALA_TEST_MYSQL_FIXTURE"]
+fn live_mysql_manual_rpc_lost_commit_never_reopens_the_session() {
+	let (key, mut rpc) = rpc_session_version(
+		5,
+		&["mysql", "transaction", "query.execute", "result.fetchPage"],
+	);
+	let mut owner = key.clone();
+	owner["ownerId"] = json!("tab_mysql");
+	let begin = rpc("transaction.begin", owner.clone());
+	assert_eq!(begin["result"]["state"], "active");
+	owner["transactionId"] = begin["result"]["transactionId"].clone();
+	let mut request = owner.clone();
+	request["mode"] = json!("statement");
+	request["timeoutMs"] = json!(3000);
+	request["maxInitialRows"] = json!(1);
+	request["sql"] = json!("SELECT CONNECTION_ID()");
+	let job = rpc("query.execute", request.clone());
+	let state = rpc(
+		"query.getState",
+		json!({"executionId":job["result"]["executionId"]}),
+	);
+	assert_eq!(state["result"]["state"], "completed");
+	let page = rpc(
+		"result.fetchPage",
+		json!({"resultId":state["result"]["resultIds"][0],"cursor":null,"limit":1}),
+	);
+	let id = page["result"]["rows"][0][0]["text"]
+		.as_str()
+		.unwrap()
+		.parse::<u64>()
+		.unwrap();
+	let peer = connect(fixture("a").as_object().unwrap(), true).unwrap();
+	let mut holder = peer.pair.borrow_mut();
+	let kill = format!("KILL CONNECTION {id}");
+	peer.runtime
+		.block_on(holder.as_mut().unwrap().data.execute(kill.as_str()))
+		.unwrap();
+	assert_eq!(
+		rpc("transaction.commit", owner.clone())["error"]["data"]["kind"],
+		"UNKNOWN_COMMIT_STATUS"
+	);
+	assert_eq!(
+		rpc("transaction.commit", owner)["error"]["data"]["kind"],
+		"INVALID_SESSION"
+	);
+	assert_eq!(
+		rpc("query.execute", request)["error"]["data"]["kind"],
+		"INVALID_SESSION"
+	);
+	assert_eq!(rpc("connection.close", key)["result"]["closed"], true);
 }
 
 #[test]

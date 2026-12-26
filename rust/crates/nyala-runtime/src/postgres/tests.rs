@@ -169,6 +169,129 @@ fn fixture_params() -> Value {
 }
 
 #[test]
+#[ignore = "requires NYALA_TEST_PG_FIXTURE"]
+fn live_postgres_manual_snapshot_and_aborted_transaction() {
+	let db = connect(fixture_params().as_object().unwrap(), true).unwrap();
+	let stop = AtomicU8::new(0);
+	let execute = |sql| db.execute_in_transaction(sql, Duration::from_secs(4), &stop);
+	let identity = "SELECT pg_backend_pid(), now(), current_setting('transaction_read_only'), current_setting('transaction_isolation')";
+	db.begin_transaction().unwrap();
+	assert_eq!(
+		db.begin_transaction().unwrap_err().kind,
+		ErrorKind::InvalidSession
+	);
+	let before = execute(identity);
+	assert_eq!(before.state, State::Completed, "{before:?}");
+	let row = &before.results[0].rows[0];
+	assert_eq!(row[2]["value"], "on");
+	assert_eq!(row[3]["value"], "repeatable read");
+	let many = execute("SELECT n FROM generate_series(1,10000) AS g(n);");
+	assert_eq!(many.state, State::Completed, "{many:?}");
+	assert_eq!(many.results[0].rows.len(), MAX_RESULT_ROWS);
+	assert_eq!(
+		db.execute("SELECT 1", Duration::from_secs(1), &stop).state,
+		State::Failed
+	);
+	assert_eq!(&execute(identity).results[0].rows[0], row);
+	db.commit_transaction().unwrap();
+	assert!(db.commit_transaction().is_err());
+	db.begin_transaction().unwrap();
+	let after = execute(identity);
+	assert_eq!(after.results[0].rows[0][0], row[0]);
+	assert_ne!(after.results[0].rows[0][1], row[1]);
+	for (sql, kind) in [
+		("SELECT 1/0", ErrorKind::SqlSyntax),
+		(
+			"UPDATE source_marker SET label = label",
+			ErrorKind::ReadOnlyDenied,
+		),
+		(
+			"SELECT * FROM generate_series(1,10001)",
+			ErrorKind::ResourceLimit,
+		),
+	] {
+		let outcome = execute(sql);
+		assert_eq!(outcome.state, State::Failed, "{outcome:?}");
+		assert_eq!(outcome.error.unwrap().kind, kind);
+		assert!(outcome.rollback.is_none());
+		assert!(db.commit_transaction().is_err());
+		assert_eq!(execute("SELECT 1").state, State::Failed);
+		db.rollback_transaction().unwrap();
+		db.begin_transaction().unwrap();
+	}
+	for cancel in [false, true] {
+		let outcome = std::thread::scope(|scope| {
+			let duration = if cancel {
+				scope.spawn(|| {
+					std::thread::sleep(Duration::from_millis(150));
+					stop.store(Stop::Cancelled as u8, Ordering::SeqCst);
+				});
+				Duration::from_secs(4)
+			} else {
+				Duration::from_millis(150)
+			};
+			db.execute_in_transaction("SELECT pg_sleep(20)", duration, &stop)
+		});
+		assert_eq!(outcome.state, State::Cancelled, "{outcome:?}");
+		assert!(outcome.rollback.is_none());
+		assert!(db.commit_transaction().is_err());
+		stop.store(0, Ordering::SeqCst);
+		db.rollback_transaction().unwrap();
+		db.begin_transaction().unwrap();
+	}
+	db.rollback_transaction().unwrap();
+	assert_eq!(
+		db.execute(identity, Duration::from_secs(2), &stop).state,
+		State::Completed
+	);
+}
+
+#[test]
+#[ignore = "requires NYALA_TEST_PG_FIXTURE"]
+fn live_postgres_manual_loss_discards_the_socket() {
+	let peer = connect(fixture_params().as_object().unwrap(), true).unwrap();
+	for operation in ["query", "commit", "rollback"] {
+		let db = connect(fixture_params().as_object().unwrap(), true).unwrap();
+		db.begin_transaction().unwrap();
+		let query = || {
+			db.execute_in_transaction(
+				"SELECT pg_backend_pid()",
+				Duration::from_secs(2),
+				&AtomicU8::new(0),
+			)
+		};
+		let pid = query().results[0].rows[0][0]["text"]
+			.as_str()
+			.unwrap()
+			.parse::<i32>()
+			.unwrap();
+		// The same disposable reader owns both connections.
+		let client = peer.client.borrow();
+		let row = peer
+			.runtime
+			.block_on(client.query_one("SELECT pg_terminate_backend($1, 2000)", &[&pid]))
+			.unwrap();
+		assert!(row.get::<_, bool>(0));
+		if operation == "query" {
+			assert_eq!(query().state, State::Unknown);
+		} else {
+			let result = if operation == "commit" {
+				db.commit_transaction()
+			} else {
+				db.rollback_transaction()
+			};
+			assert_eq!(result.unwrap_err().kind, ErrorKind::UnknownCommitStatus);
+		}
+		assert!(db.connection.borrow().is_none());
+		assert_eq!(
+			db.begin_transaction().unwrap_err().kind,
+			ErrorKind::NetworkUnreachable
+		);
+		assert_eq!(query().state, State::Unknown);
+	}
+}
+
+#[test]
 #[ignore = "requires scripts/nyala/pg-fixture.sh and NYALA_TEST_PG_FIXTURE"]
 fn live_postgres() {
 	let mut params = fixture_params();
@@ -350,14 +473,18 @@ fn live_postgres() {
 	assert_eq!(execute("SELECT 1").state, State::Completed);
 }
 
-#[test]
-#[ignore = "requires scripts/nyala/pg-fixture.sh and NYALA_TEST_PG_FIXTURE"]
-fn live_postgres_tools_use_the_original_session_and_its_completed_handle() {
+fn rpc_session(
+	minor: u32,
+	features: &[&str],
+	settle: bool,
+) -> (Value, impl FnMut(&str, Value) -> Value) {
 	let mut server = crate::server::Server::new();
-	let mut rpc = |method: &str, params: Value| {
+	let mut rpc = move |method: &str, params: Value| {
 		let request = json!({"jsonrpc":"2.0","id":"rq_tools","method":method,"params":params});
 		let reply = server.round_trip(&serde_json::to_vec(&request).unwrap());
-		server.settle();
+		if settle {
+			server.settle();
+		}
 		reply
 			.messages
 			.into_iter()
@@ -367,8 +494,8 @@ fn live_postgres_tools_use_the_original_session_and_its_completed_handle() {
 	let hello = rpc(
 		"runtime.hello",
 		json!({
-			"protocolMajor":1,"protocolMinor":2,"clientBuild":"test",
-			"supportedFeatures":["postgresql","query.execute","query.explain","result.fetchPage","result.export"]
+			"protocolMajor":1,"protocolMinor":minor,"clientBuild":"test",
+			"supportedFeatures":features
 		}),
 	);
 	assert_eq!(
@@ -376,7 +503,122 @@ fn live_postgres_tools_use_the_original_session_and_its_completed_handle() {
 		crate::protocol::PROTOCOL_MINOR
 	);
 	let opened = rpc("connection.open", fixture_params());
-	let session = &opened["result"];
+	(opened["result"].clone(), rpc)
+}
+
+#[test]
+#[ignore = "requires NYALA_TEST_PG_FIXTURE"]
+fn live_postgres_manual_close_waits_for_the_running_statement() {
+	let (session, mut rpc) = rpc_session(5, &["postgresql", "transaction", "query.execute"], false);
+	let key =
+		json!({"sessionId":session["sessionId"],"sessionGeneration":session["sessionGeneration"]});
+	let mut owner = key.clone();
+	owner["ownerId"] = json!("tab_close");
+	let begin = rpc("transaction.begin", owner.clone());
+	owner["transactionId"] = begin["result"]["transactionId"].clone();
+	let mut request = owner.clone();
+	request["mode"] = json!("statement");
+	request["timeoutMs"] = json!(30000);
+	request["maxInitialRows"] = json!(1);
+	request["sql"] = json!("SELECT pg_sleep(20)");
+	let job = rpc("query.execute", request);
+	let id = json!({"executionId":job["result"]["executionId"]});
+	let start = Instant::now();
+	while rpc("query.getState", id.clone())["result"]["state"] != "running" {
+		assert!(start.elapsed() < Duration::from_secs(2));
+		std::thread::sleep(Duration::from_millis(10));
+	}
+	std::thread::sleep(Duration::from_millis(150));
+	assert_eq!(rpc("connection.close", key)["result"]["closed"], true);
+	assert!(start.elapsed() < Duration::from_secs(8));
+	// Deliberately do not settle: a confirmed close must already be terminal.
+	let state = rpc("query.getState", id);
+	assert!(
+		matches!(
+			state["result"]["state"].as_str(),
+			Some("cancelled" | "unknown")
+		),
+		"{state}"
+	);
+	assert_eq!(
+		rpc("transaction.commit", owner)["error"]["data"]["kind"],
+		"INVALID_SESSION"
+	);
+}
+
+#[test]
+#[ignore = "requires NYALA_TEST_PG_FIXTURE"]
+fn live_postgres_manual_rpc_owner_and_error_recovery() {
+	let (session, mut rpc) = rpc_session(
+		5,
+		&[
+			"postgresql",
+			"transaction",
+			"query.execute",
+			"result.fetchPage",
+		],
+		true,
+	);
+	assert_eq!(session["capabilities"]["supportsTransactions"], true);
+	let key = json!({"sessionId":session["sessionId"],"sessionGeneration":session["sessionGeneration"],"ownerId":"tab_a"});
+	let mut owner = key.clone();
+	for (sql, expected, control, terminal) in [
+		("SELECT 1/0", "failed", "transaction.rollback", "rolledBack"),
+		(
+			"SELECT label FROM public.source_marker",
+			"completed",
+			"transaction.commit",
+			"committed",
+		),
+	] {
+		let begin = rpc("transaction.begin", key.clone());
+		assert_eq!(begin["result"]["state"], "active");
+		owner["transactionId"] = begin["result"]["transactionId"].clone();
+		let mut request = owner.clone();
+		request["mode"] = json!("statement");
+		request["timeoutMs"] = json!(2000);
+		request["maxInitialRows"] = json!(1);
+		request["sql"] = json!(sql);
+		request["ownerId"] = json!("tab_b");
+		assert_eq!(
+			rpc("query.execute", request.clone())["error"]["data"]["kind"],
+			"INVALID_PARAMS"
+		);
+		request["ownerId"] = key["ownerId"].clone();
+		let job = rpc("query.execute", request);
+		let state = rpc(
+			"query.getState",
+			json!({"executionId":job["result"]["executionId"]}),
+		);
+		assert_eq!(state["result"]["state"], expected);
+		if expected == "failed" {
+			assert!(state["result"]["error"]["data"]
+				.get("executionRollback")
+				.is_none());
+			assert_eq!(
+				rpc("transaction.commit", owner.clone())["error"]["data"]["kind"],
+				"INVALID_PARAMS"
+			);
+		}
+		assert_eq!(rpc(control, owner.clone())["result"]["state"], terminal);
+		assert!(rpc(control, owner.clone()).get("error").is_some());
+	}
+}
+
+#[test]
+#[ignore = "requires scripts/nyala/pg-fixture.sh and NYALA_TEST_PG_FIXTURE"]
+fn live_postgres_tools_use_the_original_session_and_its_completed_handle() {
+	let (session, mut rpc) = rpc_session(
+		2,
+		&[
+			"postgresql",
+			"query.execute",
+			"query.explain",
+			"result.fetchPage",
+			"result.export",
+		],
+		true,
+	);
 	let query = |mode: &str, sql: &str| {
 		json!({
 			"sessionId":session["sessionId"],"sessionGeneration":session["sessionGeneration"],

@@ -42,9 +42,13 @@ import { NyalaQueryEditorInput } from '../../query/common/nyalaQueryEditorInput.
 import { NyalaQueryEditorPane } from '../../query/browser/nyalaQueryEditorPane.js';
 import { NyalaQueryExecutionService, INyalaQueryExecutionService } from '../../query/common/nyalaQueryExecutionService.js';
 import {
+	NYALA_ACKNOWLEDGE_TRANSACTION_COMMAND_ID,
+	NYALA_BEGIN_TRANSACTION_COMMAND_ID,
+	NYALA_COMMIT_TRANSACTION_COMMAND_ID,
 	NYALA_EXECUTE_COMMAND_ID,
 	NYALA_EXECUTE_SCRIPT_COMMAND_ID,
 	NYALA_EXECUTE_SELECTION_COMMAND_ID,
+	NYALA_ROLLBACK_TRANSACTION_COMMAND_ID,
 } from '../../query/browser/nyalaQueryExecution.contribution.js';
 import '../../query/browser/nyalaQuery.contribution.js';
 
@@ -75,7 +79,7 @@ class FakeConnectionService implements INyalaConnectionService {
 	declare readonly _serviceBrand: undefined;
 	readonly onDidChangeConnections = Event.None;
 	readonly onDidChangeRuntime = Event.None;
-	readonly runtimeState: INyalaRuntimeState = { generation: 1, status: 'ready' };
+	readonly runtimeState: INyalaRuntimeState = { generation: 1, status: 'ready', supportsTransactions: true };
 	rows: INyalaConnectionState[] = [];
 
 	get connections(): readonly INyalaConnectionState[] {
@@ -112,22 +116,22 @@ suite('Nyala query execution commands', () => {
 	setup(() => {
 		bridge = new FakeBridge();
 		connections = new FakeConnectionService();
-		contextService = store.add(new NyalaQueryContextService(connections, new NullLogService()));
+		contextService = store.add(new NyalaQueryContextService(connections, new NullLogService(), bridge));
 		instantiationService = workbenchInstantiationService(undefined, store);
 		instantiationService.stub(INyalaConnectionService, connections);
 		instantiationService.stub(INyalaQueryContextService, contextService);
 		instantiationService.stub(INyalaRuntimeBridge, bridge);
 		const languageService = instantiationService.invokeFunction(accessor => accessor.get(ILanguageService));
 		store.add(languageService.registerLanguage({ id: 'sql' }));
-		documentService = store.add(instantiationService.createInstance(NyalaQueryDocumentService));
-		instantiationService.stub(INyalaQueryDocumentService, documentService);
-		executionService = store.add(new NyalaQueryExecutionService(bridge, contextService, connections, new NullLogService()));
-		instantiationService.stub(INyalaQueryExecutionService, executionService);
 		notifications = [];
 		instantiationService.stub(INotificationService, new class extends mock<INotificationService>() {
 			override info(message: unknown): void { notifications.push(String(message)); }
 			override warn(message: unknown): void { notifications.push(String(message)); }
 		}());
+		documentService = store.add(instantiationService.createInstance(NyalaQueryDocumentService));
+		instantiationService.stub(INyalaQueryDocumentService, documentService);
+		executionService = store.add(new NyalaQueryExecutionService(bridge, contextService, connections, new NullLogService()));
+		instantiationService.stub(INyalaQueryExecutionService, executionService);
 	});
 
 	function createPane(): { pane: TestNyalaQueryEditorPane; container: HTMLElement } {
@@ -146,7 +150,7 @@ suite('Nyala query execution commands', () => {
 		return { pane, container };
 	}
 
-	async function openTab(queryId: string, text: string, bind = true): Promise<{ input: NyalaQueryEditorInput; pane: TestNyalaQueryEditorPane }> {
+	async function openTab(queryId: string, text: string, bind = true) {
 		if (bind) {
 			connections.rows = [connectedRow('p_a', 's_a')];
 		}
@@ -156,13 +160,13 @@ suite('Nyala query execution commands', () => {
 			assert.strictEqual(result.ok, true);
 		}
 		input.getModel().setValue(text);
-		const { pane } = createPane();
+		const { pane, container } = createPane();
 		await pane.setInput(input, undefined, {}, CancellationToken.None);
 		instantiationService.stub(IEditorService, new class extends mock<IEditorService>() {
 			override readonly activeEditor = input;
 			override get activeEditorPane(): IVisibleEditorPane | undefined { return pane as unknown as IVisibleEditorPane; }
 		}());
-		return { input, pane };
+		return { input, pane, container };
 	}
 
 	/**
@@ -200,6 +204,37 @@ suite('Nyala query execution commands', () => {
 		assert.ok(request, 'an execute request was registered');
 		request!.answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId, state: 'queued', sequence: 1 } });
 	}
+
+	test('transaction commands expose the owner and connection, then distinguish rollback from uncertain commit', async () => {
+		const { input, container } = await openTab('q_transaction', 'SELECT 1;');
+		const badge = container.querySelector<HTMLElement>('.nyala-query-transaction')!;
+		const begin = async () => {
+			const pending = startCommand(NYALA_BEGIN_TRANSACTION_COMMAND_ID);
+			assert.strictEqual(badge.dataset.state, 'beginning');
+			bridge.requests.at(-1)!.answer.complete({ ok: true, runtimeGeneration: 1, result: { transactionId: 'tx_a', state: 'active' } });
+			await pending;
+		};
+		await begin();
+		assert.deepStrictEqual([badge.hidden, badge.dataset.state, badge.textContent?.includes(input.getName()),
+			container.querySelector('.nyala-query-status-label')?.textContent], [false, 'active', true, 'p_a.sqlite']);
+		await runCommand(NYALA_EXECUTE_SCRIPT_COMMAND_ID);
+		assert.match(notifications.at(-1)!, /one read-only statement/);
+		const rollback = startCommand(NYALA_ROLLBACK_TRANSACTION_COMMAND_ID);
+		assert.strictEqual(badge.dataset.state, 'rolling-back');
+		bridge.requests.at(-1)!.answer.complete({ ok: true, runtimeGeneration: 1, result: { transactionId: 'tx_a', state: 'rolledBack' } });
+		await rollback;
+		assert.ok(badge.hidden);
+		await begin();
+		const commit = startCommand(NYALA_COMMIT_TRANSACTION_COMMAND_ID);
+		assert.strictEqual(badge.dataset.state, 'committing');
+		bridge.requests.at(-1)!.answer.error(new Error('IPC was closed'));
+		await commit;
+		assert.strictEqual(badge.dataset.state, 'unknown');
+		assert.match(notifications.at(-1)!, /Commit outcome unknown/);
+		await runCommand(NYALA_ACKNOWLEDGE_TRANSACTION_COMMAND_ID);
+		assert.strictEqual(badge.dataset.state, 'idle');
+		assert.strictEqual(bridge.requests.length, 4);
+	});
 
 	test('MySQL rejects scripts and chooses a single statement with its own quoting rules', async () => {
 		const sql = 'SELECT `a;b` FROM `db`.`items` # ;\n;';

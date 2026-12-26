@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nyala.studio/rpc/v1/nyala-rpc.v1.schema.json",
-  "title": "Nyala RPC envelope v1.4",
-  "description": "Nyala Studio stdio RPC v1.4 的可执行合同。成功响应的 result 由校验脚本按配对请求的方法做方法级校验。",
+  "title": "Nyala RPC envelope v1.5",
+  "description": "Nyala Studio stdio RPC v1.5 的可执行合同。成功响应的 result 由校验脚本按配对请求的方法做方法级校验。",
   "oneOf": [
     {
       "$ref": "#/$defs/request"
@@ -577,6 +577,78 @@
             },
             "params": {
               "$ref": "#/$defs/method.result.release.params"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "properties": {
+            "jsonrpc": {
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "method": {
+              "const": "transaction.begin"
+            },
+            "params": {
+              "$ref": "#/$defs/method.transaction.begin.params"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "properties": {
+            "jsonrpc": {
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "method": {
+              "const": "transaction.commit"
+            },
+            "params": {
+              "$ref": "#/$defs/method.transaction.commit.params"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "properties": {
+            "jsonrpc": {
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "method": {
+              "const": "transaction.rollback"
+            },
+            "params": {
+              "$ref": "#/$defs/method.transaction.rollback.params"
             }
           },
           "additionalProperties": false
@@ -1444,9 +1516,23 @@
         "cancelTokenId": {
           "type": "string",
           "minLength": 1
+        },
+        "ownerId": {
+          "$ref": "#/$defs/id"
+        },
+        "transactionId": {
+          "$ref": "#/$defs/id"
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "dependentRequired": {
+        "ownerId": [
+          "transactionId"
+        ],
+        "transactionId": [
+          "ownerId"
+        ]
+      }
     },
     "method.query.execute.result": {
       "type": "object",
@@ -1835,6 +1921,125 @@
         "previousBuild": {
           "type": "string",
           "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "method.transaction.begin.params": {
+      "type": "object",
+      "required": [
+        "sessionId",
+        "sessionGeneration",
+        "ownerId"
+      ],
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/id"
+        },
+        "sessionGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "ownerId": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "additionalProperties": false
+    },
+    "method.transaction.begin.result": {
+      "type": "object",
+      "required": [
+        "transactionId",
+        "state"
+      ],
+      "properties": {
+        "transactionId": {
+          "$ref": "#/$defs/id"
+        },
+        "state": {
+          "const": "active"
+        }
+      },
+      "additionalProperties": false
+    },
+    "method.transaction.commit.params": {
+      "type": "object",
+      "required": [
+        "sessionId",
+        "sessionGeneration",
+        "ownerId",
+        "transactionId"
+      ],
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/id"
+        },
+        "sessionGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "ownerId": {
+          "$ref": "#/$defs/id"
+        },
+        "transactionId": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "additionalProperties": false
+    },
+    "method.transaction.commit.result": {
+      "type": "object",
+      "required": [
+        "transactionId",
+        "state"
+      ],
+      "properties": {
+        "transactionId": {
+          "$ref": "#/$defs/id"
+        },
+        "state": {
+          "const": "committed"
+        }
+      },
+      "additionalProperties": false
+    },
+    "method.transaction.rollback.params": {
+      "type": "object",
+      "required": [
+        "sessionId",
+        "sessionGeneration",
+        "ownerId",
+        "transactionId"
+      ],
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/id"
+        },
+        "sessionGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "ownerId": {
+          "$ref": "#/$defs/id"
+        },
+        "transactionId": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "additionalProperties": false
+    },
+    "method.transaction.rollback.result": {
+      "type": "object",
+      "required": [
+        "transactionId",
+        "state"
+      ],
+      "properties": {
+        "transactionId": {
+          "$ref": "#/$defs/id"
+        },
+        "state": {
+          "const": "rolledBack"
         }
       },
       "additionalProperties": false

@@ -37,6 +37,7 @@ export class NyalaQueryEditorPane extends AbstractTextCodeEditor<ICodeEditorView
 	private statusContainer: HTMLElement | undefined;
 	private statusLabel: HTMLElement | undefined;
 	private statusDetail: HTMLElement | undefined;
+	private transactionLabel: HTMLElement | undefined;
 	private contextListener: { dispose(): void } | undefined;
 	private currentContext: NyalaQueryContext | undefined;
 
@@ -68,6 +69,10 @@ export class NyalaQueryEditorPane extends AbstractTextCodeEditor<ICodeEditorView
 		this.statusLabel.className = 'nyala-query-status-label';
 		this.statusDetail = document.createElement('span');
 		this.statusDetail.className = 'nyala-query-status-detail';
+		this.transactionLabel = document.createElement('span');
+		this.transactionLabel.className = 'nyala-query-transaction';
+		this.transactionLabel.setAttribute('role', 'status');
+		this.statusContainer.appendChild(this.transactionLabel);
 		this.statusContainer.appendChild(this.statusLabel);
 		this.statusContainer.appendChild(this.statusDetail);
 		parent.appendChild(this.statusContainer);
@@ -189,10 +194,15 @@ export class NyalaQueryEditorPane extends AbstractTextCodeEditor<ICodeEditorView
 	}
 
 	private updateStatus(): void {
-		if (!this.statusLabel || !this.statusDetail || !this.statusContainer) {
+		if (!this.statusLabel || !this.statusDetail || !this.statusContainer || !this.transactionLabel) {
 			return;
 		}
 		const context = this.currentContext;
+		const state = context?.transactionState ?? 'idle';
+		this.transactionLabel.dataset.state = state;
+		this.transactionLabel.textContent = transactionLabel(context);
+		this.transactionLabel.hidden = state === 'idle';
+		this.transactionLabel.setAttribute('aria-label', context?.transactionIssue?.message ?? this.transactionLabel.textContent);
 		if (context?.bindingState === 'switching') {
 			// The old target is already gone, so the tab must not claim it is still bound.
 			this.statusLabel.textContent = localize('nyala.query.status.switching', 'Connecting…');
@@ -206,7 +216,7 @@ export class NyalaQueryEditorPane extends AbstractTextCodeEditor<ICodeEditorView
 		if (!context?.binding) {
 			this.statusLabel.textContent = localize('nyala.query.status.unbound', 'No connection');
 			this.statusLabel.classList.add('nyala-query-status-unbound');
-			this.statusDetail.textContent = unboundHint(context);
+			this.statusDetail.textContent = context?.transactionIssue?.message ?? unboundHint(context);
 			this.statusContainer.setAttribute('data-state', 'unbound');
 			return;
 		}
@@ -237,6 +247,21 @@ export class NyalaQueryEditorPane extends AbstractTextCodeEditor<ICodeEditorView
 	}
 
 	//#endregion
+}
+
+function transactionLabel(context: NyalaQueryContext | undefined): string {
+	const name = context?.transaction?.tabName ?? '';
+	switch (context?.transactionState) {
+		case 'beginning': return localize('nyala.tx.starting', "Beginning transaction · {0}", name);
+		case 'active': return localize('nyala.tx.active', "Transaction active · {0} · Closing rolls back", name);
+		case 'blocked': return localize('nyala.tx.blocked', "Transaction owned by {0}", name);
+		case 'committing': return localize('nyala.tx.committing', "Committing transaction · {0}", name);
+		case 'rolling-back': return localize('nyala.tx.rollingBack', "Rolling back transaction · {0}", name);
+		case 'rollback-only': return localize('nyala.tx.needsRollback', "Rollback required · {0}", name);
+		case 'unknown': return localize('nyala.tx.unknown', "Transaction outcome unknown");
+		case 'lost': return localize('nyala.tx.lostLabel', "Transaction lost");
+		default: return '';
+	}
 }
 
 /** Why this tab has no connection, in the user's words. */

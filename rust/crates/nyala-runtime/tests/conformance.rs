@@ -187,6 +187,20 @@ fn request_catalog_matches_the_schema() {
 }
 
 #[test]
+fn transaction_identity_is_an_optional_pair_in_the_query_contract() {
+	let schema = Schema::load();
+	let mut params = json!({"sessionId":"s_one","sessionGeneration":1,"sql":"SELECT 1","mode":"selection","maxInitialRows":1,"timeoutMs":5000});
+	let errors = |params: &Value| schema.def_errors(params, "method.query.execute.params");
+	assert!(errors(&params).is_empty());
+	params["ownerId"] = json!("tab_one");
+	assert!(!errors(&params).is_empty());
+	params["transactionId"] = json!("tx_one");
+	assert!(errors(&params).is_empty());
+	params.as_object_mut().unwrap().remove("ownerId");
+	assert!(!errors(&params).is_empty());
+}
+
+#[test]
 fn every_sample_survives_rust_framing_byte_by_byte_and_glued() {
 	let samples = conformance_samples();
 	assert!(!samples.is_empty(), "{CONFORMANCE_PATH} has no samples");
@@ -443,7 +457,12 @@ fn every_sample_request_gets_exactly_one_conforming_reply() {
 		}
 		let expected = expected_response(&samples, &request);
 		match method {
-			"connection.test" if request["params"]["driver"] == "mysql" => {
+			"transaction.begin"
+			| "transaction.commit"
+			| "transaction.rollback"
+			| "connection.test"
+				if expected["error"]["data"]["kind"] == "PROTOCOL_MISMATCH" =>
+			{
 				assert_eq!(message["error"]["data"]["kind"], "PROTOCOL_MISMATCH");
 				assert_eq!(message["error"]["code"], expected["error"]["code"]);
 				assert_eq!(message["error"]["data"], expected["error"]["data"]);
@@ -459,10 +478,7 @@ fn every_sample_request_gets_exactly_one_conforming_reply() {
 					"{method} result fields"
 				);
 				if method == "connection.open" {
-					// The sample session advertises transactions and metadata; this build declares
-					// only what it implements. Cancellation is cooperative because a timeout ends a
-					// running statement through SQLite's progress callback; `transaction.*` has no
-					// implementation, so it stays false.
+					// This legacy client did not negotiate transaction support.
 					assert_eq!(
 						result["capabilities"],
 						json!({
@@ -840,7 +856,7 @@ fn hello_reply_agrees_with_the_sample_session() {
 	assert_eq!(result["protocolMajor"], expected["protocolMajor"]);
 	assert_eq!(result["protocolMinor"], expected["protocolMinor"]);
 	assert_eq!(result["limits"], expected["limits"]);
-	// A 1.0 SQLite client can use the 1.4 runtime without opting in to network drivers or tools.
+	// A 1.0 SQLite client can use the 1.5 runtime without opting in to network drivers or tools.
 	assert_eq!(result["features"], expected["features"]);
 	let offered = request["params"]["supportedFeatures"].as_array().unwrap();
 	for feature in result["features"].as_array().unwrap() {

@@ -31,6 +31,7 @@ use crate::events::{self, Event};
 use crate::protocol::{is_valid_id, MAX_RESULT_TTL_SECS};
 use crate::query::{self, CancelOutcome, Executions};
 use crate::sqlite::{self, Database};
+use crate::transaction::{Action, Transaction};
 use crate::worker::{MetadataCall, Worker};
 
 /// Sessions that may be open at once. `connection.open` beyond this fails with `RESOURCE_LIMIT`.
@@ -62,6 +63,7 @@ struct OpenSession {
 	/// Driver-level opt-in, in addition to the per-method features checked by Server.
 	driver_tools: bool,
 	read_only: bool,
+	transaction: Transaction,
 	/// Created with the session so its ids start with the session id.
 	executions: Executions,
 	/// The thread that owns the connection.
@@ -102,6 +104,7 @@ pub struct Sessions {
 	id_prefix: String,
 	/// Sessions opened so far. The n-th session gets the id `<id_prefix><n>` and generation n.
 	opened: u64,
+	pub(crate) transactions_enabled: bool,
 	open: Vec<OpenSession>,
 	/// Sessions whose close interrupted an execution; dropped once it reports its terminal state.
 	closing: Vec<ClosingSession>,
@@ -132,6 +135,7 @@ impl Sessions {
 		Sessions {
 			id_prefix: process_id_prefix(),
 			opened: 0,
+			transactions_enabled: false,
 			open: Vec::new(),
 			closing: Vec::new(),
 			closed: VecDeque::new(),
@@ -166,6 +170,9 @@ impl Sessions {
 		}
 
 		let database = Database::open(target.path, target.read_only)?;
+		if self.transactions_enabled && target.read_only {
+			database.enable_transactions()?;
+		}
 		self.register(DRIVER, target.read_only, false, |session, events| {
 			Worker::spawn(session, database, events)
 		})
@@ -211,8 +218,7 @@ impl Sessions {
 				"readOnly": read_only,
 				// SQLite observes a progress flag. PostgreSQL sends a CancelRequest.
 				"cancel": "cooperative",
-				// v1 has no transaction.* methods.
-				"supportsTransactions": false,
+				"supportsTransactions": self.transactions_enabled && read_only,
 				// N-105 added metadata.*.
 				"supportsMetadata": true,
 			},
@@ -222,10 +228,55 @@ impl Sessions {
 			key,
 			driver_tools,
 			read_only,
+			transaction: Transaction::default(),
 			executions,
 			worker,
 		});
 		Ok(result)
+	}
+
+	fn retire_session(&mut self, index: usize) {
+		// The registry keeps answering query.getState after the worker closes.
+		let OpenSession {
+			key, executions, ..
+		} = self.open.remove(index);
+		self.retire(key.clone(), executions);
+		self.closed.push_back(key);
+		if self.closed.len() > MAX_CLOSED_SESSIONS {
+			self.closed.pop_front();
+		}
+	}
+
+	/// A running network transaction may need a remote cancel before its sockets
+	/// can be dropped. Keep ownership reserved until the closing worker replies.
+	pub(crate) fn start_transaction_close(
+		&mut self,
+		params: &Map<String, Value>,
+		request: &str,
+	) -> Result<Option<(String, Vec<Value>)>, RpcError> {
+		let (id, generation) = session_key(params, "connection.close")?;
+		let Some(index) = self.session_index(id) else {
+			return Ok(None);
+		};
+		let session = &mut self.open[index];
+		check_generation(&session.key, generation)?;
+		if session.key.driver == DRIVER || !session.transaction.start_close(request)? {
+			return Ok(None);
+		}
+		let (notifications, _) = session.executions.request_stop();
+		if let Err(error) = session.worker.close_transaction(request) {
+			session.transaction.worker_gone();
+			return Err(error.for_session(id));
+		}
+		Ok(Some((id.to_owned(), notifications)))
+	}
+
+	pub(crate) fn complete_transaction_close(&mut self, session: &str, request: &str) {
+		if let Some(index) = self.session_index(session) {
+			if self.open[index].transaction.closing(request) {
+				self.retire_session(index);
+			}
+		}
 	}
 
 	/// `connection.close`. Closing a closed session again returns the same result.
@@ -242,6 +293,7 @@ impl Sessions {
 		if let Some(index) = self.open.iter().position(|session| session.key.id == id) {
 			check_generation(&self.open[index].key, generation)?;
 			let session = &mut self.open[index];
+			session.transaction.check_close()?;
 			// Ends whatever runs on the connection before it closes under it; a running execution
 			// is reported `cancel_requested` first, then `cancelled` when the statement stops.
 			let (notifications, interrupt) = session.executions.request_stop();
@@ -255,17 +307,7 @@ impl Sessions {
 				// `cancelled`.
 				return Err(error.for_session(id));
 			}
-			let OpenSession {
-				key, executions, ..
-			} = self.open.remove(index);
-			// The registry keeps answering `query.getState` for what it ran, exactly as a closed
-			// session stays listed. A close that stopped an execution has notifications in flight
-			// that only this registry can turn into `cancelled`.
-			self.retire(key.clone(), executions);
-			self.closed.push_back(key);
-			if self.closed.len() > MAX_CLOSED_SESSIONS {
-				self.closed.pop_front();
-			}
+			self.retire_session(index);
 			return Ok((closed, notifications));
 		}
 
@@ -308,11 +350,61 @@ impl Sessions {
 		request: &str,
 	) -> Result<String, RpcError> {
 		let session = self.open_session(params)?;
+		session.transaction.check_metadata()?;
 		session
 			.worker
 			.metadata(request.to_owned(), call, params.clone())
 			.map_err(|error| error.for_session(session.key.id.clone()))?;
 		Ok(session.key.id.clone())
+	}
+
+	/// Reserve the connection before handing the operation to its only worker.
+	pub(crate) fn transaction(
+		&mut self,
+		action: Action,
+		params: &Map<String, Value>,
+		request: &str,
+	) -> Result<String, RpcError> {
+		let (id, generation) = session_key_from(params)?;
+		let index = self
+			.session_index(id)
+			.ok_or_else(|| RpcError::new(ErrorKind::InvalidSession))?;
+		let session = &mut self.open[index];
+		check_generation(&session.key, generation)?;
+		if !self.transactions_enabled || !session.read_only {
+			return Err(invalid("explicit transactions require a read-only session"));
+		}
+		if session.executions.active() != 0 {
+			return Err(invalid(
+				"wait for the current execution before changing the transaction",
+			));
+		}
+		session.transaction.reserve(action, params, request, id)?;
+		if let Err(error) = session.worker.transaction(request, action) {
+			session.transaction.worker_gone();
+			return Err(error.for_session(id));
+		}
+		Ok(id.to_owned())
+	}
+
+	pub(crate) fn complete_transaction(
+		&mut self,
+		session: &str,
+		request: &str,
+		result: Result<(), RpcError>,
+	) -> Result<Value, RpcError> {
+		let index = self
+			.session_index(session)
+			.ok_or_else(|| RpcError::new(ErrorKind::InvalidSession))?;
+		self.open[index]
+			.transaction
+			.finish(request, result)
+			.map_err(|error| error.for_session(session))
+	}
+
+	pub(crate) fn lost_transaction(&mut self, session: &str) -> Option<(String, RpcError)> {
+		let index = self.session_index(session)?;
+		self.open[index].transaction.worker_gone()
 	}
 
 	/// `query.execute`: checks the session, validates the parameters and hands the job to the
@@ -335,6 +427,9 @@ impl Sessions {
 			})?;
 		check_generation(&self.open[index].key, generation)?;
 		let session = &mut self.open[index];
+		session
+			.transaction
+			.check_query(params, session.executions.active() != 0)?;
 		if params.get("mode").and_then(Value::as_str) == Some("explain") {
 			session.require_tools()?;
 		}
@@ -530,6 +625,7 @@ impl Sessions {
 	pub(crate) fn export(&self, params: &Map<String, Value>) -> Result<Value, RpcError> {
 		let session = self.open_session(params)?;
 		session.require_tools()?;
+		session.transaction.available()?;
 		session.executions.export(params)
 	}
 
@@ -592,16 +688,25 @@ impl Sessions {
 			return Vec::new();
 		};
 		if let Some(index) = self.session_index(session_id) {
-			let registry = &mut self.open[index].executions;
+			let session = &mut self.open[index];
+			let registry = &mut session.executions;
 			return match event {
 				// Answered by `Sessions::prepared`; the request loop holds the pending request.
 				Event::Prepared { .. } => Vec::new(),
 				// Answered by `server::Server::handle_event`; the reply names no session state.
-				Event::Response { .. } | Event::NetworkConnected { .. } => Vec::new(),
+				Event::Response { .. }
+				| Event::Transaction { .. }
+				| Event::NetworkConnected { .. } => Vec::new(),
 				Event::Started { execution, .. } => registry.started(&execution),
 				Event::Finished {
 					execution, outcome, ..
-				} => registry.finished(&execution, outcome, result_ttl()),
+				} => {
+					let messages = registry.finished(&execution, outcome, result_ttl());
+					if let Some(state) = registry.state_of(&execution) {
+						session.transaction.query_finished(state);
+					}
+					messages
+				}
 				Event::WorkerGone { .. } => registry.worker_gone(),
 			};
 		}
@@ -622,9 +727,10 @@ impl Sessions {
 			} => registry.finished(&execution, outcome, result_ttl()),
 			Event::Started { execution, .. } => registry.started(&execution),
 			Event::WorkerGone { .. } => registry.worker_gone(),
-			Event::Prepared { .. } | Event::Response { .. } | Event::NetworkConnected { .. } => {
-				Vec::new()
-			}
+			Event::Prepared { .. }
+			| Event::Response { .. }
+			| Event::Transaction { .. }
+			| Event::NetworkConnected { .. } => Vec::new(),
 		};
 		registry.release_streams();
 		// The registry stays so that `query.getState` answers for the executions it holds; it is

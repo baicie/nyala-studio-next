@@ -66,7 +66,7 @@ export class NyalaQueryCompletionProvider implements CompletionItemProvider {
 
 	private session(context: NyalaQueryContext): { handle: INyalaConnectionHandle; defaultSchema: string } | undefined {
 		const binding = context.binding;
-		if (!binding?.driver || binding.driver === 'sqlite' || !context.isBindingCurrent(this.connections.runtimeState) || !supportsDriver(this.connections, binding.driver)) {
+		if (!binding?.driver || binding.driver === 'sqlite' || context.transaction || !context.isBindingCurrent(this.connections.runtimeState) || !supportsDriver(this.connections, binding.driver)) {
 			return undefined;
 		}
 		const row = this.connections.connections.find(row => row.profile.profileId === binding.profileId);

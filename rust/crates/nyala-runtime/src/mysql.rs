@@ -15,9 +15,11 @@ use futures_util::TryStreamExt;
 use serde_json::{json, Map, Value};
 use sqlx_core::{
 	column::Column, connection::ConnectOptions, error::Error, executor::Executor, query::query,
-	row::Row, statement::Statement, type_info::TypeInfo,
+	row::Row, statement::Statement, transaction::TransactionManager, type_info::TypeInfo,
 };
-use sqlx_mysql::{MySqlConnectOptions, MySqlConnection, MySqlDatabaseError, MySqlSslMode};
+use sqlx_mysql::{
+	MySqlConnectOptions, MySqlConnection, MySqlDatabaseError, MySqlSslMode, MySqlTransactionManager,
+};
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
@@ -37,6 +39,14 @@ pub(crate) use crate::readonly::mysql as validate;
 pub(crate) use lexical::ordinary_sql;
 pub(crate) const DRIVER: &str = "mysql";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(7);
+const CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+	Statement,
+	Explain,
+	Manual,
+}
 
 fn invalid() -> RpcError {
 	RpcError::new(ErrorKind::InvalidParams)
@@ -106,6 +116,13 @@ struct Pair {
 	control: MySqlConnection,
 	id: u64,
 	uuid: String,
+	rollback_only: bool,
+}
+
+impl Pair {
+	fn in_transaction(&self) -> bool {
+		MySqlTransactionManager::get_transaction_depth(&self.data) != 0
+	}
 }
 
 pub(crate) struct Database {
@@ -197,12 +214,79 @@ async fn authenticate(options: &MySqlConnectOptions) -> Result<(Pair, String), R
 			control,
 			id,
 			uuid,
+			rollback_only: false,
 		},
 		version,
 	))
 }
 
 impl Database {
+	pub(crate) fn begin_transaction(&self) -> Result<(), RpcError> {
+		let mut holder = self.pair.borrow_mut();
+		let pair = holder.as_mut().ok_or_else(lost)?;
+		if pair.in_transaction() {
+			return Err(RpcError::new(ErrorKind::InvalidSession));
+		}
+		let data = &mut pair.data;
+		let result = self.runtime.block_on(async {
+			timeout(CONTROL_TIMEOUT, async {
+				// Never inherit CHAIN or RELEASE from the server. SQLx checks
+				// SERVER_STATUS_IN_TRANS on the response to START TRANSACTION.
+				data.execute("SET SESSION completion_type=0").await?;
+				data.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+					.await?;
+				MySqlTransactionManager::begin(
+					data,
+					Some("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY".into()),
+				)
+				.await?;
+				data.execute("SAVEPOINT nyala_owner").await
+			})
+			.await
+		});
+		if !matches!(result, Ok(Ok(_))) {
+			holder.take();
+			return Err(lost());
+		}
+		Ok(())
+	}
+
+	pub(crate) fn commit_transaction(&self) -> Result<(), RpcError> {
+		self.finish_transaction(true)
+	}
+
+	pub(crate) fn rollback_transaction(&self) -> Result<(), RpcError> {
+		self.finish_transaction(false)
+	}
+
+	fn finish_transaction(&self, commit: bool) -> Result<(), RpcError> {
+		let mut holder = self.pair.borrow_mut();
+		let pair = holder.as_mut().ok_or_else(lost)?;
+		if !pair.in_transaction() || (commit && pair.rollback_only) {
+			return Err(RpcError::new(ErrorKind::InvalidSession));
+		}
+		let data = &mut pair.data;
+		let result = self.runtime.block_on(async {
+			timeout(CONTROL_TIMEOUT, async {
+				if commit {
+					// COMMIT alone can succeed after a server-side implicit
+					// rollback. Verify that the original transaction still exists.
+					data.execute("RELEASE SAVEPOINT nyala_owner").await?;
+					MySqlTransactionManager::commit(data).await
+				} else {
+					MySqlTransactionManager::rollback(data).await
+				}
+			})
+			.await
+		});
+		if !matches!(result, Ok(Ok(()))) {
+			holder.take();
+			return Err(RpcError::new(ErrorKind::UnknownCommitStatus));
+		}
+		pair.rollback_only = false;
+		Ok(())
+	}
+
 	pub(crate) fn test_result(&self) -> Value {
 		json!({"ok":true,"serverVersion":self.version,"elapsedMs":self.elapsed_ms})
 	}
@@ -223,6 +307,9 @@ impl Database {
 	) -> Result<Value, RpcError> {
 		let mut holder = self.pair.borrow_mut();
 		let pair = holder.as_mut().ok_or_else(lost)?;
+		if pair.in_transaction() {
+			return Err(RpcError::new(ErrorKind::InvalidSession));
+		}
 		let result=self.runtime.block_on(async{
 			tokio::select!{
 				biased;
@@ -242,26 +329,32 @@ impl Database {
 	/// The worker has already validated the original SELECT. Only the driver
 	/// supplies EXPLAIN and its options. No user-controlled plan modifiers.
 	pub(crate) fn explain(&self, sql: &str, duration: Duration, stop: &AtomicU8) -> Outcome {
-		self.execute_mode(sql, duration, stop, true)
+		self.execute_mode(sql, duration, stop, Mode::Explain)
 	}
 
 	pub(crate) fn execute(&self, sql: &str, duration: Duration, stop: &AtomicU8) -> Outcome {
-		self.execute_mode(sql, duration, stop, false)
+		self.execute_mode(sql, duration, stop, Mode::Statement)
 	}
 
-	fn execute_mode(
+	pub(crate) fn execute_in_transaction(
 		&self,
 		sql: &str,
 		duration: Duration,
 		stop: &AtomicU8,
-		explain: bool,
 	) -> Outcome {
+		self.execute_mode(sql, duration, stop, Mode::Manual)
+	}
+
+	fn execute_mode(&self, sql: &str, duration: Duration, stop: &AtomicU8, mode: Mode) -> Outcome {
 		let started = Instant::now();
 		let mut holder = self.pair.borrow_mut();
 		let result = match holder.as_mut() {
+			Some(pair) if pair.in_transaction() != (mode == Mode::Manual) || pair.rollback_only => {
+				Err(RpcError::new(ErrorKind::InvalidSession))
+			}
 			Some(pair) => self
 				.runtime
-				.block_on(self.run(pair, sql, duration, stop, explain)),
+				.block_on(self.run(pair, sql, duration, stop, mode)),
 			None => Err(lost()),
 		};
 		let elapsed_ms = started.elapsed().as_millis() as u64;
@@ -274,6 +367,12 @@ impl Database {
 				rollback: None,
 			},
 			Err(error) => {
+				if let Some(pair) = holder.as_mut() {
+					if mode == Mode::Manual && pair.in_transaction() {
+						pair.rollback_only = true;
+					}
+				}
+				let implicit = mode != Mode::Manual && error.kind != ErrorKind::InvalidSession;
 				let state = match error.kind {
 					ErrorKind::QueryTimeout | ErrorKind::QueryCancelled => State::Cancelled,
 					ErrorKind::NetworkUnreachable => {
@@ -287,7 +386,7 @@ impl Database {
 					results: vec![],
 					elapsed_ms,
 					error: Some(error),
-					rollback: Some(if state == State::Unknown {
+					rollback: implicit.then_some(if state == State::Unknown {
 						Rollback::Unknown
 					} else {
 						Rollback::RolledBack
@@ -303,10 +402,17 @@ impl Database {
 		sql: &str,
 		duration: Duration,
 		stop: &AtomicU8,
-		explain: bool,
+		mode: Mode,
 	) -> Result<Collected, RpcError> {
+		if mode == Mode::Manual {
+			validate(sql)?;
+		}
 		let marker = format!("/*nyala_{:016x}*/", RandomState::new().hash_one(pair.id));
-		let prefix = if explain { "EXPLAIN FORMAT=JSON " } else { "" };
+		let prefix = if mode == Mode::Explain {
+			"EXPLAIN FORMAT=JSON "
+		} else {
+			""
+		};
 		let marked = format!("{marker} {prefix}{sql}");
 		let interrupted = Cell::new(false);
 		let running = Cell::new(false);
@@ -316,7 +422,7 @@ impl Database {
 			duration,
 			&running,
 			&interrupted,
-			explain,
+			mode,
 		);
 		tokio::pin!(work);
 		let reason = tokio::select! {
@@ -393,12 +499,12 @@ async fn transaction(
 	duration: Duration,
 	running: &Cell<bool>,
 	interrupted: &Cell<bool>,
-	explain: bool,
+	mode: Mode,
 ) -> Result<Collected, RpcError> {
 	let ceiling = duration.as_millis() + 1000;
 	// MySQL 8.4 permits different server defaults. Pin the query_block
 	// representation only when requesting a plan under the same deadline.
-	let plan_version = if explain {
+	let plan_version = if mode == Mode::Explain {
 		", SESSION explain_json_format_version=1"
 	} else {
 		""
@@ -406,12 +512,16 @@ async fn transaction(
 	data.execute(format!("SET SESSION max_execution_time={ceiling}{plan_version}").as_str())
 		.await
 		.map_err(mysql_error)?;
-	data.execute("START TRANSACTION READ ONLY")
-		.await
-		.map_err(mysql_error)?;
-	let result = collect(data, sql, running, interrupted, explain).await;
+	if mode != Mode::Manual {
+		data.execute("START TRANSACTION READ ONLY")
+			.await
+			.map_err(mysql_error)?;
+	}
+	let result = collect(data, sql, running, interrupted, mode == Mode::Explain).await;
 	running.set(false);
-	data.execute("ROLLBACK").await.map_err(|_| lost())?;
+	if mode != Mode::Manual {
+		data.execute("ROLLBACK").await.map_err(|_| lost())?;
+	}
 	result
 }
 

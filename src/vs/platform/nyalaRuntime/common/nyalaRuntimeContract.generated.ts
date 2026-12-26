@@ -24,6 +24,9 @@ export const NYALA_RPC_REQUEST_METHODS = [
 	'result.fetchPage',
 	'result.export',
 	'result.release',
+	'transaction.begin',
+	'transaction.commit',
+	'transaction.rollback',
 ] as const;
 
 export const NYALA_RPC_NOTIFICATION_METHODS = [
@@ -253,6 +256,8 @@ export interface INyalaQueryExecuteParams {
 	readonly timeoutMs: number;
 	readonly maxInitialRows: number;
 	readonly cancelTokenId?: string;
+	readonly ownerId?: NyalaId;
+	readonly transactionId?: NyalaId;
 }
 
 export interface INyalaQueryExecuteResult {
@@ -328,6 +333,41 @@ export interface INyalaResultReleaseResult {
 	readonly released: boolean;
 }
 
+export interface INyalaTransactionBeginParams {
+	readonly sessionId: NyalaId;
+	readonly sessionGeneration: number;
+	readonly ownerId: NyalaId;
+}
+
+export interface INyalaTransactionBeginResult {
+	readonly transactionId: NyalaId;
+	readonly state: 'active';
+}
+
+export interface INyalaTransactionCommitParams {
+	readonly sessionId: NyalaId;
+	readonly sessionGeneration: number;
+	readonly ownerId: NyalaId;
+	readonly transactionId: NyalaId;
+}
+
+export interface INyalaTransactionCommitResult {
+	readonly transactionId: NyalaId;
+	readonly state: 'committed';
+}
+
+export interface INyalaTransactionRollbackParams {
+	readonly sessionId: NyalaId;
+	readonly sessionGeneration: number;
+	readonly ownerId: NyalaId;
+	readonly transactionId: NyalaId;
+}
+
+export interface INyalaTransactionRollbackResult {
+	readonly transactionId: NyalaId;
+	readonly state: 'rolledBack';
+}
+
 export interface INyalaQueryStateChangedParams {
 	readonly executionId: NyalaId;
 	readonly sequence: number;
@@ -359,6 +399,9 @@ export interface INyalaRuntimeRequestParams {
 	readonly 'result.fetchPage': INyalaResultFetchPageParams;
 	readonly 'result.export': INyalaResultExportParams;
 	readonly 'result.release': INyalaResultReleaseParams;
+	readonly 'transaction.begin': INyalaTransactionBeginParams;
+	readonly 'transaction.commit': INyalaTransactionCommitParams;
+	readonly 'transaction.rollback': INyalaTransactionRollbackParams;
 }
 
 /** Every request method of the v1 catalog, keyed by its name. */
@@ -377,6 +420,9 @@ export interface INyalaRuntimeRequestResults {
 	readonly 'result.fetchPage': INyalaResultFetchPageResult;
 	readonly 'result.export': INyalaResultExportResult;
 	readonly 'result.release': INyalaResultReleaseResult;
+	readonly 'transaction.begin': INyalaTransactionBeginResult;
+	readonly 'transaction.commit': INyalaTransactionCommitResult;
+	readonly 'transaction.rollback': INyalaTransactionRollbackResult;
 }
 
 export type NyalaRequestMethod = keyof INyalaRuntimeRequestParams;

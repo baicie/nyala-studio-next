@@ -208,6 +208,10 @@ impl Executions {
 			.count()
 	}
 
+	pub(crate) fn state_of(&self, execution: &str) -> Option<State> {
+		self.entry(execution).map(|entry| entry.state)
+	}
+
 	/// `runtime.health` `pendingResults`: result handles nobody released yet.
 	pub fn pending_results(&self) -> usize {
 		self.handles.len()

@@ -32,6 +32,18 @@
 | CSV / JSON 完整结果导出 | 后续 | 必需 | 必需 |
 | 多结果集 | 后续 | 协议明确 | 驱动明确 |
 
+## 只读事务与断线恢复
+
+[N-402](../../adr/0014-transaction-ownership.md) 先运行 Rust 工作区、Nyala Node 与 Chromium 套件。下方两组网络库命令已开启 `--transactions`。SQLite 使用 `node --experimental-strip-types scripts/nyala/smoke-sqlite.ts --transactions --app "/Applications/Nyala Studio.app"`。开发版省略 `--app`，设置 NYALA_RUNTIME_PATH 指向对应的调试引擎。每次使用新证据目录。故障注入仅用于临时回环夹具，不可指向用户连接。
+
+| 场景 | 验收条件 |
+|---|---|
+| 协商与归属 | 旧客户端维持原功能。拒绝缺失或过期身份、其他标签、其他会话、嵌套开启、重复结束。控制未完成时拒绝并发操作 |
+| 只读与资源 | 独立写者改变真库，原事务重复读取保持快照，结束后可见变化。验证 SQLite 流式游标释放及事务内超限。失败或取消后只能回滚，关闭会话释放资源 |
+| 桌面操作 | 会话被原查询标签独占，其他连接可用。两次读取后提交，失败后回滚，关闭所属标签释放。工作区不恢复原事务 |
+| 查询中断 | MySQL 与 PostgreSQL 在事务读取中断开连接，提示丢失，新会话须手动绑定 |
+| 提交回执丢失 | [回环代理](../../../scripts/nyala/commit-fault.ts) 观察到数据库成功响应后截断传输。核对提交结果未知、禁止执行、确认警示、重新绑定后无自动查询，COMMIT 计数仍为 1。另在 Rust 测试中模拟提交或回滚应答前工作线程丢失 |
+
 ## MySQL 只读预览验收
 
 使用 [MySQL 8.4 临时夹具](../../../scripts/nyala/mysql-fixture.sh) 与[桌面脚本](../../../scripts/nyala/smoke-mysql.ts)，需 MySQL 8.4 完整二进制目录、OpenSSL 3 和仓库指定的 Node.js、Rust 工具链。仅操作新建的测试实例。使用独立账号和私有测试证书，不改变系统信任设置。
@@ -50,7 +62,7 @@
   NYALA_TEST_MYSQL_FIXTURE="$fixture" cargo test --manifest-path rust/Cargo.toml \
     --locked -p nyala-runtime --lib live_mysql -- --ignored
   node --experimental-strip-types scripts/nyala/smoke-mysql.ts \
-    --fixture "$fixture" --app "/Applications/Nyala Studio.app" \
+    --transactions --fixture "$fixture" --app "/Applications/Nyala Studio.app" \
     --port 9362 --evidence "$run_dir/desktop"
 )
 ```
@@ -85,7 +97,7 @@
   NYALA_TEST_PG_FIXTURE="$fixture" cargo test --manifest-path rust/Cargo.toml \
     --locked -p nyala-runtime --lib live_postgres -- --ignored
   node --experimental-strip-types scripts/nyala/smoke-postgres.ts \
-    --fixture "$fixture" --app "/Applications/Nyala Studio.app" \
+    --transactions --fixture "$fixture" --app "/Applications/Nyala Studio.app" \
     --port 9361 --evidence "$run_dir/desktop"
 )
 ```

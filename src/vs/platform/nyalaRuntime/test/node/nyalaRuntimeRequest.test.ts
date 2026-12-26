@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { cancelParams, connectionParams, connectionTarget, describeParams, executeParams, executionRef, exportParams, fetchPageParams, listObjectsParams, MAX_SQL_BYTES, NyalaRequestError, resultRef, sessionRef } from '../../common/nyalaRuntimeRequest.js';
+import { cancelParams, connectionParams, connectionTarget, describeParams, executeParams, executionRef, exportParams, fetchPageParams, listObjectsParams, MAX_SQL_BYTES, NyalaRequestError, resultRef, sessionRef, transactionParams } from '../../common/nyalaRuntimeRequest.js';
 
 suite('Nyala runtime bridge parameters', () => {
 
@@ -108,6 +108,26 @@ suite('Nyala runtime bridge parameters', () => {
 		assert.strictEqual(exportParams({ ...request, format: 'json', cursor: 'next' }).cursor, 'next');
 		for (const change of [{ sessionGeneration: 0 }, { resultId: '' }, { executionId: undefined }, { format: 'sql' }, { cursor: undefined }, { cursor: '' }, { cursor: 'x'.repeat(513) }, { path: '/tmp/out' }]) {
 			assert.throws(() => exportParams({ ...request, ...change }), NyalaRequestError);
+		}
+	});
+
+	test('transaction controls require a session, an owner and the expected transaction id only', () => {
+		const begin = { sessionId: 's_1', sessionGeneration: 2, ownerId: 'tab_a' };
+		const finish = { ...begin, transactionId: 'tx_1' };
+		assert.deepStrictEqual(transactionParams(begin, 'begin'), begin);
+		assert.deepStrictEqual(transactionParams(finish, 'finish'), finish);
+		assert.throws(() => transactionParams(finish, 'begin'), NyalaRequestError);
+		assert.throws(() => transactionParams(begin, 'finish'), NyalaRequestError);
+		for (const change of [{ ownerId: undefined }, { sessionGeneration: 0 }, { transactionId: 'bad' }, { sql: 'COMMIT' }, { readOnly: false }]) {
+			assert.throws(() => transactionParams({ ...finish, ...change }, 'finish'), NyalaRequestError);
+		}
+	});
+
+	test('execution forwards both ownership ids or refuses to run', () => {
+		const query = { sessionId: 's_1', sessionGeneration: 2, ownerId: 'tab_a', transactionId: 'tx_1', sql: 'SELECT 1', mode: 'statement', timeoutMs: 1000, maxInitialRows: 10 };
+		assert.deepStrictEqual(executeParams(query), query);
+		for (const change of [{ ownerId: undefined }, { transactionId: null }, { transactionId: 'bad' }, { mode: 'script' }, { mode: 'explain' }]) {
+			assert.throws(() => executeParams({ ...query, ...change }), NyalaRequestError);
 		}
 	});
 
