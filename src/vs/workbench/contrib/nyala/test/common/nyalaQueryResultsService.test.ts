@@ -57,6 +57,7 @@ class FakeExecutionService extends Disposable {
 
 	available = true;
 
+	hasExportBinding(): boolean { return this.available; }
 	canExport(): boolean { return this.available; }
 
 	readonly cursors: (string | null)[] = [];

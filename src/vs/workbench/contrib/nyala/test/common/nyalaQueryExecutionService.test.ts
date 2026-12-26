@@ -9,7 +9,8 @@
 
 import assert from 'assert';
 import { DeferredPromise } from '../../../../../base/common/async.js';
-import { Emitter } from '../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
+import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import {
@@ -19,9 +20,11 @@ import {
 	NyalaRuntimeCommand,
 } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeIpc.js';
 import { INyalaRuntimeErrorObject } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeContract.generated.js';
+import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { INyalaCatalog, INyalaConnectionHandle, INyalaConnectionService, INyalaConnectionState, INyalaRuntimeBridge } from '../../connections/common/nyalaConnectionService.js';
 import { NyalaQueryContextService } from '../../query/common/nyalaQueryContextService.js';
 import { NyalaQueryExecutionService } from '../../query/common/nyalaQueryExecutionService.js';
+import { NyalaQueryResultsService } from '../../query/common/nyalaQueryResultsService.js';
 
 interface IRequest {
 	readonly command: NyalaRuntimeCommand;
@@ -396,6 +399,38 @@ suite('Nyala query execution service', () => {
 		request.answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'queued', sequence: 1 } });
 		await promise;
 		assert.ok(!service.getExecution('q_1')?.snapshot.exportable);
+	});
+
+	test('transaction control pauses export without releasing a paged result on the same session', async () => {
+		await boundTab('q_1');
+		const context = contextService.get('q_1')!;
+		context.bind({ ...context.binding!, driver: 'postgresql' }, { readOnly: true });
+		connections.setRuntime({ generation: 1, status: 'ready', supportsPostgreSQL: true, supportsTransactions: true, supportsResultExport: true });
+		const editors = new class extends mock<IEditorService>() {
+			override readonly onDidActiveEditorChange = Event.None;
+		}();
+		const results = store.add(new NyalaQueryResultsService(editors, service, contextService, connections));
+		const pending = transaction('begin');
+		bridge.pending(NyalaRuntimeCommand.TransactionBegin)[0].answer.complete({ ok: true, runtimeGeneration: 1, result: { transactionId: 'tx_a', state: 'active' } });
+		await pending;
+		const { request, promise } = await start('q_1');
+		request.answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'queued', sequence: 1 } });
+		await promise;
+		bridge.queryChanges.fire(stateEvent('ex_1', 'running', 2));
+		bridge.queryChanges.fire(stateEvent('ex_1', 'completed', 3, { resultIds: ['rs_1'] }));
+		bridge.pending(NyalaRuntimeCommand.ResultFetchPage)[0].answer.complete({ ok: true, runtimeGeneration: 1, result: {
+			columns: [{ ordinal: 0, name: 'n', nativeType: 'INTEGER' }], rows: [[{ type: 'int64', text: '1' }]], hasMore: true, nextCursor: 'next',
+		} });
+		await bridge.flush();
+		assert.strictEqual(results.get('q_1')?.exportExecutionId, 'ex_1');
+		const commit = transaction('commit');
+		assert.strictEqual(results.get('q_1')?.exportExecutionId, undefined);
+		assert.strictEqual(results.get('q_1')?.hasMore, true);
+		bridge.pending(NyalaRuntimeCommand.TransactionCommit)[0].answer.complete({ ok: true, runtimeGeneration: 1, result: { transactionId: 'tx_a', state: 'committed' } });
+		await commit;
+		assert.strictEqual(results.get('q_1')?.exportExecutionId, 'ex_1');
+		assert.strictEqual(results.get('q_1')?.hasMore, true);
+		assert.strictEqual(bridge.pending(NyalaRuntimeCommand.ResultRelease).length, 0);
 	});
 
 	test('MySQL export uses the retained result and stops when the session changes', async () => {

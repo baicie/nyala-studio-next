@@ -160,12 +160,12 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 		if (!entry) {
 			return emptyState(queryId, this.activeConnectionName);
 		}
-		return stateOf(entry);
+		return stateOf(entry, this.executionService);
 	}
 
 	get(queryId: string): INyalaQueryResultsState | undefined {
 		const entry = this.entries.get(queryId);
-		return entry ? stateOf(entry) : undefined;
+		return entry ? stateOf(entry, this.executionService) : undefined;
 	}
 
 	private syncActiveEditor(): void {
@@ -454,7 +454,7 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 	}
 
 	private checkExportBinding(entry: IQueryEntry): void {
-		if (entry.exportable && entry.lease && !this.executionService.canExport(entry.lease)) {
+		if (entry.exportable && entry.lease && !this.executionService.hasExportBinding(entry.lease)) {
 			this.endRead(entry);
 			entry.phase = entry.columns.length ? 'ready' : 'unavailable';
 			entry.message = localize('nyala.results.noExport', 'The original connection or result is no longer available. Run the query again to export.');
@@ -488,7 +488,7 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 	}
 }
 
-function stateOf(entry: IQueryEntry): INyalaQueryResultsState {
+function stateOf(entry: IQueryEntry, execution: INyalaQueryExecutionService): INyalaQueryResultsState {
 	return {
 		queryId: entry.queryId,
 		resultId: entry.resultId,
@@ -500,7 +500,8 @@ function stateOf(entry: IQueryEntry): INyalaQueryResultsState {
 		hasMore: entry.nextCursor !== null,
 		rowOffset: entry.rowOffset,
 		isExplain: entry.isExplain,
-		exportExecutionId: entry.exportable && entry.lease && (entry.phase === 'ready' || (entry.phase === 'loading' && entry.rows.length > 0)) ? entry.executionId : undefined,
+		exportExecutionId: entry.exportable && entry.lease && execution.canExport(entry.lease)
+			&& (entry.phase === 'ready' || (entry.phase === 'loading' && entry.rows.length > 0)) ? entry.executionId : undefined,
 		canCancel: (entry.phase === 'running' && !!entry.executionId) || (!!entry.lease && (entry.phase === 'loading' || entry.nextCursor !== null)),
 		rowCountEstimate: entry.rowCountEstimate,
 		message: entry.message,

@@ -393,6 +393,17 @@ fn live_mysql_metadata_values_and_permissions() {
 #[ignore = "requires NYALA_TEST_MYSQL_FIXTURE"]
 fn live_mysql_interrupts_only_its_own_query_and_reuses_the_connection() {
 	let db = connect(fixture("b").as_object().unwrap(), true).unwrap();
+	// A server can default to RELEASE on both connections. Neither the
+	// implicit query rollback nor the cancel path should close its socket.
+	{
+		let mut holder = db.pair.borrow_mut();
+		let pair = holder.as_mut().unwrap();
+		for conn in [&mut pair.data, &mut pair.control] {
+			db.runtime
+				.block_on(conn.execute("SET SESSION completion_type=2"))
+				.unwrap();
+		}
+	}
 	let stop = AtomicU8::new(0);
 	let execute = |sql: &str, ms: u64| db.execute(sql, Duration::from_millis(ms), &stop);
 	let before = execute("SELECT CONNECTION_ID()", 2000);
