@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nyala.studio/rpc/v1/nyala-rpc.v1.schema.json",
-  "title": "Nyala RPC envelope v1.3",
-  "description": "Nyala Studio stdio RPC v1.3 的可执行合同。成功响应的 result 由校验脚本按配对请求的方法做方法级校验。",
+  "title": "Nyala RPC envelope v1.4",
+  "description": "Nyala Studio stdio RPC v1.4 的可执行合同。成功响应的 result 由校验脚本按配对请求的方法做方法级校验。",
   "oneOf": [
     {
       "$ref": "#/$defs/request"

@@ -3,6 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import type { NyalaSqlDialect } from './nyalaSqlStatements.js';
+
 // Unlike the execution splitter, completion must tolerate unfinished SQL and look
 // *past* the cursor for FROM aliases. Only simple relation references are resolved.
 interface IToken {
@@ -22,13 +24,16 @@ export interface INyalaSqlCompletion {
 	readonly end: number;
 	readonly relations: boolean;
 	readonly qualifier?: string;
+	readonly database?: string;
 	readonly sources: readonly INyalaCompletionSource[];
 }
 
 /** Scan only through the current statement. Never return a context inside a comment or quote. */
-function statementTokens(sql: string, offset: number): IToken[] | undefined {
+function statementTokens(sql: string, offset: number, mysql: boolean): IToken[] | undefined {
 	const tokens: IToken[] = [];
-	const scan = /--|\/\*|[Ee]'|\$(?:[A-Za-z_\u0080-\uFFFF][\w\u0080-\uFFFF]*)?\$|[A-Za-z_\u0080-\uFFFF][\w$\u0080-\uFFFF]*|\S/g;
+	const scan = mysql
+		? /--(?=[ \t\r\n\f\v]|$)|\/\*|[\w$\u0080-\uFFFF]+|\S/g
+		: /--|\/\*|[Ee]'|\$(?:[A-Za-z_\u0080-\uFFFF][\w\u0080-\uFFFF]*)?\$|[A-Za-z_\u0080-\uFFFF][\w$\u0080-\uFFFF]*|\S/g;
 	for (let match; (match = scan.exec(sql));) {
 		const start = match.index;
 		let raw = match[0];
@@ -39,10 +44,10 @@ function statementTokens(sql: string, offset: number): IToken[] | undefined {
 			tokens.length = 0;
 			continue;
 		}
-		const comment = raw === '--' || raw === '/*';
+		const lineComment = raw === '--' || (mysql && raw === '#');
 		let end = scan.lastIndex;
 		let closed = true;
-		if (raw === '--') {
+		if (lineComment) {
 			while (end < sql.length && sql[end] !== '\n' && sql[end] !== '\r') {
 				end++;
 			}
@@ -61,16 +66,17 @@ function statementTokens(sql: string, offset: number): IToken[] | undefined {
 				}
 			}
 			closed = !depth;
-		} else if (raw.startsWith('$') && raw.length >= 2) {
+		} else if (!mysql && raw.startsWith('$') && raw.length >= 2) {
 			const close = sql.indexOf(raw, end);
 			closed = close >= 0;
 			end = closed ? close + raw.length : sql.length;
-		} else if (raw === '"' || raw.endsWith('\'') || raw === '`' || raw === '[') {
+		} else if (raw === '"' || raw.endsWith('\'') || raw === '`' || (!mysql && raw === '[')) {
 			const delimiter = raw === '[' ? ']' : raw.at(-1)!;
+			const backslash = mysql ? delimiter !== '`' : raw.length === 2;
 			closed = false;
 			while (end < sql.length) {
 				const char = sql[end++];
-				if (raw.length === 2 && char === '\\') {
+				if (backslash && char === '\\') {
 					end++;
 				} else if (char === delimiter) {
 					if (sql[end] !== delimiter) {
@@ -81,7 +87,9 @@ function statementTokens(sql: string, offset: number): IToken[] | undefined {
 				}
 			}
 		} else {
-			const name = /^[A-Za-z_\u0080-\uFFFF]/.test(raw) ? raw.toLowerCase() : undefined;
+			// MySQL database and table names may be case-sensitive on the server.
+			const name = mysql ? (/[A-Za-z_$\u0080-\uFFFF]/.test(raw) ? raw : undefined)
+				: /^[A-Za-z_\u0080-\uFFFF]/.test(raw) ? raw.toLowerCase() : undefined;
 			tokens.push({ start, raw, name });
 			continue;
 		}
@@ -89,9 +97,10 @@ function statementTokens(sql: string, offset: number): IToken[] | undefined {
 			return undefined;
 		}
 		scan.lastIndex = end;
-		if (!comment) {
+		if (!lineComment && raw !== '/*') {
 			raw = sql.slice(start, end);
-			const name = raw[0] === '"' && closed ? raw.slice(1, -1).replaceAll('""', '"') : undefined;
+			const quote = mysql ? '`' : '"';
+			const name = raw[0] === quote && closed ? raw.slice(1, -1).replaceAll(quote + quote, quote) : undefined;
 			tokens.push({ start, raw, name });
 		}
 	}
@@ -100,7 +109,7 @@ function statementTokens(sql: string, offset: number): IToken[] | undefined {
 
 // Each parenthesized SELECT owns a scope. Expressions such as COUNT(t.) retain
 // their enclosing query's aliases. A subquery is never a candidate table name.
-function queryAt(tokens: IToken[], offset: number): IToken[] {
+function queryAt(tokens: IToken[], offset: number, mysql: boolean): IToken[] {
 	const stack: IToken[][] = [[]];
 	let query = stack[0];
 	for (let i = 0; i < tokens.length; i++) {
@@ -108,10 +117,13 @@ function queryAt(tokens: IToken[], offset: number): IToken[] {
 		if (token.raw === ')' && stack.length > 1) {
 			stack.pop();
 		}
+		if (mysql && /^(union|intersect|except)$/i.test(token.raw)) {
+			stack[stack.length - 1] = [];
+		}
 		const scope = stack.at(-1)!;
 		scope.push(token);
 		if (token.raw === '(') {
-			stack.push(tokens[i + 1]?.name === 'select' || tokens[i + 1]?.name === 'with' ? [] : scope);
+			stack.push(/^(select|with)$/i.test(tokens[i + 1]?.raw ?? '') ? [] : scope);
 		}
 		if (token.start < offset) {
 			query = stack.at(-1)!;
@@ -123,7 +135,7 @@ function queryAt(tokens: IToken[], offset: number): IToken[] {
 const clauses = new Set(['select', 'from', 'as', 'join', 'inner', 'left', 'right', 'full', 'outer', 'cross', 'natural', 'on', 'using', 'where', 'group', 'order', 'having', 'offset', 'limit', 'union', 'intersect', 'except', 'window', 'fetch', 'for']);
 
 function identifier(token: IToken | undefined): string | undefined {
-	return token?.name && (token.raw.startsWith('"') || !clauses.has(token.name)) ? token.name : undefined;
+	return token?.name && (token.raw.startsWith('"') || token.raw.startsWith('`') || !clauses.has(token.name.toLowerCase())) ? token.name : undefined;
 }
 
 function relationSources(tokens: IToken[]): INyalaCompletionSource[] {
@@ -143,6 +155,10 @@ function relationSources(tokens: IToken[]): INyalaCompletionSource[] {
 		let schema: string | undefined;
 		if (tokens[j + 1]?.raw === '.') {
 			schema = identifier(tokens[j]);
+			// A malformed explicit qualifier must never fall back to the default database.
+			if (!schema) {
+				continue;
+			}
 			j += 2;
 		}
 		const name = identifier(tokens[j]);
@@ -155,22 +171,25 @@ function relationSources(tokens: IToken[]): INyalaCompletionSource[] {
 	return sources;
 }
 
-export function nyalaSqlCompletion(sql: string, offset: number): INyalaSqlCompletion | undefined {
-	const statement = statementTokens(sql, offset);
+export function nyalaSqlCompletion(sql: string, offset: number, dialect?: NyalaSqlDialect): INyalaSqlCompletion | undefined {
+	const mysql = dialect === 'mysql';
+	const statement = statementTokens(sql, offset, mysql);
 	if (!statement) {
 		return undefined;
 	}
-	const tokens = queryAt(statement, offset);
-	const editing = tokens.find(token => token.name && token.raw[0] !== '"' && token.start <= offset && token.start + token.raw.length >= offset);
+	const tokens = queryAt(statement, offset, mysql);
+	const editing = tokens.find(token => token.name && token.raw[0] !== '"' && token.raw[0] !== '`' && token.start <= offset && token.start + token.raw.length >= offset);
 	const start = editing?.start ?? offset;
 	const end = editing ? start + editing.raw.length : offset;
 	const before = tokens.filter(token => token.start < start);
 	const qualified = before.at(-1)?.raw === '.';
 	const qualifier = qualified ? identifier(before.at(-2)) : undefined;
-	if (qualified && !qualifier) {
+	const databaseQualified = mysql && qualified && before.at(-3)?.raw === '.';
+	const database = databaseQualified ? identifier(before.at(-4)) : undefined;
+	if ((qualified && !qualifier) || (databaseQualified && !database)) {
 		return undefined;
 	}
 	const relations = /^(from|join)$/i.test(before.at(qualified ? -3 : -1)?.raw ?? '');
 	const sources = relations ? [] : relationSources(tokens);
-	return { start, end, relations, qualifier, sources: qualifier ? sources.filter(source => source.alias === qualifier) : sources };
+	return { start, end, relations, qualifier, database, sources: qualifier ? sources.filter(source => source.alias === qualifier) : sources };
 }

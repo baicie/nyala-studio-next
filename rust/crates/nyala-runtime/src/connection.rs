@@ -59,11 +59,30 @@ struct SessionKey {
 #[derive(Debug)]
 struct OpenSession {
 	key: SessionKey,
+	/// Driver-level opt-in, in addition to the per-method features checked by Server.
+	driver_tools: bool,
 	read_only: bool,
 	/// Created with the session so its ids start with the session id.
 	executions: Executions,
 	/// The thread that owns the connection.
 	worker: Worker,
+}
+
+impl OpenSession {
+	fn require_tools(&self) -> Result<(), RpcError> {
+		if self.driver_tools {
+			Ok(())
+		} else if self.key.driver == crate::mysql::DRIVER {
+			Err(RpcError::with_detail(
+				ErrorKind::ProtocolMismatch,
+				"mysql.tools was not negotiated",
+			))
+		} else {
+			Err(invalid(
+				"query plans and complete exports require a supported network session",
+			))
+		}
+	}
 }
 
 /// A session that was closed while one of its executions was still stopping. Its worker is joined
@@ -147,7 +166,7 @@ impl Sessions {
 		}
 
 		let database = Database::open(target.path, target.read_only)?;
-		self.register(DRIVER, target.read_only, |session, events| {
+		self.register(DRIVER, target.read_only, false, |session, events| {
 			Worker::spawn(session, database, events)
 		})
 	}
@@ -156,11 +175,16 @@ impl Sessions {
 	pub(crate) fn open_remote(
 		&mut self,
 		database: crate::remote::Remote,
+		mysql_tools: bool,
 	) -> Result<Value, RpcError> {
 		if self.open.len() >= MAX_OPEN_SESSIONS {
 			return Err(RpcError::new(ErrorKind::ResourceLimit));
 		}
-		self.register(database.driver(), true, |session, events| {
+		let driver_tools = match &database {
+			crate::remote::Remote::Postgres(_) => true,
+			crate::remote::Remote::MySql(_) => mysql_tools,
+		};
+		self.register(database.driver(), true, driver_tools, |session, events| {
 			Worker::remote(session, database, events)
 		})
 	}
@@ -169,6 +193,7 @@ impl Sessions {
 		&mut self,
 		driver: &'static str,
 		read_only: bool,
+		driver_tools: bool,
 		spawn: impl FnOnce(&str, events::Sender) -> Result<Worker, RpcError>,
 	) -> Result<Value, RpcError> {
 		self.opened += 1;
@@ -195,6 +220,7 @@ impl Sessions {
 		let executions = Executions::new(&key.id);
 		self.open.push(OpenSession {
 			key,
+			driver_tools,
 			read_only,
 			executions,
 			worker,
@@ -309,6 +335,9 @@ impl Sessions {
 			})?;
 		check_generation(&self.open[index].key, generation)?;
 		let session = &mut self.open[index];
+		if params.get("mode").and_then(Value::as_str) == Some("explain") {
+			session.require_tools()?;
+		}
 		let job = session
 			.executions
 			.begin(params, session.read_only)
@@ -500,9 +529,7 @@ impl Sessions {
 	/// Unlike a grid read, exporting requires the original session to remain open.
 	pub(crate) fn export(&self, params: &Map<String, Value>) -> Result<Value, RpcError> {
 		let session = self.open_session(params)?;
-		if session.key.driver != crate::postgres::DRIVER {
-			return Err(invalid("result.export requires a PostgreSQL session"));
-		}
+		session.require_tools()?;
 		session.executions.export(params)
 	}
 

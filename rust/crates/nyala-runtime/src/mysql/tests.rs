@@ -93,6 +93,10 @@ fn mysql_allows_only_read_queries_in_the_pinned_dialect() {
 		"SELECT * FROM f()",
 		"SHOW TABLES",
 		"EXPLAIN SELECT 1",
+		"EXPLAIN FORMAT=JSON SELECT 1",
+		"EXPLAIN ANALYZE SELECT SLEEP(20)",
+		"ANALYZE TABLE source_marker",
+		"SELECT 1; EXPLAIN ANALYZE SELECT 2",
 		"WITH c AS (SELECT 1) UPDATE t SET x=1",
 	] {
 		assert!(validate(sql).is_err(), "{sql}");
@@ -175,13 +179,17 @@ fn live_mysql_metadata_values_and_permissions() {
 		json!([{"kind":"schema","name":"nyala_a"}])
 	);
 	let mut request = json!({"schema":"nyala_a","kinds":["table"],"limit":1});
-	let page = list(request.clone());
-	assert_eq!(page["objects"][0]["name"], "events");
-	assert_eq!(page["hasMore"], true);
-	request["cursor"] = page["nextCursor"].clone();
-	let page = list(request.clone());
-	assert_eq!(page["objects"][0]["name"], "source_marker");
-	assert_eq!(page["hasMore"], false);
+	for (i, name) in ["completion_probe", "events", "export_rows", "source_marker"]
+		.into_iter()
+		.enumerate()
+	{
+		let page = list(request.clone());
+		assert_eq!(page["objects"][0]["name"], name);
+		assert_eq!(page["hasMore"], i < 3);
+		if i < 3 {
+			request["cursor"] = page["nextCursor"].clone();
+		}
+	}
 	request["kinds"] = json!(["view"]);
 	assert!(db
 		.metadata(MetadataCall::ListObjects, request.as_object().unwrap())
@@ -297,9 +305,45 @@ fn live_mysql_interrupts_only_its_own_query_and_reuses_the_connection() {
 
 #[test]
 #[ignore = "requires NYALA_TEST_MYSQL_FIXTURE"]
-fn live_mysql_rpc_keeps_session_and_feature_boundaries() {
+fn live_mysql_estimates_pin_the_plan_version_and_limit_payloads_without_losing_the_session() {
+	let db = connect(fixture("a").as_object().unwrap(), true).unwrap();
+	{
+		let mut holder = db.pair.borrow_mut();
+		let data = &mut holder.as_mut().unwrap().data;
+		db.runtime
+			.block_on(data.execute("SET SESSION explain_json_format_version=2"))
+			.unwrap();
+	}
+
+	let stop = AtomicU8::new(Stop::Cancelled as u8);
+	let explain = |sql: &str| {
+		validate(sql).unwrap();
+		db.explain(sql, Duration::from_secs(5), &stop)
+	};
+	let cancelled = explain("SELECT 1");
+	assert_eq!(cancelled.state, State::Cancelled);
+	assert_eq!(cancelled.error.unwrap().kind, ErrorKind::QueryCancelled);
+	stop.store(0, Ordering::SeqCst);
+	let plan = explain("SELECT label FROM source_marker");
+	assert_eq!(plan.state, State::Completed, "{plan:?}");
+	let text = plan.results[0].rows[0][0]["value"].as_str().unwrap();
+	let value: Value = serde_json::from_str(text).unwrap();
+	assert_eq!(value["query_block"]["table"]["table_name"], "source_marker");
+
+	// JSON-escaping this literal expands attached_condition beyond the plan
+	// limit while the original SQL stays below the 256 KiB parser limit.
+	let large = explain(&format!(
+		"SELECT label FROM source_marker WHERE label LIKE '%{}'",
+		"\x01".repeat(190 * 1024),
+	));
+	assert!(large.results.is_empty());
+	assert_eq!(large.error.unwrap().kind, ErrorKind::ResourceLimit);
+	assert_eq!(explain("SELECT 1").state, State::Completed);
+}
+
+fn rpc_session(features: &[&str]) -> (Value, impl FnMut(&str, Value) -> Value) {
 	let mut server = crate::server::Server::new();
-	let mut rpc = |method: &str, params: Value| {
+	let mut rpc = move |method: &str, params: Value| {
 		let request = json!({"jsonrpc":"2.0","method":method,"id":"rq_mysql","params":params});
 		let reply = server.round_trip(&serde_json::to_vec(&request).unwrap());
 		server.settle();
@@ -313,7 +357,7 @@ fn live_mysql_rpc_keeps_session_and_feature_boundaries() {
 		"runtime.hello",
 		json!({
 			"protocolMajor":1, "protocolMinor":3,"clientBuild":"test",
-			"supportedFeatures":["mysql","query.execute","result.fetchPage","query.explain","result.export"]
+			"supportedFeatures":features
 		}),
 	);
 	assert_eq!(
@@ -326,15 +370,31 @@ fn live_mysql_rpc_keeps_session_and_feature_boundaries() {
 	assert_eq!(session["capabilities"]["readOnly"], true);
 	let key =
 		json!({"sessionId":session["sessionId"],"sessionGeneration":session["sessionGeneration"]});
+	(key, rpc)
+}
+
+#[test]
+#[ignore = "requires NYALA_TEST_MYSQL_FIXTURE"]
+fn live_mysql_rpc_keeps_session_and_feature_boundaries() {
+	let (key, mut rpc) = rpc_session(&[
+		"mysql",
+		"query.execute",
+		"result.fetchPage",
+		"query.explain",
+		"result.export",
+	]);
 	let mut request = key.clone();
 	request["sql"] = json!("SELECT label FROM source_marker");
 	request["timeoutMs"] = json!(3000);
 	request["maxInitialRows"] = json!(10);
-	for mode in ["script", "explain"] {
+	for (mode, kind) in [
+		("script", "INVALID_PARAMS"),
+		("explain", "PROTOCOL_MISMATCH"),
+	] {
 		request["mode"] = json!(mode);
 		assert_eq!(
 			rpc("query.execute", request.clone())["error"]["data"]["kind"],
-			"INVALID_PARAMS"
+			kind
 		);
 	}
 	request["mode"] = json!("statement");
@@ -356,11 +416,138 @@ fn live_mysql_rpc_keeps_session_and_feature_boundaries() {
 	export["cursor"] = Value::Null;
 	assert_eq!(
 		rpc("result.export", export)["error"]["data"]["kind"],
-		"INVALID_PARAMS"
+		"PROTOCOL_MISMATCH"
 	);
 	assert!(rpc("connection.close", key).get("result").is_some());
 	assert_eq!(
 		rpc("connection.listSessions", json!({}))["result"]["sessions"][0]["state"],
 		"closed"
 	);
+}
+
+#[test]
+#[ignore = "requires NYALA_TEST_MYSQL_FIXTURE"]
+fn live_mysql_tools_do_not_replace_each_methods_own_feature() {
+	let (key, mut rpc) =
+		rpc_session(&["mysql", "mysql.tools", "query.execute", "result.fetchPage"]);
+	let mut request = key.clone();
+	request["mode"] = json!("explain");
+	request["sql"] = json!("SELECT 1");
+	request["timeoutMs"] = json!(3000);
+	request["maxInitialRows"] = json!(1);
+	assert_eq!(
+		rpc("query.execute", request)["error"]["data"]["kind"],
+		"PROTOCOL_MISMATCH"
+	);
+	assert_eq!(
+		rpc("result.export", key)["error"]["data"]["kind"],
+		"PROTOCOL_MISMATCH"
+	);
+}
+
+#[test]
+#[ignore = "requires NYALA_TEST_MYSQL_FIXTURE"]
+fn live_mysql_estimates_never_execute_or_export_and_data_exports_reuse_the_grid_handle() {
+	let (key, mut rpc) = rpc_session(&[
+		"mysql",
+		"mysql.tools",
+		"query.execute",
+		"query.explain",
+		"result.export",
+		"result.fetchPage",
+		"result.release",
+	]);
+	let mut query = key.clone();
+	query["mode"] = json!("explain");
+	query["timeoutMs"] = json!(3000);
+	query["maxInitialRows"] = json!(1);
+	for sql in [
+		"EXPLAIN ANALYZE SELECT SLEEP(20)",
+		"UPDATE source_marker SET label='x'",
+		"SELECT 1; SELECT 2",
+		"SELECT /*!50000 SLEEP(20) */ 1",
+	] {
+		query["sql"] = json!(sql);
+		let denied = rpc("query.execute", query.clone());
+		assert_eq!(denied["error"]["data"]["kind"], "READ_ONLY_DENIED", "{sql}");
+	}
+
+	let mut export = key.clone();
+	export["format"] = json!("json");
+	export["cursor"] = Value::Null;
+	let statement = "SELECT r.n AS row_no, NOW(6) AS stamp, e.id, r.note, e.optional AS missing
+		FROM export_rows r CROSS JOIN events e ORDER BY r.n;";
+	for (mode, sql) in [
+		("explain", "SELECT SLEEP(20) FROM source_marker"),
+		("statement", statement),
+	] {
+		query["mode"] = json!(mode);
+		query["sql"] = json!(sql);
+		let job = rpc("query.execute", query.clone());
+		export["executionId"] = job["result"]["executionId"].clone();
+		let state = rpc(
+			"query.getState",
+			json!({"executionId":export["executionId"]}),
+		);
+		assert_eq!(state["result"]["state"], "completed", "{state}");
+		export["resultId"] = state["result"]["resultIds"][0].clone();
+		let fetch =
+			|cursor: Value| json!({"resultId":export["resultId"],"cursor":cursor,"limit":1});
+		let first = rpc("result.fetchPage", fetch(Value::Null));
+		let page = &first["result"];
+		if mode == "explain" {
+			assert_eq!(page["hasMore"], false);
+			assert_eq!(page["columns"].as_array().unwrap().len(), 1);
+			assert_eq!(page["rows"][0][0]["type"], "string");
+			let plan: Value =
+				serde_json::from_str(page["rows"][0][0]["value"].as_str().unwrap()).unwrap();
+			assert_eq!(plan["query_block"]["table"]["table_name"], "source_marker");
+			assert_eq!(
+				rpc("result.export", export.clone())["error"]["data"]["kind"],
+				"INVALID_PARAMS"
+			);
+			continue;
+		}
+		let stamp = page["rows"][0][1]["value"].as_str().unwrap();
+		for format in ["json", "csv"] {
+			let mut params = export.clone();
+			params["format"] = json!(format);
+			let mut text = String::new();
+			loop {
+				let response = rpc("result.export", params.clone());
+				let chunk = &response["result"];
+				assert_eq!(chunk["rowCount"], 4501);
+				let part = chunk["text"].as_str().unwrap();
+				assert!((1..=256 * 1024).contains(&part.len()));
+				text.push_str(part);
+				assert!(text.len() < 2 * 1024 * 1024);
+				if chunk["hasMore"] == false {
+					break;
+				}
+				params["cursor"] = chunk["nextCursor"].clone();
+			}
+			assert!(text.len() > 256 * 1024);
+			if format == "json" {
+				let data: Value = serde_json::from_str(&text).unwrap();
+				assert_eq!(data["columns"], page["columns"]);
+				let rows = data["rows"].as_array().unwrap();
+				assert_eq!(rows.len(), 4501);
+				assert!(rows.iter().all(|row| row[1]["value"] == stamp));
+				assert_eq!(rows[4500][2]["text"], "9223372036854775807");
+				assert_eq!(rows[4500][4]["type"], "null");
+			} else {
+				assert!(text.starts_with("\"row_no\",\"stamp\",\"id\",\"note\",\"missing\"\r\n"));
+				assert!(text.ends_with(&format!(
+					"4501,\"{stamp}\",9223372036854775807,\"'=x,\"\"雪\"\"\ny\",\r\n"
+				)));
+			}
+		}
+		let next = rpc("result.fetchPage", fetch(page["nextCursor"].clone()));
+		assert_eq!(next["result"]["rows"][0][0]["text"], "2");
+		rpc("result.release", json!({"resultId":export["resultId"]}));
+		assert_eq!(
+			rpc("result.export", export.clone())["error"]["data"]["kind"],
+			"RESULT_EXPIRED"
+		);
+	}
 }

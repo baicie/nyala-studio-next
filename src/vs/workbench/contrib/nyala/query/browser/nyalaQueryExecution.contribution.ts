@@ -23,7 +23,7 @@ import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../../comm
 import { INyalaQueryContextService } from '../common/nyalaQueryContext.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { NyalaQueryEditorInput } from '../common/nyalaQueryEditorInput.js';
-import { INyalaQueryExecutionService, NyalaQueryExecutionService, singleSelectMessage } from '../common/nyalaQueryExecutionService.js';
+import { INyalaQueryExecutionService, NyalaQueryExecutionService, singleSelectMessage, supportsExplain } from '../common/nyalaQueryExecutionService.js';
 import { countStatements, NyalaSqlDialect, statementAt } from '../common/nyalaSqlStatements.js';
 import { NYALA_QUERY_SCHEME } from '../common/nyalaQueryResource.js';
 import { NyalaQueryEditorPane } from './nyalaQueryEditorPane.js';
@@ -207,7 +207,7 @@ class NyalaExplainContext extends Disposable {
 		const sync = () => {
 			const input = editors.activeEditor;
 			const context = input instanceof NyalaQueryEditorInput ? input.getContext() : undefined;
-			const update = () => enabled.set(context?.binding?.driver === 'postgresql' && !!queries.runtimeState.supportsExplain && context.canExecute(queries.runtimeState));
+			const update = () => enabled.set(!!context && supportsExplain(context.binding?.driver, queries.runtimeState) && context.canExecute(queries.runtimeState));
 			binding.value = context?.onDidChangeBinding(update);
 			update();
 		};

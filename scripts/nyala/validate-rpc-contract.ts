@@ -264,12 +264,13 @@ const messages = sampleTexts.map((text, index) => {
 const helloRequest = messages[0].value;
 const { params: _helloParams, ...helloWithoutParams } = helloRequest;
 const executeRequest = messages.find(({ value }) => value.method === 'query.execute').value;
-// The stdio replay corpus remains usable without a PostgreSQL server.
+// The stdio replay corpus remains usable without a database server.
 const postgres = { driver: 'postgresql', readOnly: true, host: 'db.example', port: 5432, database: 'shop', user: 'reader', sslMode: 'verify-full' };
 const mysql = { ...postgres, driver: 'mysql', port: 3306 };
 const sampleRequest = (params, method = 'connection.test') => ({ jsonrpc: '2.0', id: 'rq_sample', method, params });
 const exportParams = { sessionId: 's_1', sessionGeneration: 1, executionId: 'ex_1', resultId: 'rs_1', format: 'csv', cursor: null };
 for (const request of [
+	sampleRequest({ ...helloRequest.params, protocolMinor: 4, supportedFeatures: ['mysql', 'mysql.tools', 'query.execute', 'query.explain', 'result.export'] }, 'runtime.hello'),
 	sampleRequest({ ...executeRequest.params, mode: 'explain' }, 'query.execute'),
 	sampleRequest(exportParams, 'result.export'),
 	sampleRequest({ ...exportParams, format: 'json', cursor: 'next' }, 'result.export'),
@@ -284,6 +285,7 @@ const chunkSchema = schema.$defs['method.result.export.result'];
 check(!collectErrors(chunk, chunkSchema).length, 'export response must conform');
 check(collectErrors({ ...chunk, rowCount: 10001 }, chunkSchema).length > 0, 'export row count is bounded');
 const brokenSamples = [
+	['explain with user-supplied options', sampleRequest({ ...executeRequest.params, mode: 'explain', analyze: true }, 'query.execute')],
 	['execute analyze', sampleRequest({ ...executeRequest.params, mode: 'analyze' }, 'query.execute')],
 	['export to server path', sampleRequest({ ...exportParams, path: '/tmp/foo' }, 'result.export')],
 	['bad export format', sampleRequest({ ...exportParams, format: 'sql' }, 'result.export')],
@@ -427,7 +429,7 @@ if (failures.length > 0) {
 	process.exit(1);
 }
 
-console.log('nyala rpc contract v1.3: OK');
+console.log('nyala rpc contract v1.4: OK');
 console.log(`  frames: ${sampleTexts.length} (byte-wise + glued decoding, half/zero/oversize rejection)`);
 console.log(`  envelope schema: ${Object.keys(schema.$defs).length} definitions, ${requestCount} requests / ${notificationCount} notifications / ${errorCount} error responses`);
 console.log(`  methods: ${implementedMethods.size} implemented, ${documentedMethods.size} documented`);

@@ -10,7 +10,60 @@ function isNode(value: unknown): value is Record<string, unknown> {
 	return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-/** Render only PostgreSQL's static estimates. Names and expressions are untrusted database text. */
+// MySQL JSON v1 names operators by property key. Arrays (e.g. nested_loop) contain
+// ordered operands, while scalar arrays (e.g. used_columns) describe one operation.
+function renderMySQLPlan(container: HTMLElement, root: unknown): boolean {
+	let operators = 1000;
+	let properties = 4000;
+	const render = (parent: HTMLElement, key: string, value: unknown, depth: number): boolean => {
+		if (!isNode(value) || --operators < 0 || depth > 64) {
+			return false;
+		}
+		const node = append(parent, $('details.nyala-plan-node'));
+		node.toggleAttribute('open', depth < 4 && key !== 'cost_info');
+		const summary = append(node, $('summary'));
+		const title = [key, value.table_name, value.access_type, value.key].filter(part => typeof part === 'string');
+		append(summary, $('strong')).textContent = title.join(' · ');
+
+		const estimates: string[] = [];
+		const cost = isNode(value.cost_info) ? value.cost_info.query_cost ?? value.cost_info.prefix_cost : undefined;
+		if (typeof cost === 'string' || typeof cost === 'number') {
+			estimates.push(localize('nyala.plan.mysql.cost', 'Cost {0}', cost));
+		}
+		if (typeof value.rows_examined_per_scan === 'number') {
+			estimates.push(localize('nyala.plan.mysql.scan', '{0} rows/scan', value.rows_examined_per_scan));
+		}
+		if (typeof value.rows_produced_per_join === 'number') {
+			estimates.push(localize('nyala.plan.mysql.join', '{0} rows/join', value.rows_produced_per_join));
+		}
+		if (estimates.length) {
+			append(summary, $('span.nyala-plan-estimate')).textContent = estimates.join(' · ');
+		}
+
+		for (const [name, detail] of Object.entries(value)) {
+			if (--properties < 0) {
+				return false;
+			}
+			if (isNode(detail)) {
+				if (!render(node, name, detail, depth + 1)) {
+					return false;
+				}
+			} else if (Array.isArray(detail) && detail.some(item => typeof item === 'object' && item !== null)) {
+				for (const [index, operand] of detail.entries()) {
+					if (!render(node, name + ' #' + (index + 1), operand, depth + 1)) {
+						return false;
+					}
+				}
+			} else if (!['table_name', 'access_type', 'key', 'rows_examined_per_scan', 'rows_produced_per_join'].includes(name)) {
+				append(node, $('div.nyala-plan-property')).textContent = name + ' = ' + (Array.isArray(detail) ? detail.join(', ') : String(detail));
+			}
+		}
+		return true;
+	};
+	return isNode(root) && Object.keys(root).length > 0 && render(container, 'query_block', root, 0);
+}
+
+/** Render static estimates only. Names and expressions are untrusted database text. */
 export function renderExplainPlan(container: HTMLElement, json: string): void {
 	clearNode(container);
 	let budget = 1000;
@@ -42,6 +95,9 @@ export function renderExplainPlan(container: HTMLElement, json: string): void {
 	};
 	try {
 		const root: unknown = JSON.parse(json);
+		if (isNode(root) && renderMySQLPlan(container, root.query_block)) {
+			return;
+		}
 		if (Array.isArray(root) && root.length === 1 && isNode(root[0]) && addNode(container, root[0].Plan, 0)) {
 			return;
 		}

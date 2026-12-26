@@ -50,7 +50,8 @@ DriverCapabilities
 | 执行 | 单条只读查询，支持当前语句及选区。拒绝脚本、写入、手动事务和可执行注释 |
 | 结果 | 有界缓冲、句柄分页、缓存内选择与复制。保留 BIGINT、UNSIGNED BIGINT 和 DECIMAL 精度 |
 | 取消 | 向同实例的目标语句请求取消，确认回滚后可复用。无法确认时连接失效，需手动重连 |
-| 暂未覆盖 | MySQL 其他版本、MariaDB、完整导出、计划、元数据补全、SSH 隧道和代理池 |
+| [编辑与查询工具](../../adr/0013-mysql-query-tools.md) | 当前库及显式库的表、视图与别名字段补全。JSON 静态计划。CSV 与带类型 JSON 从原查询全部留存行导出 |
+| 暂未覆盖 | MySQL 其他版本、MariaDB、写事务、EXPLAIN ANALYZE、SSH 隧道和代理池 |
 
 ## 元数据缓存
 

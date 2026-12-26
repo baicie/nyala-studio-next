@@ -33,7 +33,6 @@ mod values;
 pub(crate) use crate::readonly::postgres as validate;
 pub(crate) const DRIVER: &str = "postgresql";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_PLAN_BYTES: usize = 1024 * 1024;
 
 fn invalid() -> RpcError {
 	RpcError::new(ErrorKind::InvalidParams)
@@ -207,7 +206,7 @@ impl Database {
 	/// prefix may introduce EXPLAIN. ANALYZE is off by default.
 	pub(crate) fn explain(&self, sql: &str, duration: Duration, stop: &AtomicU8) -> Outcome {
 		let plan = format!("EXPLAIN (FORMAT JSON) {sql}");
-		self.execute_bounded(&plan, duration, stop, MAX_PLAN_BYTES)
+		self.execute_bounded(&plan, duration, stop, crate::worker::MAX_PLAN_BYTES)
 	}
 
 	pub(crate) fn execute(&self, sql: &str, duration: Duration, stop: &AtomicU8) -> Outcome {

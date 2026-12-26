@@ -9,7 +9,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { release, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { parseArgs } from 'node:util';
+import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { chromium, type Browser, type Page } from 'playwright-core';
 
 const root = resolve(import.meta.dirname, '..', '..');
@@ -312,7 +312,7 @@ export function checkExecution(result: ISmokeExecution, tab: ISmokeContext, sql:
 	if (error) {
 		check(result.state === 'failed' && error.test(result.error ?? ''), 'Expected a specific query denial');
 	} else {
-		check(result.state === 'completed', 'PostgreSQL query did not complete');
+		check(result.state === 'completed', 'Query did not complete');
 	}
 }
 
@@ -325,6 +325,90 @@ export async function executeCurrent(page: Page, tab: ISmokeContext, sql: string
 export async function execute(page: Page, tab: ISmokeContext, sql: string, error?: RegExp): Promise<void> {
 	await replaceEditorText(page, sql);
 	await executeCurrent(page, tab, sql, error);
+}
+
+export async function complete(page: Page, tab: ISmokeContext, prefix: string, suffix: string, label: string, expectedSql: string, forbidden?: string): Promise<void> {
+	const previous = await api<ISmokeExecution>(page, 'execution', [tab.queryId]);
+	// Place the caret between the qualifier and the rest of the statement.
+	await replaceEditorText(page, suffix);
+	await page.keyboard.press(process.platform === 'darwin' ? 'Meta+ArrowUp' : 'Control+Home');
+	await page.keyboard.insertText(prefix);
+	await page.keyboard.press('Control+Space');
+	const labels = '.suggest-widget.visible .monaco-list-row .label-name';
+	const names = await until(`completion '${label}'`, async () => {
+		const items = await texts(page, labels);
+		return items.includes(label) && items;
+	}, 10_000);
+	check(!forbidden || !names.includes(forbidden), 'Column from the other database was offered');
+	await page.locator(labels).nth(names.indexOf(label)).click({ timeout: 5_000 });
+	// Execute the actual editor buffer, including the quoted identifier inserted by Monaco.
+	check((await api<ISmokeExecution>(page, 'execution', [tab.queryId])).requestId === previous.requestId, 'Completion ran SQL automatically');
+	await executeCurrent(page, tab, expectedSql);
+}
+
+export async function explain(page: Page, tab: ISmokeContext, sql: string, error?: RegExp): Promise<void> {
+	await replaceEditorText(page, sql);
+	const record = () => api<ISmokeExecution>(page, 'execution', [tab.queryId]);
+	const previous = await record();
+	await runCommand(page, 'Nyala: Explain Query');
+	const result = await until('a terminal EXPLAIN request', async () => {
+		const next = await record();
+		return next.requestId !== previous.requestId && ['completed', 'failed'].includes(next.state) && next;
+	}, 10_000);
+	check(result.mode === 'explain', 'Expected an EXPLAIN request');
+	checkExecution(result, tab, sql, error);
+}
+
+async function saveExport(page: Page, directory: string, extension: 'csv' | 'json'): Promise<string> {
+	const file = join(directory, 'complete.' + extension);
+	const entry = 'existing.' + extension;
+	writeFileSync(join(directory, entry), '');
+	await page.getByRole('button', { name: 'Export ' + extension.toUpperCase(), exact: true }).click({ timeout: 7_000 });
+	const input = page.locator(QUICK_INPUT);
+	await until('the export picker default filename', async () =>
+		(await input.inputValue({ timeout: 800 })).endsWith('nyala-result.' + extension), 7_000);
+	await input.fill(file);
+	// Wait for the asynchronous folder switch before confirming the new filename.
+	await until('the isolated export folder', async () =>
+		await input.inputValue({ timeout: 800 }) === file && (await texts(page, ROW_LABEL)).includes(entry), 6_000);
+	await page.keyboard.press('Enter');
+	await input.waitFor({ state: 'hidden', timeout: 5_000 });
+	return until('the completed ' + extension + ' file', async () => existsSync(file) && readFileSync(file, 'utf8'), 15_000);
+}
+
+export async function exportResults(page: Page, tab: ISmokeContext, evidenceDir: string, driver: 'mysql' | 'postgresql'): Promise<void> {
+	const directory = join(evidenceDir, 'exports');
+	mkdirSync(directory);
+	const length = 4501;
+	const id = '9223372036854775807';
+	// Capture a statement timestamp from the grid. A silent re-execution would change it.
+	await execute(page, tab, driver === 'mysql'
+		? 'SELECT r.n AS row_no, NOW(6) AS stamp, e.id, r.note, e.optional AS missing FROM export_rows r CROSS JOIN events e ORDER BY r.n;'
+		: `SELECT n AS row_no, now()::text AS stamp, ${id}::bigint AS id, E'=x,"雪"\\ny' AS note, NULL::text AS missing FROM generate_series(1, ${length}) AS n ORDER BY n;`);
+	await expectResult(page, 'row_no', '1');
+	const stamp = (await texts(page, '.nyala-results-cell'))[1];
+	check(/^\d{4}-\d{2}-\d{2} /.test(stamp), 'Missing statement timestamp');
+	const record = () => api<ISmokeExecution>(page, 'execution', [tab.queryId]);
+	const before = await record();
+	const firstPage = async () => {
+		const current = await record();
+		check(current.requestId === before.requestId && current.resultIds[0] === before.resultIds[0], 'Export replaced the original query or result');
+		check(/Rows 1–100\b/.test((await texts(page, '.nyala-results-status'))[0]), 'Expected only the first page in the grid');
+	};
+	await firstPage();
+	const csv = await saveExport(page, directory, 'csv');
+	const lines = Array.from({ length }, (_, i) => `${i + 1},"${stamp}",${id},"'=x,""雪""\ny",\r\n`);
+	check(csv === '"row_no","stamp","id","note","missing"\r\n' + lines.join(''), 'CSV rows, escaping or formula protection changed');
+	await firstPage();
+	const json = JSON.parse(await saveExport(page, directory, 'json'));
+	const types = driver === 'mysql' ? ['INT', 'DATETIME', 'BIGINT', 'VARCHAR', 'VARCHAR'] : ['int4', 'text', 'int8', 'text', 'text'];
+	const columns = ['row_no', 'stamp', 'id', 'note', 'missing'].map((name, ordinal) => ({ ordinal, name, nativeType: types[ordinal] }));
+	const rows = Array.from({ length }, (_, i) => [
+		{ type: 'int64', text: String(i + 1) }, { type: 'string', value: stamp }, { type: 'int64', text: id },
+		{ type: 'string', value: '=x,"雪"\ny' }, { type: 'null' },
+	]);
+	check(isDeepStrictEqual(json, { columns, rows }), 'JSON metadata or tagged rows changed');
+	await firstPage();
 }
 
 // Both network suites use disposable loopback fixtures and identical login, leakage and shutdown checks.

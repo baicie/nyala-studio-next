@@ -480,7 +480,8 @@ impl Server {
 				let _ = attempt.thread.join();
 				let result = result.and_then(|database| {
 					if attempt.open {
-						self.sessions.open_remote(database)
+						self.sessions
+							.open_remote(database, self.features.contains("mysql.tools"))
 					} else {
 						Ok(database.test_result())
 					}
@@ -1261,7 +1262,7 @@ mod tests {
 		"WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT count(*) FROM n";
 
 	#[test]
-	fn postgres_tools_need_their_own_features_and_a_postgres_session() {
+	fn network_tools_need_their_own_features_and_reject_sqlite_sessions() {
 		let mut server = Server::new();
 		call(
 			&mut server,
@@ -1292,6 +1293,22 @@ mod tests {
 			error_kind(&call(&mut server, "result.export", export)),
 			"INVALID_PARAMS"
 		);
+	}
+
+	#[test]
+	fn mysql_tools_alone_never_enable_mysql_connections() {
+		let mut server = Server::new();
+		let hello = call(&mut server, "runtime.hello", hello_with(&["mysql.tools"]));
+		assert_eq!(
+			reply_to(&hello, "rq_1")["result"]["features"],
+			json!(["mysql.tools"])
+		);
+		for method in ["connection.test", "connection.open"] {
+			assert_eq!(
+				error_kind(&call(&mut server, method, json!({"driver":"mysql"}))),
+				"PROTOCOL_MISMATCH"
+			);
+		}
 	}
 
 	#[test]

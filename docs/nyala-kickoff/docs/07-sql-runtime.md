@@ -14,6 +14,8 @@
 
 [ADR 0012](../../adr/0012-mysql-readonly.md) 对应 `nyala-runtime/src/mysql`。两种网络驱动共用异步准入、会话工作线程、带作用域的目录游标及只读语法检查框架。驱动分别处理认证、方言、元数据、取消和类型解码。MySQL 使用只读事务与二进制预处理协议，取消控制连接不得执行用户 SQL。
 
+[MySQL 查询工具](../../adr/0013-mysql-query-tools.md)在同一工作线程检查原始只读 SQL 并请求静态 JSON 计划。预处理阶段没有计划列描述，执行后校验单行单列文本及 1 MiB 预算。普通结果沿用留存数据和独立游标导出，计划不可导出。
+
 ## Rust crate 规划（按垂直切片逐渐拆）
 
 - `nyala-protocol`：RPC envelope/version/error/serializable domain DTO。

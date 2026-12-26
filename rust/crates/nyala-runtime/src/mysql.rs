@@ -239,11 +239,29 @@ impl Database {
 		result
 	}
 
+	/// The worker has already validated the original SELECT. Only the driver
+	/// supplies EXPLAIN and its options. No user-controlled plan modifiers.
+	pub(crate) fn explain(&self, sql: &str, duration: Duration, stop: &AtomicU8) -> Outcome {
+		self.execute_mode(sql, duration, stop, true)
+	}
+
 	pub(crate) fn execute(&self, sql: &str, duration: Duration, stop: &AtomicU8) -> Outcome {
+		self.execute_mode(sql, duration, stop, false)
+	}
+
+	fn execute_mode(
+		&self,
+		sql: &str,
+		duration: Duration,
+		stop: &AtomicU8,
+		explain: bool,
+	) -> Outcome {
 		let started = Instant::now();
 		let mut holder = self.pair.borrow_mut();
 		let result = match holder.as_mut() {
-			Some(pair) => self.runtime.block_on(self.run(pair, sql, duration, stop)),
+			Some(pair) => self
+				.runtime
+				.block_on(self.run(pair, sql, duration, stop, explain)),
 			None => Err(lost()),
 		};
 		let elapsed_ms = started.elapsed().as_millis() as u64;
@@ -285,12 +303,21 @@ impl Database {
 		sql: &str,
 		duration: Duration,
 		stop: &AtomicU8,
+		explain: bool,
 	) -> Result<Collected, RpcError> {
 		let marker = format!("/*nyala_{:016x}*/", RandomState::new().hash_one(pair.id));
-		let marked = format!("{marker} {sql}");
+		let prefix = if explain { "EXPLAIN FORMAT=JSON " } else { "" };
+		let marked = format!("{marker} {prefix}{sql}");
 		let interrupted = Cell::new(false);
 		let running = Cell::new(false);
-		let work = transaction(&mut pair.data, &marked, duration, &running, &interrupted);
+		let work = transaction(
+			&mut pair.data,
+			&marked,
+			duration,
+			&running,
+			&interrupted,
+			explain,
+		);
 		tokio::pin!(work);
 		let reason = tokio::select! {
 			biased;
@@ -366,15 +393,23 @@ async fn transaction(
 	duration: Duration,
 	running: &Cell<bool>,
 	interrupted: &Cell<bool>,
+	explain: bool,
 ) -> Result<Collected, RpcError> {
 	let ceiling = duration.as_millis() + 1000;
-	data.execute(format!("SET SESSION max_execution_time={ceiling}").as_str())
+	// MySQL 8.4 permits different server defaults. Pin the query_block
+	// representation only when requesting a plan under the same deadline.
+	let plan_version = if explain {
+		", SESSION explain_json_format_version=1"
+	} else {
+		""
+	};
+	data.execute(format!("SET SESSION max_execution_time={ceiling}{plan_version}").as_str())
 		.await
 		.map_err(mysql_error)?;
 	data.execute("START TRANSACTION READ ONLY")
 		.await
 		.map_err(mysql_error)?;
-	let result = collect(data, sql, running, interrupted).await;
+	let result = collect(data, sql, running, interrupted, explain).await;
 	running.set(false);
 	data.execute("ROLLBACK").await.map_err(|_| lost())?;
 	result
@@ -385,33 +420,43 @@ async fn collect(
 	sql: &str,
 	running: &Cell<bool>,
 	interrupted: &Cell<bool>,
+	explain: bool,
 ) -> Result<Collected, RpcError> {
 	// COM_STMT_PREPARE rejects multi-statements even if the transport advertises
 	// CLIENT_MULTI_STATEMENTS. Only trusted session setup uses text commands.
 	let statement = data.prepare(sql).await.map_err(mysql_error)?;
-	if statement.columns().is_empty() {
-		return Err(invalid());
-	}
-	let columns = statement
-		.columns()
-		.iter()
-		.enumerate()
-		.map(|(ordinal, c)| {
-			let name = if c.name().is_empty() {
-				format!("column{}", ordinal + 1)
-			} else {
-				c.name().to_owned()
-			};
-			json!({"ordinal":ordinal,"name":name,"nativeType":c.type_info().name()})
-		})
-		.collect();
+	// EXPLAIN returns no column metadata during COM_STMT_PREPARE. Its
+	// single JSON text field arrives only during COM_STMT_EXECUTE.
+	let (columns, mut budget) = if explain {
+		(
+			vec![json!({"ordinal":0,"name":"EXPLAIN","nativeType":"JSON"})],
+			crate::worker::MAX_PLAN_BYTES,
+		)
+	} else {
+		if statement.columns().is_empty() {
+			return Err(invalid());
+		}
+		let columns = statement
+			.columns()
+			.iter()
+			.enumerate()
+			.map(|(ordinal, c)| {
+				let name = if c.name().is_empty() {
+					format!("column{}", ordinal + 1)
+				} else {
+					c.name().to_owned()
+				};
+				json!({"ordinal":ordinal,"name":name,"nativeType":c.type_info().name()})
+			})
+			.collect();
+		(columns, MAX_RESULT_BYTES)
+	};
 	if interrupted.get() {
 		return Err(RpcError::new(ErrorKind::QueryCancelled));
 	}
 	running.set(true);
 	let mut stream = statement.query().fetch(&mut *data);
 	let mut rows = Vec::new();
-	let mut budget = MAX_RESULT_BYTES;
 	while let Some(row) = stream.try_next().await.map_err(mysql_error)? {
 		if rows.len() == MAX_RESULT_ROWS {
 			return Err(RpcError::with_detail(
@@ -420,6 +465,9 @@ async fn collect(
 			));
 		}
 		rows.push(values::decode(row, &mut budget)?);
+	}
+	if explain && (rows.len() != 1 || rows[0].len() != 1 || rows[0][0]["type"] != "string") {
+		return Err(RpcError::new(ErrorKind::Internal));
 	}
 	Ok(Collected {
 		columns,

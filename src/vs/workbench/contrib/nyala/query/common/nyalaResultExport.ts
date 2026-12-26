@@ -138,7 +138,7 @@ export class NyalaResultExportService extends Disposable implements INyalaResult
 	private async saveActive(format: NyalaExportFormat): Promise<void> {
 		const { exportExecutionId, resultId, queryId } = this.results.active;
 		if (!exportExecutionId || !resultId || !queryId) {
-			this.notifications.info(localize('nyala.export.noResult', 'Select a PostgreSQL query with an available result to export.'));
+			this.notifications.info(localize('nyala.export.noResult', 'Select a MySQL or PostgreSQL query with an available result to export.'));
 			return;
 		}
 		const name = format.toUpperCase();

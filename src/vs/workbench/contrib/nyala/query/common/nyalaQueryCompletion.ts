@@ -12,7 +12,7 @@ import { Range } from '../../../../../editor/common/core/range.js';
 import { CompletionContext, CompletionItem, CompletionItemKind, CompletionItemProvider, CompletionList } from '../../../../../editor/common/languages.js';
 import { ITextModel } from '../../../../../editor/common/model.js';
 import { localize } from '../../../../../nls.js';
-import { INyalaCatalog, INyalaConnectionHandle, INyalaConnectionService } from '../../connections/common/nyalaConnectionService.js';
+import { INyalaCatalog, INyalaConnectionHandle, INyalaConnectionService, supportsDriver } from '../../connections/common/nyalaConnectionService.js';
 import { NyalaQueryContext } from './nyalaQueryContext.js';
 import { INyalaQueryDocumentService } from './nyalaQueryDocumentService.js';
 import { NYALA_QUERY_LANGUAGE_ID, queryIdOf } from './nyalaQueryResource.js';
@@ -51,10 +51,6 @@ interface IMetadataCache {
 	readonly entries: LRUCache<string, Promise<IMetadataPage>>;
 }
 
-function quote(name: string): string {
-	return '"' + name.replaceAll('"', '""') + '"';
-}
-
 /** A query document, never the current tree selection or active editor, determines the session. */
 export class NyalaQueryCompletionProvider implements CompletionItemProvider {
 	readonly _debugDisplayName = 'Nyala SQL';
@@ -68,16 +64,21 @@ export class NyalaQueryCompletionProvider implements CompletionItemProvider {
 		private readonly connections: INyalaConnectionService,
 	) { }
 
-	private session(context: NyalaQueryContext): INyalaConnectionHandle | undefined {
+	private session(context: NyalaQueryContext): { handle: INyalaConnectionHandle; defaultSchema: string } | undefined {
 		const binding = context.binding;
-		if (binding?.driver !== 'postgresql' || !context.isBindingCurrent(this.connections.runtimeState) || !this.connections.canUsePostgreSQL) {
+		if (!binding?.driver || binding.driver === 'sqlite' || !context.isBindingCurrent(this.connections.runtimeState) || !supportsDriver(this.connections, binding.driver)) {
 			return undefined;
 		}
 		const row = this.connections.connections.find(row => row.profile.profileId === binding.profileId);
 		const handle = row?.handle;
-		return row?.status === 'connected' && row.profile.target.driver === 'postgresql' && handle &&
-			handle.profileId === binding.profileId && handle.sessionId === binding.sessionId &&
-			handle.sessionGeneration === binding.sessionGeneration && handle.runtimeGeneration === binding.runtimeGeneration ? handle : undefined;
+		if (row?.status !== 'connected' || row.profile.target.driver !== binding.driver || !handle ||
+			handle.profileId !== binding.profileId || handle.sessionId !== binding.sessionId ||
+			handle.sessionGeneration !== binding.sessionGeneration || handle.runtimeGeneration !== binding.runtimeGeneration) {
+			return undefined;
+		}
+		// MySQL uses the actual connection database. Only PostgreSQL defaults to public.
+		const target = row.profile.target;
+		return { handle, defaultSchema: target.driver === 'mysql' ? target.database : context.defaultSchema ?? 'public' };
 	}
 
 	private metadata(handle: INyalaConnectionHandle, catalog: INyalaCatalog, request: MetadataRequest): Promise<IMetadataPage> {
@@ -137,31 +138,33 @@ export class NyalaQueryCompletionProvider implements CompletionItemProvider {
 			document.getModel() !== model || document.context.isDisposed || model.getValueLength() > maxSqlLength) {
 			return undefined;
 		}
-		const sql = nyalaSqlCompletion(model.getValue(), model.getOffsetAt(position));
+		const context = document.context;
+		const binding = context.binding;
+		const sql = nyalaSqlCompletion(model.getValue(), model.getOffsetAt(position), binding?.driver);
 		if (!sql) {
 			return undefined;
 		}
 		const range = Range.fromPositions(model.getPositionAt(sql.start), model.getPositionAt(sql.end));
 		const suggestions: CompletionItem[] = [];
-		const context = document.context;
-		const binding = context.binding;
-		const handle = this.session(context);
-		const catalog = handle && this.connections.catalog(handle.profileId);
+		const session = this.session(context);
+		const catalog = session && this.connections.catalog(session.handle.profileId);
 		if (!sql.qualifier && (!sql.relations || !catalog)) {
 			for (const word of keywords) {
 				suggestions.push({ label: word, kind: CompletionItemKind.Keyword, insertText: word, range, sortText: '2' + word });
 			}
 		}
-		if (!handle || !catalog) {
+		if (!session || !catalog) {
 			return { suggestions };
 		}
 
+		const { handle, defaultSchema } = session;
+		const mysql = binding?.driver === 'mysql';
+		const delimiter = mysql ? '`' : '"';
+		const quote = (name: string) => delimiter + name.replaceAll(delimiter, delimiter + delimiter) + delimiter;
 		const version = model.getVersionId();
 		const current = () => !token.isCancellationRequested && !model.isDisposed() && model.getVersionId() === version &&
 			!document.isDisposed && this.documents.peek(id) === document && !context.isDisposed && context.binding === binding &&
-			this.session(context) === handle && this.connections.catalog(handle.profileId) === catalog;
-		// The runtime's metadata default is public. Explicit schema names always win.
-		const defaultSchema = context.defaultSchema ?? 'public';
+			this.session(context)?.handle === handle && this.connections.catalog(handle.profileId) === catalog;
 		if (sql.relations) {
 			const typed = model.getValueInRange(Range.fromPositions(range.getStartPosition(), position)).toLowerCase();
 			let incomplete = false;
@@ -181,7 +184,8 @@ export class NyalaQueryCompletionProvider implements CompletionItemProvider {
 						continue;
 					}
 					for (const item of page.items) {
-						suggestions.push({ label: item.name, kind: item.kind, detail: item.detail, insertText: prefix + quote(item.name), range, sortText: (schema ? '0' : '1') + item.name });
+						const detail = mysql && schema === undefined ? localize('nyala.completion.database', "Database") : item.detail;
+						suggestions.push({ label: item.name, kind: item.kind, detail, insertText: prefix + quote(item.name), range, sortText: (schema ? '0' : '1') + item.name });
 					}
 					break;
 				}
@@ -189,7 +193,8 @@ export class NyalaQueryCompletionProvider implements CompletionItemProvider {
 			return { suggestions, incomplete };
 		} else {
 			let remaining = maxColumns;
-			for (const source of sql.sources.slice(0, maxSources)) {
+			const sources = sql.database ? sql.sources.filter(source => (source.schema ?? defaultSchema) === sql.database) : sql.sources;
+			for (const source of sources.slice(0, maxSources)) {
 				const fields = await raceCancellation(this.metadata(handle, catalog, { schema: source.schema ?? defaultSchema, name: source.name }), token);
 				if (!fields || !current()) {
 					return undefined;

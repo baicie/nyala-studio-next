@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-//! Complete exports of retained PostgreSQL rows. The caller owns file selection,
+//! Complete exports of retained PostgreSQL and MySQL rows. The caller owns file selection,
 //! writing and cancellation. No SQL, database handle or filesystem path is used here.
 
 use std::hash::BuildHasher;

@@ -1,6 +1,6 @@
-# Nyala RPC 合同 v1.3（stdio · Length-prefixed JSON）
+# Nyala RPC 合同 v1.4（stdio · Length-prefixed JSON）
 
-> 状态：**Draft for review** · 协议版本 `1.3` · 更新日期 2026-12-26
+> 状态：**Draft for review** · 协议版本 `1.4` · 更新日期 2026-12-26
 > 上位设计：[08-ipc-contract.md](../../docs/nyala-kickoff/docs/08-ipc-contract.md)、[07-sql-runtime.md](../../docs/nyala-kickoff/docs/07-sql-runtime.md)
 > 本目录是 P1 的**可执行**合同：`v1/` 下的 envelope schema、错误码表和一致性样例必须与 Rust Runtime 同步演进，不得由实现单方面漂移。
 
@@ -35,7 +35,7 @@
 成功响应：
 
 ```json
-{"jsonrpc":"2.0","id":"rq_001","result":{"protocolMajor":1,"protocolMinor":2,"runtimeBuild":"0.1.0","features":["sqlite"],"limits":{"frameMaxBytes":8388608,"maxInitialRows":200,"maxPageRows":1000,"maxResultTtlSecs":300,"maxConcurrentExecutions":4}}}
+{"jsonrpc":"2.0","id":"rq_001","result":{"protocolMajor":1,"protocolMinor":4,"runtimeBuild":"0.1.0","features":["sqlite"],"limits":{"frameMaxBytes":8388608,"maxInitialRows":200,"maxPageRows":1000,"maxResultTtlSecs":300,"maxConcurrentExecutions":4}}}
 ```
 
 失败响应：
@@ -69,7 +69,7 @@
 
 - `protocolMajor` 不同：回 `PROTOCOL_MISMATCH`，Runtime 以退出码 2 结束，客户端不得重试同一进程。
 - `protocolMinor` 不同：按 `features` 能力位协商，客户端**不得**调用 `features` 中缺失的方法；未知通知必须静默忽略。
-- `features` 是稳定字符串集合，v1 已知取值：`sqlite`、`postgresql`、`metadata.listObjects`、`query.execute`、`query.cancel`、`result.fetchPage`、`result.release`。
+- `features` 是稳定字符串集合，v1 已知取值：`sqlite`、`postgresql`、`mysql`、`mysql.tools`、“query.explain”、`result.export`、`metadata.listObjects`、`query.execute`、`query.cancel`、`result.fetchPage`、`result.release`。
 - 新增可选字段属于 minor；改字段语义、删字段、改枚举默认值属于 major（见 §8）。
 
 ### 3.1 PostgreSQL 可选能力
@@ -87,9 +87,13 @@
 - 计划请求使用 `mode="explain"`，只传原始单条只读查询。Rust 先验证权限及语句，再构造静态 JSON 计划，不允许 ANALYZE。复用执行通知、取消、超时和结果释放。计划结果以单行单列 JSON 文本返回，按不可信数据处理。
 - 导出使用已完成的 PostgreSQL 结果，绑定原会话、代际、执行和结果，游标与网格独立。首个请求 cursor 为 null，后续只回传上个响应的 nextCursor。每次 text 为非空 UTF-8 片段，最多 256 KiB。rowCount 是固定的完整行数，hasMore 为假时 nextCursor 必须为 null。使用文件适配器增量写入，数据库运行时不接收路径。取消后不再请求下一个片段，清理未完成文件并释放租约。禁止重新执行或降级为只导出缓存行。
 
-1.3 新增独立功能位 `mysql`。未协商时拒绝 MySQL 建连。MySQL 沿用结构化的 host、port、database、user、sslMode、readOnly 和可选 password 字段。数据库名最多 64 个 BMP 字符，用户名最多 32 个 BMP 字符，密码最多 4096 个 UTF-8 字节。预览仅允许只读，默认 verify-full，仅 127.0.0.1 或 ::1 可显式选择 disable。元数据操作中 schema 对应 MySQL 数据库，按可见性返回对象。MySQL 不支持脚本、计划和完整导出，仍使用现有分页、取消和释放机制。旧驱动请求无需变更。
+### 3.3 MySQL 只读连接与查询工具
 
-## 4. 方法目录（v1.3）
+1.3 新增独立功能位 `mysql`。未协商时拒绝 MySQL 建连。MySQL 沿用结构化的 host、port、database、user、sslMode、readOnly 和可选 password 字段。数据库名最多 64 个 BMP 字符，用户名最多 32 个 BMP 字符，密码最多 4096 个 UTF-8 字节。预览仅允许只读，默认 verify-full，仅 127.0.0.1 或 ::1 可显式选择 disable。元数据操作中 schema 对应 MySQL 数据库，按可见性返回对象。MySQL 禁用脚本，复用分页、取消和释放机制。旧驱动请求无需变更。
+
+1.4 新增可选功能位 `mysql.tools`。在 MySQL 连接能力基础上，计划需要同时协商 `mysql.tools` 和 “query.explain”，完整结果导出需要同时协商 `mysql.tools` 和 `result.export`。缺失时拒绝对应操作并返回 PROTOCOL_MISMATCH，原有只读流程不受影响。运行时检查实际会话驱动，不接收客户端提供的驱动覆盖。沿用 §3.2 请求及结果形状。计划使用 MySQL JSON 版本 1，不能导出。补全仅通过已有元数据契约。见 [ADR 0013](../../docs/adr/0013-mysql-query-tools.md)。
+
+## 4. 方法目录（v1.4）
 
 | Method | 请求参数 | 结果 | 幂等/语义 |
 |---|---|---|---|

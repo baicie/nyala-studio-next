@@ -161,6 +161,7 @@ suite('Nyala runtime channel', function () {
 			assert.strictEqual(runtimeStateOf(first).status, 'ready');
 			assert.strictEqual(runtimeStateOf(first).supportsPostgreSQL, true);
 			assert.strictEqual(runtimeStateOf(first).supportsMySQL, true);
+			assert.strictEqual(runtimeStateOf(first).supportsMySQLTools, true);
 			assert.strictEqual(runtimeStateOf(first).supportsExplain, true);
 			assert.strictEqual(runtimeStateOf(first).supportsResultExport, true);
 			const stale = await channel.call<INyalaRuntimeCallResult>('window:1', NyalaRuntimeCommand.ResultExport, {
@@ -205,6 +206,26 @@ suite('Nyala runtime channel', function () {
 			assert.deepStrictEqual([supportsMySQL, supportsPostgreSQL, supportsExplain, supportsResultExport], [true, undefined, undefined, undefined]);
 		} finally {
 			await supervisor.stop();
+		}
+	});
+
+	test('MySQL tools are independent of PostgreSQL and require the matching feature', async () => {
+		const logger = store.add(new TestRuntimeLogger());
+		const mysql = ['mysql', 'metadata.listObjects', 'query.execute', 'query.cancel', 'result.fetchPage', 'result.release'];
+		for (const feature of ['query.explain', 'result.export', undefined]) {
+			const supportedFeatures = [...mysql, ...(feature ? ['mysql.tools', feature] : ['query.explain', 'result.export'])];
+			const supervisor = store.add(new NyalaRuntimeSupervisor({ label: 'mysql', clientBuild: 'test', supportedFeatures, resolveLaunch: async () => launch! }, logger));
+			try {
+				await supervisor.start();
+				const state = runtimeStateOf(supervisor);
+				assert.strictEqual(state.supportsMySQL, true);
+				assert.strictEqual(state.supportsPostgreSQL, undefined);
+				assert.strictEqual(!!state.supportsMySQLTools, !!feature);
+				assert.strictEqual(!!state.supportsExplain, feature === 'query.explain');
+				assert.strictEqual(!!state.supportsResultExport, feature === 'result.export');
+			} finally {
+				await supervisor.stop();
+			}
 		}
 	});
 

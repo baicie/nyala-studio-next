@@ -55,6 +55,19 @@ export function singleSelectMessage(driver: Exclude<NyalaSqlDialect, 'sqlite'>):
 	return localize('nyala.query.execute.singleSelect', '{0} supports one read-only SELECT at a time. Select one complete statement and use Nyala: Execute.', networkDriverName(driver));
 }
 
+/** Tool features alone are ambiguous when a runtime supports both network drivers. */
+function supportsQueryTools(driver: NyalaSqlDialect | undefined, runtime: INyalaRuntimeState): boolean {
+	return driver === 'mysql' ? !!runtime.supportsMySQLTools : driver === 'postgresql' && !!runtime.supportsPostgreSQL;
+}
+
+export function supportsExplain(driver: NyalaSqlDialect | undefined, runtime: INyalaRuntimeState): boolean {
+	return !!runtime.supportsExplain && supportsQueryTools(driver, runtime);
+}
+
+function supportsExport(driver: NyalaSqlDialect | undefined, runtime: INyalaRuntimeState): boolean {
+	return !!runtime.supportsResultExport && supportsQueryTools(driver, runtime);
+}
+
 /** One page as the execution service hands it to N-204. */
 export type INyalaResultPage = INyalaResultFetchPageResult;
 
@@ -251,8 +264,8 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 			return { ok: false, message: localize('nyala.query.execute.unbound', 'This query has no current connection. Choose a connection before running it.') };
 		}
 
-		if (mode === 'explain' && (binding.driver !== 'postgresql' || !runtime.supportsExplain)) {
-			return { ok: false, message: localize('nyala.query.explain.unsupported', 'Explain Query requires a PostgreSQL connection and a runtime with query plan support.') };
+		if (mode === 'explain' && !supportsExplain(binding.driver, runtime)) {
+			return { ok: false, message: localize('nyala.query.explain.unsupported', 'Explain Query requires a MySQL or PostgreSQL connection and a runtime with query plan support.') };
 		}
 		if (binding.driver === 'mysql' && (mode === 'script' || countStatements(sql, binding.driver) !== 1)) {
 			return { ok: false, message: singleSelectMessage(binding.driver) };
@@ -271,7 +284,7 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 			runtimeGeneration: binding.runtimeGeneration,
 			sql,
 			mode,
-			...(binding.driver === 'postgresql' && runtime.supportsResultExport && mode !== 'explain' ? { exportable: true } : {}),
+			...(mode !== 'explain' && supportsExport(binding.driver, runtime) ? { exportable: true } : {}),
 			readOnly: context.readOnly,
 			startedAt: Date.now(),
 		};
@@ -406,7 +419,7 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 		const context = this.contextService.get(record.snapshot.queryId);
 		const binding = context?.binding;
 		const runtime = this.contextService.runtimeState;
-		return this.byQuery.get(record.snapshot.queryId) === record && !!runtime.supportsResultExport
+		return this.byQuery.get(record.snapshot.queryId) === record && supportsExport(binding?.driver, runtime)
 			&& runtime.generation === runtimeGeneration && !!context?.canExecute(runtime)
 			&& binding?.profileId === record.snapshot.profileId && binding.sessionId === record.snapshot.sessionId
 			&& binding.sessionGeneration === record.snapshot.sessionGeneration;

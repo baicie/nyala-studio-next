@@ -39,9 +39,12 @@ Status Bar: Active Profile/DB/Schema · READ ONLY · Query State · Elapsed
 1. 从连接树右键菜单选择 Add MySQL Connection，或在命令面板运行 `Nyala: Add MySQL Connection`。依次输入主机、端口（默认 3306）、数据库、用户名、TLS 选项和密码。使用只读账户，通常保留 verify-full。
 2. 展开 MySQL 连接和目标数据库，浏览表、视图、索引和列。仅显示当前账号可见的非系统目录。对象可见未必代表拥有读取全部字段的权限。
 3. 右键表或视图选择 Generate SELECT。核对标签连接与反引号中的库名、表名，按 ⌘Enter 手动执行。也可选中一条只读查询执行。可翻页、选择和复制结果。
-4. 查询过程中用 Cancel Query 请求取消。连接丢失时手动连接并重新绑定查询标签。不会自动重放上一条 SQL。
+4. 在 `FROM` 后输入表名前缀，也可输入库名和点号。对于 `SELECT o. FROM orders AS o`，将光标放在点号之后，使用 Trigger Suggest 选择字段。检查补全后的库、表和列名分别用反引号引用。
+5. 选中一条只读查询，或将光标放在查询中，运行 `Nyala: Explain Query`。在 SQL Results 展开 query_block，查看访问方式、索引、预估行数和成本。计划不提供导出按钮。
+6. 执行查询后，在结果栏选择 `Export CSV` 或 `Export JSON`。保存至新的本地文件，应用会分段写出这次查询已保留的所有行。不要把敏感数据保存到不受信的目录。
+7. 查询过程中用 Cancel Query 请求取消。连接丢失时手动连接并重新绑定查询标签。不会自动重放上一条 SQL。
 
-未看到入口时检查内置扩展 MySQL for Nyala Studio 和运行时版本。仅在本机测试库使用数字环回地址并显式关闭 TLS。更多限制见 [ADR 0012](../../adr/0012-mysql-readonly.md)。
+未看到入口时检查内置扩展 MySQL for Nyala Studio 和运行时版本。仅在本机测试库使用数字环回地址并显式关闭 TLS。更多限制见 [ADR 0012](../../adr/0012-mysql-readonly.md) 和 [ADR 0013](../../adr/0013-mysql-query-tools.md)。
 
 ## 空状态
 

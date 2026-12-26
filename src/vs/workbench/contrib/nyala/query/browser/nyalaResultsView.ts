@@ -68,7 +68,7 @@ export class NyalaResultsView extends ViewPane {
 		this.plan = append(root, $('.nyala-explain-plan'));
 		this.plan.tabIndex = 0;
 		this.plan.setAttribute('role', 'region');
-		this.plan.setAttribute('aria-label', localize('nyala.plan.aria', 'PostgreSQL estimated query plan'));
+		this.plan.setAttribute('aria-label', localize('nyala.plan.aria', 'Estimated query plan'));
 		this.grid = this._register(new NyalaResultsGrid(root, () => this.resultsService.nextPage(), text => {
 			this.clipboardService.writeText(text).catch(() => {
 				this.notificationService.error(localize('nyala.results.clipboardFailed', "Could not write the selection to the clipboard."));

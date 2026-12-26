@@ -377,7 +377,7 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 			entry.rowCountEstimate = page.hasMore ? page.rowCountEstimate : entry.rowOffset + entry.rows.length;
 			entry.phase = 'ready';
 			entry.message = undefined;
-			// An export reuses the complete PostgreSQL result even after the last grid page.
+			// An export reuses the complete retained result even after the last grid page.
 			if (!page.hasMore && !entry.exportable) {
 				this.endRead(entry);
 			}

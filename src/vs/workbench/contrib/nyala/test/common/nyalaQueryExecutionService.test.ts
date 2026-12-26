@@ -188,14 +188,14 @@ suite('Nyala query execution service', () => {
 		return queryId;
 	}
 
-	async function start(queryId: string, sql = 'SELECT 1;', mode: 'statement' | 'selection' | 'script' = 'statement'): Promise<{ promise: Promise<any>; request: IRequest }> {
+	async function start(queryId: string, sql = 'SELECT 1;', mode: 'statement' | 'selection' | 'script' | 'explain' = 'statement'): Promise<{ promise: Promise<any>; request: IRequest }> {
 		const promise = service.execute(queryId, sql, mode);
 		await bridge.flush();
 		const pending = bridge.pending(NyalaRuntimeCommand.QueryExecute);
 		return { promise, request: pending[pending.length - 1] };
 	}
 
-	test('MySQL binds its database and rejects scripts, multiple statements and PostgreSQL-only tools', async () => {
+	test('MySQL binds its database and rejects scripts, multiple statements and tools negotiated only for PostgreSQL', async () => {
 		const row = connected('mysql', 's_mysql');
 		const pg = connected('pg', 's_pg');
 		const displayName = 'inventory @ db.example:3306 (reader)';
@@ -235,9 +235,47 @@ suite('Nyala query execution service', () => {
 		assert.strictEqual(context.binding?.sessionId, 's_pg');
 	});
 
-	test('explain requires the bound PostgreSQL driver and the negotiated capability', async () => {
+	test('MySQL explains a single query with its bound session but never exports the plan', async () => {
 		await boundTab('q_1');
-		connections.setRuntime({ generation: 1, status: 'ready', supportsExplain: true });
+		const context = contextService.get('q_1')!;
+		context.bind({ ...context.binding!, driver: 'mysql' }, { readOnly: true });
+		connections.setRuntime({ generation: 1, status: 'ready', supportsMySQL: true, supportsMySQLTools: true, supportsExplain: true, supportsResultExport: true });
+		assert.strictEqual((await service.execute('q_1', 'SELECT 1; SELECT 2', 'explain')).ok, false);
+		const sql = 'SELECT * FROM `items`';
+		const { request, promise } = await start('q_1', sql, 'explain');
+		assert.ok(request);
+		assert.ok(request.params.mode === 'explain' && request.params.sql === sql && request.params.sessionId === 's_a');
+		request.answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'queued', sequence: 1 } });
+		await promise;
+		assert.ok(!service.getExecution('q_1')?.snapshot.exportable);
+	});
+
+	test('MySQL export uses the retained result and stops when the session changes', async () => {
+		await boundTab('q_1');
+		const context = contextService.get('q_1')!;
+		context.bind({ ...context.binding!, driver: 'mysql' }, { readOnly: true });
+		connections.setRuntime({ generation: 1, status: 'ready', supportsMySQL: true, supportsMySQLTools: true, supportsResultExport: true });
+		assert.strictEqual((await service.execute('q_1', 'SELECT 1', 'explain')).ok, false);
+		const { request, promise } = await start('q_1');
+		request.answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'queued', sequence: 1 } });
+		await promise;
+		bridge.queryChanges.fire(stateEvent('ex_1', 'running', 2));
+		bridge.queryChanges.fire(stateEvent('ex_1', 'completed', 3, { resultIds: ['rs_1'] }));
+		const lease = store.add(service.acquireResult('ex_1', 'rs_1')!);
+		assert.strictEqual(service.canExport(lease), true);
+		const chunk = service.exportChunk(lease, 'json', null);
+		const exportRequest = bridge.pending(NyalaRuntimeCommand.ResultExport)[0];
+		assert.deepStrictEqual(exportRequest.params, { runtimeGeneration: 1, sessionId: 's_a', sessionGeneration: 1, executionId: 'ex_1', resultId: 'rs_1', format: 'json', cursor: null });
+		exportRequest.answer.complete({ ok: true, runtimeGeneration: 1, result: { text: '[', rowCount: 4501, nextCursor: 'next', hasMore: true } });
+		assert.strictEqual((await chunk).rowCount, 4501);
+		context.bind({ ...context.binding!, sessionGeneration: 2 }, { readOnly: true });
+		await assert.rejects(service.exportChunk(lease, 'json', 'next'));
+		assert.strictEqual(bridge.pending(NyalaRuntimeCommand.ResultExport).length, 1);
+	});
+
+	test('explain requires a supported driver and the negotiated capability', async () => {
+		await boundTab('q_1');
+		connections.setRuntime({ generation: 1, status: 'ready', supportsPostgreSQL: true, supportsExplain: true });
 		assert.strictEqual((await service.execute('q_1', 'SELECT 1', 'explain')).ok, false);
 		const context = contextService.get('q_1')!;
 		context.bind({ ...context.binding!, driver: 'postgresql' }, { readOnly: true });
@@ -269,7 +307,7 @@ suite('Nyala query execution service', () => {
 
 	test('switching targets before dispatch invalidates the pending explain request', async () => {
 		await boundTab('q_1');
-		connections.setRuntime({ generation: 1, status: 'ready', supportsExplain: true });
+		connections.setRuntime({ generation: 1, status: 'ready', supportsPostgreSQL: true, supportsExplain: true });
 		const context = contextService.get('q_1')!;
 		context.bind({ ...context.binding!, driver: 'postgresql' }, { readOnly: true });
 		const pending = service.execute('q_1', 'SELECT 1', 'explain');
@@ -280,7 +318,7 @@ suite('Nyala query execution service', () => {
 
 	test('an expired export loses its lease and is not retried', async () => {
 		await boundTab('q_1');
-		connections.setRuntime({ generation: 1, status: 'ready', supportsResultExport: true });
+		connections.setRuntime({ generation: 1, status: 'ready', supportsPostgreSQL: true, supportsResultExport: true });
 		const context = contextService.get('q_1')!;
 		context.bind({ ...context.binding!, driver: 'postgresql' }, { readOnly: true });
 		const { promise, request } = await start('q_1');

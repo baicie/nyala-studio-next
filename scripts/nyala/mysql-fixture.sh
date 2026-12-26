@@ -46,7 +46,8 @@ start_fixture() {
 		# Verify the generated CA and each reader's credentials, database and grants.
 		verified=$(run "$bin/mysql" --defaults-file="$dir/$s.cnf" --no-login-paths --protocol=TCP \
 			-h127.0.0.1 -P"$(<"$dir/port")" --ssl-mode=VERIFY_IDENTITY --ssl-ca="$dir/ca.pem" -NBr "nyala_$s" <<SQL
-SELECT count(*) FROM marker_view CROSS JOIN events WHERE label = upper('$s') AND id = 9223372036854775807
+SELECT count(*) FROM marker_view CROSS JOIN events CROSS JOIN completion_probe
+WHERE label = upper('$s') AND only_${s}_marker = label AND id = 9223372036854775807 AND (SELECT count(*) FROM export_rows) = 4501
 AND NOT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'restricted_marker');
 SQL
 )
@@ -104,18 +105,26 @@ SQL
 for s in a b; do
 	db="nyala_$s"
 	role="nyala_reader_$s"
-	run "$bin/mysql" --defaults-file="$dir/admin.cnf" --no-login-paths --protocol=SOCKET --socket="$socket" <<SQL
+	run "$bin/mysql" --defaults-file="$dir/admin.cnf" --no-login-paths --protocol=SOCKET --socket="$socket" --default-character-set=utf8mb4 <<SQL
 CREATE DATABASE $db;
 USE $db;
 CREATE TABLE source_marker(label varchar(16) NOT NULL, INDEX source_marker_label_idx(label));
 INSERT INTO source_marker VALUES (upper('$s'));
 CREATE SQL SECURITY DEFINER VIEW marker_view AS SELECT label FROM source_marker;
+CREATE TABLE completion_probe(shared_id int PRIMARY KEY, only_${s}_marker varchar(16) NOT NULL);
+INSERT INTO completion_probe VALUES (1, upper('$s'));
+CREATE TABLE export_rows(n int PRIMARY KEY, note varchar(32) NOT NULL);
+SET SESSION cte_max_recursion_depth=5000;
+INSERT INTO export_rows WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<4501)
+SELECT n, CONCAT('=x,"雪"', CHAR(10), 'y') FROM seq;
 CREATE TABLE events(id bigint PRIMARY KEY, amount decimal(31,10) NOT NULL, born date NOT NULL, seen_at datetime NOT NULL, optional varchar(32), active boolean, payload varbinary(2));
 INSERT INTO events VALUES (9223372036854775807, 123456789012345678901.1234567890, '2024-02-29', '2024-02-29 09:30:00', NULL, TRUE, X'00FF');
 CREATE TABLE restricted_marker(id integer);
 CREATE USER '$role'@'127.0.0.1' IDENTIFIED BY '$(<"$dir/$s.password")';
 GRANT SELECT ON $db.source_marker TO '$role'@'127.0.0.1';
 GRANT SELECT ON $db.marker_view TO '$role'@'127.0.0.1';
+GRANT SELECT ON $db.completion_probe TO '$role'@'127.0.0.1';
+GRANT SELECT ON $db.export_rows TO '$role'@'127.0.0.1';
 GRANT SELECT ON $db.events TO '$role'@'127.0.0.1';
 SQL
 done

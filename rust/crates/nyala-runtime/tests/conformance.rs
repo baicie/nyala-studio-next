@@ -840,7 +840,7 @@ fn hello_reply_agrees_with_the_sample_session() {
 	assert_eq!(result["protocolMajor"], expected["protocolMajor"]);
 	assert_eq!(result["protocolMinor"], expected["protocolMinor"]);
 	assert_eq!(result["limits"], expected["limits"]);
-	// A 1.0 SQLite client can use the 1.3 runtime without opting in to PostgreSQL tools.
+	// A 1.0 SQLite client can use the 1.4 runtime without opting in to network drivers or tools.
 	assert_eq!(result["features"], expected["features"]);
 	let offered = request["params"]["supportedFeatures"].as_array().unwrap();
 	for feature in result["features"].as_array().unwrap() {

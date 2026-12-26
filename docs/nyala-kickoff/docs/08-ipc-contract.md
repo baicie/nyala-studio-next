@@ -23,6 +23,8 @@ RPC 1.2 独立协商 query.explain 与 result.export。前者约束 query.execut
 
 RPC 1.3 增加可选 mysql 能力及 connection.test / connection.open 的独立驱动分支。MySQL 会话只读，复用列表、元数据、执行、分页、取消与释放方法。schema 表示数据库。旧版 SQLite 握手的回放覆盖未协商 mysql 时拒绝测试连接，见 [ADR 0012](../../adr/0012-mysql-readonly.md)。
 
+RPC 1.4 增加可选 `mysql.tools`，与 `mysql` 和各自的 `query.explain`、`result.export` 功能位组合使用。两个网络驱动共用原有请求和返回结构。旧运行时只开放原有 MySQL 只读功能，补全复用元数据。见 [ADR 0013](../../adr/0013-mysql-query-tools.md)。
+
 ## Envelope 示例
 
 ```json

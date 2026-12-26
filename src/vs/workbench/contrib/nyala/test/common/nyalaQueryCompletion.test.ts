@@ -25,11 +25,11 @@ function columns(...names: string[]): INyalaMetadataDescribeResult {
 	return { columns: names.map((name, ordinal) => ({ name, ordinal, nativeType: 'text', nullable: false })) };
 }
 
-function connected(id: string): INyalaConnectionState {
+function connected(id: string, driver: 'postgresql' | 'mysql' = 'postgresql', database = id): INyalaConnectionState {
 	return {
 		profile: {
 			profileId: id, displayName: id,
-			target: { driver: 'postgresql', database: id, host: 'db.example.test', port: 5432, sslMode: 'verify-full', user: 'reader', readOnly: true }
+			target: { driver, database, host: 'db.example.test', port: driver === 'mysql' ? 3306 : 5432, sslMode: 'verify-full', user: 'reader', readOnly: true }
 		},
 		status: 'connected',
 		handle: { profileId: id, sessionId: 's_' + id, sessionGeneration: 2, runtimeGeneration: 3 },
@@ -41,9 +41,10 @@ function catalog(): INyalaCatalog {
 }
 
 class Metadata extends mock<INyalaConnectionService>() {
-	override runtimeState: INyalaRuntimeState = { status: 'ready', generation: 3, supportsPostgreSQL: true };
-	override connections = [connected('a'), connected('b')];
+	override runtimeState: INyalaRuntimeState = { status: 'ready', generation: 3, supportsPostgreSQL: true, supportsMySQL: true };
+	override connections = [connected('a'), connected('b'), connected('one', 'mysql', 'ShopA'), connected('two', 'mysql', 'ShopB')];
 	override canUsePostgreSQL = true;
+	override canUseMySQL = true;
 	root = catalog();
 	override catalog() { return this.root; }
 	readonly calls: string[] = [];
@@ -95,7 +96,10 @@ suite('Nyala SQL completion', () => {
 		documents.set(queryId, document);
 		const bind = (id: string) => {
 			const row = metadata.connections.find(state => state.profile.profileId === id)!;
-			context.bind({ ...row.handle!, driver: 'postgresql', profileName: id }, { readOnly: true });
+			const target = row.profile.target;
+			context.bind({ ...row.handle!, driver: target.driver, profileName: id }, {
+				readOnly: true, defaultDatabase: target.driver === 'sqlite' ? undefined : target.database
+			});
 		};
 		if (profile) {
 			bind(profile);
@@ -124,6 +128,72 @@ suite('Nyala SQL completion', () => {
 		query.context.bind({ ...query.context.binding!, driver: 'mysql' }, { readOnly: true });
 		assert.deepStrictEqual(await query.complete(), []);
 		assert.deepStrictEqual(metadata.calls, []);
+	});
+
+	test('MySQL offers databases, tables and views using the tab database and quotes every identifier separately', async () => {
+		metadata.root = { ...catalog(), schemas: ['ShopA', 'ShopB', 'db`x'] };
+		metadata.pages = [
+			{ objects: [{ kind: 'table', name: 'It`ems', schema: 'ShopA' }], hasMore: false, nextCursor: null },
+			{ objects: [{ kind: 'view', name: 'Recent`Orders', schema: 'db`x' }], hasMore: false, nextCursor: null },
+		];
+		const first = tab('SELECT * FROM It|em', 'one');
+		const choices = await first.complete();
+		const table = choices.find(item => item.label === 'It`ems')!;
+		assert.deepStrictEqual([
+			choices.find(item => item.label === 'db`x')?.insertText,
+			table.insertText, first.model.getValueInRange(hasKey(table.range, { insert: true }) ? table.range.insert : table.range),
+		], ['`db``x`', '`ShopA`.`It``ems`', 'Item']);
+		const joined = tab('SELECT * FROM Items i JOIN `db``x`.|', 'one');
+		const views = await joined.complete();
+		assert.deepStrictEqual(views.map(item => [item.kind, item.insertText]), [[CompletionItemKind.Interface, '`Recent``Orders`']]);
+		await joined.complete();
+		assert.deepStrictEqual(metadata.calls, ['s_one:table,view::ShopA', 's_one:table,view::db`x']);
+	});
+
+	test('MySQL resolves aliases before FROM, keeps identifier case and isolates subqueries and statements', async () => {
+		const pending = metadata.pending = new DeferredPromise<INyalaMetadataDescribeResult>();
+		await pending.complete(columns('Field`Name'));
+		const query = tab('SELECT 1 FROM other m; SELECT COUNT(`m``x`.|) FROM `db``x`.`Order``View` AS `m``x` WHERE EXISTS (SELECT 1 FROM wrong `m``x`)', 'one');
+		assert.deepStrictEqual((await query.complete()).map(item => item.insertText), ['`Field``Name`']);
+		await tab('SELECT 1 FROM OuterT m WHERE EXISTS (SELECT m.| FROM ShopB.InnerView m)', 'one').complete();
+		const joined = await tab('SELECT | FROM Items AS i JOIN ShopB.Orders o ON i.id = o.id', 'one').complete();
+		assert.deepStrictEqual(joined.filter(item => item.kind === CompletionItemKind.Field).map(item => item.insertText), ['`i`.`Field``Name`', '`o`.`Field``Name`']);
+		assert.deepStrictEqual(metadata.calls, ['s_one:db`x:Order`View', 's_one:ShopB:InnerView', 's_one:ShopA:Items', 's_one:ShopB:Orders']);
+	});
+
+	test('MySQL resolves database.table.column and only sources in the current UNION branch', async () => {
+		await tab('SELECT ShopB.Items.| FROM ShopA.Items JOIN ShopB.Items', 'one').complete();
+		await tab('SELECT id FROM Wrong p UNION ALL SELECT p.| FROM Correct p', 'one').complete();
+		assert.deepStrictEqual(metadata.calls, ['s_one:ShopB:Items', 's_one:ShopA:Correct']);
+	});
+
+	test('MySQL ignores quoted strings, identifiers and comments while resolving real aliases', async () => {
+		for (const sql of [
+			'SELECT \'a\\\' FROM ShopA.|\'', 'SELECT "a\\" FROM ShopA.|"', 'SELECT `a`` FROM ShopA.|`',
+			'SELECT 1 # FROM ShopA.|', 'SELECT 1 -- FROM ShopA.|', 'SELECT /* FROM ShopA.| */ 1', '/*! SELECT * FROM ShopA.| */',
+			'SELECT t.| FROM "ShopB".Items t', 'SELECT "ShopB".Items.| FROM Items',
+		]) {
+			assert.deepStrictEqual(await tab(sql, 'one').complete(), [], sql);
+		}
+		await tab('SELECT "FROM Wrong x;", p.| # JOIN wrong p\nFROM `select` p /* JOIN nope p */', 'one').complete();
+		assert.deepStrictEqual(metadata.calls, ['s_one:ShopA:select']);
+	});
+
+	test('MySQL ignores late fields after switching databases and invalidates cached metadata on refresh and connector disable', async () => {
+		const query = tab('SELECT t.| FROM Probe t', 'one');
+		const pending = metadata.pending = new DeferredPromise<INyalaMetadataDescribeResult>();
+		const oldRequest = query.complete();
+		metadata.pending = undefined;
+		query.bind('two');
+		assert.ok((await query.complete()).some(item => item.insertText === '`only_two`'));
+		await pending.complete(columns('only_one'));
+		assert.deepStrictEqual(await oldRequest, []);
+		await query.complete();
+		metadata.root = catalog();
+		await query.complete();
+		metadata.canUseMySQL = false;
+		assert.deepStrictEqual(await query.complete(), []);
+		assert.deepStrictEqual(metadata.calls, ['s_one:ShopA:Probe', 's_two:ShopB:Probe', 's_two:ShopB:Probe']);
 	});
 
 	test('FROM and JOIN offer schemas and scoped tables and views, replace the word and skip unnecessary pages', async () => {

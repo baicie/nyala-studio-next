@@ -47,13 +47,16 @@ export function runtimeStateOf(supervisor: NyalaRuntimeSupervisor | undefined): 
 			const supportsQueries = NYALA_QUERY_FEATURES.every(feature => state.features.includes(feature));
 			const supportsPostgreSQL = supportsQueries && state.features.includes('postgresql');
 			const supportsMySQL = supportsQueries && state.features.includes('mysql');
+			const supportsMySQLTools = supportsMySQL && state.features.includes('mysql.tools');
+			const supportsTools = supportsPostgreSQL || supportsMySQLTools;
 			return {
 				generation: state.generation,
 				status: 'ready',
 				...(supportsPostgreSQL ? { supportsPostgreSQL } : {}),
 				...(supportsMySQL ? { supportsMySQL } : {}),
-				...(supportsPostgreSQL && state.features.includes('query.explain') ? { supportsExplain: true } : {}),
-				...(supportsPostgreSQL && state.features.includes('result.export') ? { supportsResultExport: true } : {}),
+				...(supportsMySQLTools ? { supportsMySQLTools } : {}),
+				...(supportsTools && state.features.includes('query.explain') ? { supportsExplain: true } : {}),
+				...(supportsTools && state.features.includes('result.export') ? { supportsResultExport: true } : {}),
 			};
 		}
 		case 'starting':

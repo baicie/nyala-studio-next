@@ -48,6 +48,9 @@ pub const MAX_RESULT_ROWS: usize = 10_000;
 /// one word per cell. A cheap bound on what a single query can pin in memory.
 pub const MAX_RESULT_BYTES: usize = 16 * 1024 * 1024;
 
+/// The result of a static JSON plan is smaller than a regular query result.
+pub(crate) const MAX_PLAN_BYTES: usize = 1024 * 1024;
+
 /// Statement polls between two looks at the clock, so a timeout is noticed quickly without a
 /// syscall per instruction.
 const PROGRESS_OPS: std::ffi::c_int = 1_000;
@@ -139,7 +142,7 @@ impl State {
 enum Mode {
 	/// Exactly one statement.
 	Single,
-	/// PostgreSQL estimates a validated read query. The client cannot set plan options.
+	/// A network driver estimates a validated read query. The client cannot set plan options.
 	Explain,
 	/// Every statement of the text, in order.
 	Script,
@@ -636,9 +639,6 @@ fn serve_session(
 					SessionDatabase::Network(Remote::Postgres(_)) => {
 						crate::postgres::validate(&job.request.sql)
 					}
-					SessionDatabase::Network(Remote::MySql(_)) if job.is_explain() => {
-						Err(invalid("explain mode requires a PostgreSQL session"))
-					}
 					SessionDatabase::Network(Remote::MySql(_)) => {
 						crate::mysql::validate(&job.request.sql)
 					}
@@ -688,6 +688,9 @@ fn serve_session(
 					SessionDatabase::Network(Remote::Postgres(db)) if job.is_explain() => {
 						db.explain(&job.request.sql, job.request.timeout, &job.stop)
 					}
+					SessionDatabase::Network(Remote::MySql(db)) if job.is_explain() => {
+						db.explain(&job.request.sql, job.request.timeout, &job.stop)
+					}
 					SessionDatabase::Network(Remote::MySql(db)) => {
 						db.execute(&job.request.sql, job.request.timeout, &job.stop)
 					}
@@ -735,7 +738,7 @@ fn serve_session(
 /// anything. Its error is the one `query.execute` replies with (`conformance.ndjson` rq_009).
 fn prepare(database: &Database, job: &Job) -> Result<(), RpcError> {
 	if job.is_explain() {
-		return Err(invalid("explain mode requires a PostgreSQL session"));
+		return Err(invalid("explain mode requires a supported network session"));
 	}
 	let request = &job.request;
 	let mut batch = Batch::new(database.connection(), &request.sql);

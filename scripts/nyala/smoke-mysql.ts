@@ -7,12 +7,12 @@
 // node --experimental-strip-types scripts/nyala/smoke-mysql.ts --fixture <dir> [--app <Nyala Studio.app>] [--port <cdp port>] [--evidence <new dir>]
 
 import {
-	api, check, connectionRow, execute, executeCurrent, expand, expectResult, focusEditor, modifier,
-	networkSmoke, pickTreeAction, replaceEditorText, runCommand, selectConnection, texts, TREE_ROW, until,
+	api, check, complete, connectionRow, execute, executeCurrent, expand, expectResult, explain, exportResults,
+	focusEditor, modifier, networkSmoke, pickTreeAction, replaceEditorText, selectConnection, texts, TREE_ROW, until,
 	type ISmokeConnection, type ISmokeContext, type ISmokeExecution
 } from './smoke-sql.ts';
 
-const { step, run } = networkSmoke('MySQL', import.meta.filename);
+const { evidenceDir, step, run } = networkSmoke('MySQL', import.meta.filename);
 const warnings = '.notifications-toasts .notification-list-item-message, .monaco-aria-container [role="alert"]';
 
 await run(async (page, a, b) => {
@@ -62,22 +62,39 @@ await run(async (page, a, b) => {
 		return tabB;
 	});
 	const execution = () => api<ISmokeExecution>(page, 'execution', [tab.queryId]);
-	await step('Keep PostgreSQL metadata, plans and exports out of MySQL', async () => {
-		const previous = await execution();
-		check(!await page.getByRole('button', { name: /^Export (CSV|JSON)$/ }).count(), 'Unexpected export buttons');
-		check(!await page.locator('.part.editor .title .codicon-list-tree').count(), 'Unexpected plan button');
-		await runCommand(page, 'Nyala: Explain Query');
-		await until('PostgreSQL-only warning', async () => (await texts(page, warnings)).some(t => /Explain Query requires a PostgreSQL/.test(t)), 8_000);
-		await replaceEditorText(page, 'SELECT * FROM ');
+	await step('Complete MySQL table names and alias columns only from the bound database', async () => {
+		await replaceEditorText(page, 'SEL');
 		await page.keyboard.press('Control+Space');
-		const labels = '.suggest-widget.visible .monaco-list-row .label-name';
-		const names = await until('SQL keyword suggestions', async () => {
-			const items = await texts(page, labels);
-			return items.some(name => ['AND', 'AS', 'ASC'].includes(name)) && items;
-		}, 8_000);
-		check(!names.some(name => ['events', 'marker_view', 'nyala_b'].includes(name)), 'Unexpected database suggestions');
+		await until('SQL keywords', async () => (await texts(page, '.suggest-widget.visible .monaco-list-row .label-name')).includes('SELECT'), 8_000);
 		await page.keyboard.press('Escape');
-		check((await execution()).requestId === previous.requestId, 'An unsupported command executed SQL');
+		await complete(page, tab, 'SELECT * FROM compl', ';', 'completion_probe', 'SELECT * FROM `nyala_b`.`completion_probe`;');
+		await expectResult(page, 'shared_id', '1');
+		await complete(page, tab, 'SELECT * FROM nyala_b.', ';', 'events', 'SELECT * FROM nyala_b.`events`;', 'restricted_marker');
+		await expectResult(page, 'id', '9223372036854775807');
+		const tabs = page.locator('.part.editor .tab .label-name');
+		await tabs.filter({ hasText: /^source_marker$/ }).click();
+		await complete(page, tabA, 'SELECT m.', ' FROM completion_probe AS m;', 'only_a_marker',
+			'SELECT m.`only_a_marker` FROM completion_probe AS m;', 'only_b_marker');
+		await expectResult(page, 'only_a_marker', 'A');
+		await tabs.filter({ hasText: /^Query 1$/ }).click();
+		await complete(page, tab, 'SELECT m.', ' FROM completion_probe AS m;', 'only_b_marker',
+			'SELECT m.`only_b_marker` FROM completion_probe AS m;', 'only_a_marker');
+		await expectResult(page, 'only_b_marker', 'B');
+	});
+	await step('Display a static MySQL plan without executing the SELECT or exporting the plan', async () => {
+		const started = Date.now();
+		await explain(page, tab, 'SELECT SLEEP(20) FROM source_marker;');
+		check(Date.now() - started < 15_000, 'EXPLAIN took as long as the slow SELECT');
+		const plan = page.locator('.nyala-explain-plan:not([hidden])');
+		const nodes = plan.locator('details.nyala-plan-node');
+		await nodes.filter({ hasText: 'query_block' }).first().waitFor({ timeout: 7_000 });
+		check((await nodes.allTextContents()).some(text => text.includes('source_marker')), 'Missing MySQL plan table');
+		check(!await plan.locator('pre').count(), 'Rendered a raw plan instead of the MySQL tree');
+		check(await page.locator('.nyala-results-source').textContent() === tab.connectionName, 'Wrong MySQL plan source');
+		check(!await page.getByRole('button', { name: /^Export (CSV|JSON)$/ }).count(), 'Plans must not be exportable');
+		await explain(page, tab, 'UPDATE source_marker SET label = \'changed\';', /read.only/i);
+		await plan.waitFor({ state: 'hidden', timeout: 5_000 });
+		await execute(page, tab, 'EXPLAIN ANALYZE SELECT 1 FROM source_marker;', /read.only/i);
 	});
 	await step('Keep bigint, decimal, date and zone-free datetime exact', async () => {
 		await execute(page, tab, 'SELECT id, amount, born, seen_at FROM events;');
@@ -93,6 +110,7 @@ await run(async (page, a, b) => {
 		await until('row 105', async () => (await texts(page, '.nyala-results-cell')).at(-1) === '105', 8_000);
 		check((await execution()).requestId === previous.requestId, 'Paging triggered a new query');
 	});
+	await step('Export all 4501 typed rows to CSV and JSON from page one without replay', () => exportResults(page, tab, evidenceDir, 'mysql'));
 	await step('Reject scripts, writes and unauthorized reads without breaking the session', async () => {
 		const previous = await execution();
 		await replaceEditorText(page, 'SELECT 1; SELECT 2;');

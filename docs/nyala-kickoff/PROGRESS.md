@@ -1,5 +1,14 @@
 # Nyala Studio · 项目进度快照
 
+## 2026-12-26 · P4.1 MySQL 查询工具
+
+本机分支 `feat/mysql-tools` 基于 `61c6e2c9ccc`。本轮扩展 N-401，事务和历史另行验收。使用 [MySQL 查询工具](../adr/0013-mysql-query-tools.md) 时，可在表名前缀或别名点号后触发建议，运行 `Nyala: Explain Query` 查看估算计划，执行普通查询后导出 CSV 或 JSON。详见[操作说明](docs/06-ui-ux.md#mysql-只读预览)和[测试矩阵](docs/15-testing-performance.md#mysql-只读预览验收)。
+
+- **PASS**　Rust 工作区 195 项，另显式运行 7 项 MySQL 8.4.13 与 2 项 PostgreSQL 17.10 真库测试。覆盖协议协商、计划布局及大小上限、只读拒绝、取消、游标隔离和释放。格式与 Clippy 通过。
+- **PASS**　Nyala Node 294 项、Chromium 351 项。相关类型检查、19 个 TS 文件的 oxlint、桌面脚本类型检查、ShellCheck、RPC 1.4 合同及生成物、产品配置通过。
+- **PASS**　macOS arm64 开发版 MySQL 和 PostgreSQL 桌面各 17/17。核对双库补全隔离、静态计划、两种格式各 4,501 行导出与原执行身份。安装版证据按打包提交另存。
+- **NOT RUN**　受本机内存限制未跑整仓类型检查。未验证其他平台、生产网络、系统钥匙串跨启动恢复、其他 MySQL 版本或 MariaDB。
+
 ## 2026-12-26 · P4.1 MySQL 只读预览
 
 本机分支 `feat/mysql-readonly` 基于 `8138e04d64e`。在连接树右键或命令面板运行 `Nyala: Add MySQL Connection`。本轮先实现 N-401，未开启写事务。详见[设计及限制](../adr/0012-mysql-readonly.md)、[操作说明](docs/06-ui-ux.md#mysql-只读预览)和[真库测试矩阵](docs/15-testing-performance.md#mysql-只读预览验收)。
