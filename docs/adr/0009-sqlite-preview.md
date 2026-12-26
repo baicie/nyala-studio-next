@@ -32,6 +32,8 @@ SELECT x FROM n;
 
 ## 每轮交付
 
+安装前后可以用 `scripts/nyala/install-macos.sh --status` 查询版本。分步打包、上一版回退、中断恢复和保留数据卸载见 [ADR 0016](0016-macos-upgrade-recovery.md)。
+
 - 在这台 Apple Silicon Mac 上，每轮试用版开发和验证完成后，使用仓库指定的 Node.js、pnpm 及 Rust 工具链，在已安装依赖的工作树中运行 [`scripts/nyala/install-macos.sh`](../../scripts/nyala/install-macos.sh)。先保存好要保留的 SQL，退出旧版。安装脚本会拒绝替换仍在使用的应用。
 - 脚本构建桌面端及 Rust release 引擎，生成本地临时签名的 `Nyala Studio.app`，安装到 `/Applications`。签名仅供本机试用。安装后以独立数据目录执行 [SQLite 桌面冒烟](../../scripts/nyala/smoke-sqlite.ts)，失败时恢复之前的 App，通过后在后台打开常用配置。升级只替换应用程序包。
 - 使用一段时间后，由使用者确认是否进入下一轮。Windows、正式开发者签名、公证和对外分发另行跟踪。
