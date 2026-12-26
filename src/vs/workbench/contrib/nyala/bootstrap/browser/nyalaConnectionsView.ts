@@ -58,7 +58,7 @@ export class NyalaConnectionsView extends ViewPane {
 		super.renderBody(container);
 
 		const empty = append(container, $('p.nyala-connections-empty'));
-		empty.textContent = localize('nyala.connections.empty', 'No connections yet. Right-click here to add a SQLite or PostgreSQL connection.');
+		empty.textContent = localize('nyala.connections.empty', 'No connections yet. Right-click here to add a database connection.');
 
 		this.tree = this._register(this.instantiationService.createInstance(
 			WorkbenchAsyncDataTree<INyalaConnectionService, INyalaConnectionNode>,

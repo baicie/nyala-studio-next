@@ -384,7 +384,7 @@ fn every_sample_request_gets_exactly_one_conforming_reply() {
 		// The sample path does not exist here, and sample session ids were never issued by this
 		// process; both are replaced so that the connection methods can succeed.
 		let mut request = sample.clone();
-		if request["params"].get("path").is_some() {
+		if request["params"]["driver"] == "sqlite" && request["params"].get("path").is_some() {
 			request["params"]["path"] = json!(path_param(&database));
 		}
 		let sample_session = request["params"]["sessionId"].as_str().map(str::to_owned);
@@ -443,6 +443,11 @@ fn every_sample_request_gets_exactly_one_conforming_reply() {
 		}
 		let expected = expected_response(&samples, &request);
 		match method {
+			"connection.test" if request["params"]["driver"] == "mysql" => {
+				assert_eq!(message["error"]["data"]["kind"], "PROTOCOL_MISMATCH");
+				assert_eq!(message["error"]["code"], expected["error"]["code"]);
+				assert_eq!(message["error"]["data"], expected["error"]["data"]);
+			}
 			"runtime.hello" | "runtime.health" | "connection.test" | "connection.open"
 			| "connection.close" => {
 				let result = message
@@ -835,7 +840,7 @@ fn hello_reply_agrees_with_the_sample_session() {
 	assert_eq!(result["protocolMajor"], expected["protocolMajor"]);
 	assert_eq!(result["protocolMinor"], expected["protocolMinor"]);
 	assert_eq!(result["limits"], expected["limits"]);
-	// A 1.0 SQLite client can use the 1.2 runtime without opting in to PostgreSQL tools.
+	// A 1.0 SQLite client can use the 1.3 runtime without opting in to PostgreSQL tools.
 	assert_eq!(result["features"], expected["features"]);
 	let offered = request["params"]["supportedFeatures"].as_array().unwrap();
 	for feature in result["features"].as_array().unwrap() {

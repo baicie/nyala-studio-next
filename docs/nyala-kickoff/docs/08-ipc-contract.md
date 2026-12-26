@@ -21,6 +21,8 @@ RPC 1.1 的 `postgresql` 能力独立于 `sqlite`。连接测试和打开会话�
 
 RPC 1.2 独立协商 query.explain 与 result.export。前者约束 query.execute 的 explain 模式，后者仅从已完成结果取出至多 256 KiB 的 UTF-8 片段。主进程检查导出请求的窗口代际，去掉该字段后只转发合同参数。响应检查游标推进、字节数和总行数。详见 [ADR 0011](../../adr/0011-postgresql-tools.md)。
 
+RPC 1.3 增加可选 mysql 能力及 connection.test / connection.open 的独立驱动分支。MySQL 会话只读，复用列表、元数据、执行、分页、取消与释放方法。schema 表示数据库。旧版 SQLite 握手的回放覆盖未协商 mysql 时拒绝测试连接，见 [ADR 0012](../../adr/0012-mysql-readonly.md)。
+
 ## Envelope 示例
 
 ```json

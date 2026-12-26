@@ -23,7 +23,7 @@ import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../../comm
 import { INyalaQueryContextService } from '../common/nyalaQueryContext.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { NyalaQueryEditorInput } from '../common/nyalaQueryEditorInput.js';
-import { INyalaQueryExecutionService, NyalaQueryExecutionService } from '../common/nyalaQueryExecutionService.js';
+import { INyalaQueryExecutionService, NyalaQueryExecutionService, singleSelectMessage } from '../common/nyalaQueryExecutionService.js';
 import { countStatements, NyalaSqlDialect, statementAt } from '../common/nyalaSqlStatements.js';
 import { NYALA_QUERY_SCHEME } from '../common/nyalaQueryResource.js';
 import { NyalaQueryEditorPane } from './nyalaQueryEditorPane.js';
@@ -54,11 +54,10 @@ function resolveSql(pane: NyalaQueryEditorPane, command: ExecutionCommand, drive
 	// would turn "select the blank line after a DELETE and press Ctrl+Enter" into running the DELETE.
 	const hasSelection = pane.hasSelection();
 
-	const postgres = driver === 'postgresql';
-	const singleSelect = localize('nyala.query.execute.postgres', 'PostgreSQL supports one read-only SELECT at a time. Select one complete statement and use Nyala: Execute.');
+	const singleSelect = driver && driver !== 'sqlite' ? singleSelectMessage(driver) : undefined;
 
 	if (command === 'script') {
-		if (postgres) {
+		if (singleSelect) {
 			notify(singleSelect);
 			return undefined;
 		}
@@ -72,12 +71,12 @@ function resolveSql(pane: NyalaQueryEditorPane, command: ExecutionCommand, drive
 
 	if (command === 'selection' || (command === 'execute' && hasSelection)) {
 		if (!hasSelection || selection.trim().length === 0) {
-			notify(postgres ? singleSelect : localize('nyala.query.execute.emptySelection', 'The selection contains no SQL. Select a statement, or use Nyala: Execute Script.'));
+			notify(singleSelect ?? localize('nyala.query.execute.emptySelection', 'The selection contains no SQL. Select a statement, or use Nyala: Execute Script.'));
 			return undefined;
 		}
 		const count = countStatements(selection, driver);
 		if (count === undefined) {
-			notify(postgres ? singleSelect : localize('nyala.query.execute.unreliableSelection', 'This selection cannot be split into statements reliably. Select one statement, or use Nyala: Execute Script.'));
+			notify(singleSelect ?? localize('nyala.query.execute.unreliableSelection', 'This selection cannot be split into statements reliably. Select one statement, or use Nyala: Execute Script.'));
 			return undefined;
 		}
 		if (count === 0) {
@@ -87,7 +86,7 @@ function resolveSql(pane: NyalaQueryEditorPane, command: ExecutionCommand, drive
 		if (count > 1) {
 			// `selection` mode runs exactly one statement in v1. Running only the first would be a
 			// silent partial execution of a write script, which is the failure this guard prevents.
-			notify(postgres ? singleSelect : localize('nyala.query.execute.multiSelection', 'The selection contains more than one statement. Use Nyala: Execute Script to run all of them.'));
+			notify(singleSelect ?? localize('nyala.query.execute.multiSelection', 'The selection contains more than one statement. Use Nyala: Execute Script to run all of them.'));
 			return undefined;
 		}
 		return { sql: selection, mode: 'selection' };
@@ -95,7 +94,7 @@ function resolveSql(pane: NyalaQueryEditorPane, command: ExecutionCommand, drive
 
 	const statement = statementAt(pane.getText(), pane.getCursorOffset(), driver);
 	if (!statement.ok) {
-		notify(postgres ? singleSelect : localize('nyala.query.execute.unreliable', 'This text cannot be split into statements reliably ({0}). Select one statement, or use Nyala: Execute Script.', statement.reason));
+		notify(singleSelect ?? localize('nyala.query.execute.unreliable', 'This text cannot be split into statements reliably ({0}). Select one statement, or use Nyala: Execute Script.', statement.reason));
 		return undefined;
 	}
 	if (!statement.statement) {

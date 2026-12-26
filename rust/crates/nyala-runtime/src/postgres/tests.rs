@@ -4,6 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 use super::*;
+use crate::remote::List;
+use std::net::IpAddr;
 
 fn target() -> Value {
 	json!({"driver":"postgresql","host":"127.0.0.1","port":5432,"user":"reader",
@@ -15,7 +17,7 @@ fn only_loopback_may_use_plaintext_and_no_ambient_defaults_are_accepted() {
 	let mut params = target();
 	for host in ["127.0.0.1", "::1"] {
 		params["host"] = json!(host);
-		assert!(Target::parse(params.as_object().unwrap(), true).is_ok());
+		assert!(Target::parse(params.as_object().unwrap(), true, DRIVER).is_ok());
 	}
 	for host in [
 		"localhost",
@@ -27,17 +29,17 @@ fn only_loopback_may_use_plaintext_and_no_ambient_defaults_are_accepted() {
 		"0:0:0:0:0:0:0:1",
 	] {
 		params["host"] = json!(host);
-		assert!(Target::parse(params.as_object().unwrap(), true).is_err());
+		assert!(Target::parse(params.as_object().unwrap(), true, DRIVER).is_err());
 	}
 	params["sslMode"] = json!("verify-full");
 	params["host"] = json!("db.example.org");
-	assert!(Target::parse(params.as_object().unwrap(), false).is_ok());
+	assert!(Target::parse(params.as_object().unwrap(), false, DRIVER).is_ok());
 	for key in [
 		"driver", "host", "port", "database", "user", "readOnly", "sslMode",
 	] {
 		let mut missing = params.clone();
 		missing.as_object_mut().unwrap().remove(key);
-		assert!(Target::parse(missing.as_object().unwrap(), true).is_err());
+		assert!(Target::parse(missing.as_object().unwrap(), true, DRIVER).is_err());
 	}
 	for (key, value) in [
 		("host", json!("/tmp")),
@@ -54,13 +56,13 @@ fn only_loopback_may_use_plaintext_and_no_ambient_defaults_are_accepted() {
 		let mut invalid = params.clone();
 		invalid[key] = value;
 		assert!(
-			Target::parse(invalid.as_object().unwrap(), true).is_err(),
+			Target::parse(invalid.as_object().unwrap(), true, DRIVER).is_err(),
 			"{key}"
 		);
 	}
 	params["profileId"] = json!("p_1");
-	assert!(Target::parse(params.as_object().unwrap(), false).is_err());
-	assert!(Target::parse(params.as_object().unwrap(), true).is_ok());
+	assert!(Target::parse(params.as_object().unwrap(), false, DRIVER).is_err());
+	assert!(Target::parse(params.as_object().unwrap(), true, DRIVER).is_ok());
 }
 
 #[test]
@@ -78,7 +80,7 @@ fn only_one_read_query_passes_the_local_gate() {
 		"SELECT 1 FROM pg_sleep(20);",
 		"WITH t AS (SELECT 1) SELECT * FROM t",
 	] {
-		assert!(policy::validate(text).is_ok(), "{text}");
+		assert!(validate(text).is_ok(), "{text}");
 	}
 	for text in [
 		"COMMIT",
@@ -102,7 +104,7 @@ fn only_one_read_query_passes_the_local_gate() {
 		"TABLE public.t; SET ROLE postgres",
 		"DO $$ BEGIN NULL; END $$",
 	] {
-		assert!(policy::validate(text).is_err(), "{text}");
+		assert!(validate(text).is_err(), "{text}");
 	}
 }
 
@@ -134,9 +136,9 @@ fn numeric_binary_preserves_sign_scale_and_leading_groups() {
 #[test]
 fn metadata_cursors_are_scoped_to_schema_kind_and_session() {
 	let mut params = json!({"sessionId":"s_1", "sessionGeneration":1, "kinds":["table"], "schema":"public", "limit":1});
-	let list = metadata::List::parse(params.as_object().unwrap()).unwrap();
+	let list = List::parse(params.as_object().unwrap(), "public", DRIVER).unwrap();
 	params["cursor"] = json!(list.cursor("table", "n:1"));
-	assert!(metadata::List::parse(params.as_object().unwrap()).is_ok());
+	assert!(List::parse(params.as_object().unwrap(), "public", DRIVER).is_ok());
 	for (key, value) in [
 		("kinds", json!(["view"])),
 		("schema", json!("other")),
@@ -146,7 +148,7 @@ fn metadata_cursors_are_scoped_to_schema_kind_and_session() {
 	] {
 		let mut invalid = params.clone();
 		invalid[key] = value;
-		assert!(metadata::List::parse(invalid.as_object().unwrap()).is_err());
+		assert!(List::parse(invalid.as_object().unwrap(), "public", DRIVER).is_err());
 	}
 }
 
@@ -193,7 +195,7 @@ fn live_postgres() {
 		.add_root_certificate(cert)
 		.build()
 		.unwrap();
-	let config = Target::parse(params.as_object().unwrap(), false)
+	let config = Target::parse(params.as_object().unwrap(), false, DRIVER)
 		.unwrap()
 		.config();
 	let tls = MakeTlsConnector::new(tls);
@@ -201,7 +203,7 @@ fn live_postgres() {
 	assert_eq!(secure.test_result()["ok"], true);
 	// Pin the socket to the same fixture and vary only its expected TLS name.
 	params["host"] = json!("wrong-name.invalid");
-	let mut wrong_name = Target::parse(params.as_object().unwrap(), false)
+	let mut wrong_name = Target::parse(params.as_object().unwrap(), false, DRIVER)
 		.unwrap()
 		.config();
 	wrong_name.hostaddr(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
@@ -369,7 +371,10 @@ fn live_postgres_tools_use_the_original_session_and_its_completed_handle() {
 			"supportedFeatures":["postgresql","query.execute","query.explain","result.fetchPage","result.export"]
 		}),
 	);
-	assert_eq!(hello["result"]["protocolMinor"], 2);
+	assert_eq!(
+		hello["result"]["protocolMinor"],
+		crate::protocol::PROTOCOL_MINOR
+	);
 	let opened = rpc("connection.open", fixture_params());
 	let session = &opened["result"];
 	let query = |mode: &str, sql: &str| {

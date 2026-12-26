@@ -104,6 +104,7 @@ const POSTGRES = {
 	displayName: 'inventory @ pg.example.test:5432 (reader)',
 	target: { driver: 'postgresql', host: 'pg.example.test', port: 5432, database: 'inventory', user: 'reader', sslMode: 'verify-full', readOnly: true },
 } as const;
+const MYSQL = { ...POSTGRES, target: { ...POSTGRES.target, driver: 'mysql' } } as const;
 
 /** The profile a stored entry would have, as `restoreProfiles` rebuilds it. */
 function storedProfile(profileId: string, path: string, displayName = 'demo.sqlite') {
@@ -153,17 +154,87 @@ suite('Nyala connection service', () => {
 	//#region Connect / disconnect
 
 	function enablePostgreSQL(): void {
+		enableDriver('postgresql');
+	}
+
+	function enableDriver(driver: 'postgresql' | 'mysql'): void {
 		extensions.push(new class extends mock<IExtensionDescription>() {
-			override readonly identifier = new ExtensionIdentifier('nyala.postgresql');
+			override readonly identifier = new ExtensionIdentifier('nyala.' + driver);
 			override readonly isBuiltin = true;
 		}());
-		bridge.state = { ...bridge.state, supportsPostgreSQL: true };
+		bridge.state = { ...bridge.state, ...(driver === 'mysql' ? { supportsMySQL: true } : { supportsPostgreSQL: true }) };
 		bridge.states.fire(bridge.state);
 		bridge.answers.set(NyalaRuntimeCommand.ListObjects, {
 			ok: true, runtimeGeneration: 1,
 			result: { objects: [{ kind: 'schema', name: 'public' }], hasMore: true, nextCursor: 'more_schemas' },
 		});
 	}
+
+	test('MySQL and PostgreSQL with identical endpoints keep separate profiles, secrets and live sessions', async () => {
+		enablePostgreSQL();
+		enableDriver('mysql');
+		const pg = await service.addProfile(POSTGRES, 'pg-secret');
+		const mysql = await service.addProfile(MYSQL, 'mysql-secret');
+		assert.notStrictEqual(pg, mysql);
+		assert.strictEqual(await service.addProfile(MYSQL, 'new-secret'), mysql);
+		assert.strictEqual((await secrets.keys()).length, 2);
+		const stored = storage.get(NYALA_PROFILES_STORAGE_KEY, StorageScope.PROFILE, '');
+		assert.ok(!/password|secret/.test(stored + JSON.stringify(service.connections)));
+		service.dispose();
+		service = createService();
+		await service.restoreProfiles();
+		await service.refreshRuntime();
+		await service.connect(pg);
+		await service.connect(mysql);
+		assert.deepStrictEqual(bridge.calls.filter(call => call.command === NyalaRuntimeCommand.OpenConnection).map(call => call.params), [
+			{ ...POSTGRES.target, password: 'pg-secret' }, { ...MYSQL.target, password: 'new-secret' }
+		]);
+		const handle = stateOf(mysql).handle!;
+		assert.deepStrictEqual(service.catalog(mysql)?.schemas, ['public']);
+		assert.deepStrictEqual(bridge.calls.at(-1)?.params, { sessionId: handle.sessionId, sessionGeneration: 1, kinds: ['schema'], limit: 1000 });
+		bridge.answers.set(NyalaRuntimeCommand.DescribeObject, {
+			ok: false, runtimeGeneration: 1,
+			error: { code: -32002, message: 'offline', data: { kind: 'NETWORK_UNREACHABLE', retryable: true } }
+		});
+		await assert.rejects(service.describe(handle, { name: 'items', schema: 'inventory' }));
+		assert.deepStrictEqual([stateOf(mysql).status, service.catalog(mysql), stateOf(pg).status], ['lost', undefined, 'connected']);
+		await service.connect(mysql);
+		service.reportConnectionLoss(handle);
+		assert.strictEqual(stateOf(mysql).status, 'connected');
+		assert.notStrictEqual(stateOf(mysql).handle?.sessionId, handle.sessionId);
+	});
+
+	test('MySQL requires its own built-in extension and capability before any credential can be sent', async () => {
+		enablePostgreSQL();
+		bridge.states.fire({ ...bridge.state, supportsMySQL: true });
+		assert.strictEqual(service.canUseMySQL, false);
+		await assert.rejects(service.addProfile(MYSQL, 'secret'));
+		assert.deepStrictEqual(await secrets.keys(), []);
+		enableDriver('mysql');
+		assert.strictEqual(service.canUseMySQL, true);
+		const id = await service.addProfile(MYSQL, '');
+		bridge.states.fire({ generation: 1, status: 'ready', supportsPostgreSQL: true });
+		await service.connect(id);
+		assert.deepStrictEqual([stateOf(id).status, bridge.calls], ['error', []]);
+		assert.strictEqual(service.canUsePostgreSQL, true);
+		bridge.states.fire({ generation: 1, status: 'ready', supportsMySQL: true });
+		await service.connect(id);
+		assert.deepStrictEqual(bridge.calls[0].params, { ...MYSQL.target, password: '' });
+	});
+
+	test('changing a stored PostgreSQL profile to MySQL never redirects its credential', async () => {
+		enableDriver('mysql');
+		enablePostgreSQL();
+		const id = await service.addProfile(POSTGRES, 'secret');
+		const raw = storage.get(NYALA_PROFILES_STORAGE_KEY, StorageScope.PROFILE, '');
+		storage.store(NYALA_PROFILES_STORAGE_KEY, raw.replace('postgresql', 'mysql'), StorageScope.PROFILE, StorageTarget.MACHINE);
+		service.dispose();
+		service = createService();
+		await service.restoreProfiles();
+		await service.refreshRuntime();
+		await service.connect(id);
+		assert.deepStrictEqual([stateOf(id).status, bridge.calls], ['error', []]);
+	});
 
 	test('PostgreSQL keeps credentials out of profiles and only sends them to test and open after restart', async () => {
 		enablePostgreSQL();

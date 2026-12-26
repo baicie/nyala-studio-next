@@ -201,6 +201,22 @@ suite('Nyala query execution commands', () => {
 		request!.answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId, state: 'queued', sequence: 1 } });
 	}
 
+	test('MySQL rejects scripts and chooses a single statement with its own quoting rules', async () => {
+		const sql = 'SELECT `a;b` FROM `db`.`items` # ;\n;';
+		const { input, pane } = await openTab('q_mysql', 'SELECT 1;\n' + sql);
+		const context = input.getContext();
+		context.bind({ ...context.binding!, driver: 'mysql' }, { readOnly: true });
+		await runCommand(NYALA_EXECUTE_SCRIPT_COMMAND_ID);
+		assert.strictEqual(executeRequests().length, 0);
+		assert.match(notifications[0], /MySQL.*read-only SELECT/);
+		pane.getControl()!.setPosition({ lineNumber: 2, column: 5 });
+		const running = startCommand(NYALA_EXECUTE_COMMAND_ID);
+		await flushUntilExecuteRequest();
+		answerExecute();
+		await running;
+		assert.deepStrictEqual(executeRequests().map(request => request.sql), [sql]);
+	});
+
 	test('Ctrl/Cmd+Enter runs the statement under the cursor, not the whole document', async () => {
 		const { pane } = await openTab('q_1', 'SELECT 1;\nSELECT 2;');
 		pane.getControl()!.setPosition({ lineNumber: 2, column: 1 });

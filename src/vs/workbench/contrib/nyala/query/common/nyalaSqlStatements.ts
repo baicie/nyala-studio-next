@@ -8,6 +8,8 @@
 // and it must never guess: a wrong split either runs half a trigger or refuses to run anything.
 //
 // PostgreSQL uses dollar-quoted and escape strings and nested comments.
+// MySQL uses backslash escapes, backtick identifiers and hash comments. Executable comments
+// and nested block comments are ambiguous in this dialect and cannot be split safely.
 // The scanner is deliberately conservative. It understands the lexical layer SQLite accepts --
 // single-quoted strings with '' escapes, double-quoted and bracketed and backtick identifiers,
 // `--` and block comments -- and the one structural rule that matters for splitting: the body of a
@@ -17,7 +19,7 @@
 // as a failure instead of a list of statements, so the caller can refuse rather than execute a
 // fragment of the user's SQL.
 
-export type NyalaSqlDialect = 'sqlite' | 'postgresql';
+export type NyalaSqlDialect = 'sqlite' | 'postgresql' | 'mysql';
 
 export interface INyalaSqlStatement {
 	/** Offset of the first character of the statement, including leading whitespace and comments. */
@@ -48,6 +50,7 @@ export function splitSqlStatements(sql: string, dialect: NyalaSqlDialect = 'sqli
 	let triggerSeen = false;
 	let hasCode = false;
 	const postgres = dialect === 'postgresql';
+	const mysql = dialect === 'mysql';
 	const dollarQuote = /\$(?:[A-Za-z_\u0080-\uFFFF][A-Za-z0-9_\u0080-\uFFFF]*)?\$/y;
 
 	const push = (from: number, to: number): void => {
@@ -69,18 +72,25 @@ export function splitSqlStatements(sql: string, dialect: NyalaSqlDialect = 'sqli
 			index++;
 			continue;
 		}
-		if (char === '-' && sql[index + 1] === '-') {
-			index += 2;
-			while (index < length && sql[index] !== '\n' && (!postgres || sql[index] !== '\r')) {
+		const dashComment = char === '-' && sql[index + 1] === '-' && (!mysql || index + 2 === length || sql.charCodeAt(index + 2) <= 32);
+		if (dashComment || (mysql && char === '#')) {
+			index += dashComment ? 2 : 1;
+			while (index < length && sql[index] !== '\n' && (dialect === 'sqlite' || sql[index] !== '\r')) {
 				index++;
 			}
 			continue;
 		}
 		if (char === '/' && sql[index + 1] === '*') {
 			index += 2;
+			if (mysql && (sql[index] === '!' || sql[index] === '+' || (sql[index]?.toUpperCase() === 'M' && sql[index + 1] === '!'))) {
+				return { ok: false, reason: 'an executable comment or hint was found' };
+			}
 			let depth = 1;
 			while (index < length && depth > 0) {
-				if (postgres && sql[index] === '/' && sql[index + 1] === '*') {
+				if (dialect !== 'sqlite' && sql[index] === '/' && sql[index + 1] === '*') {
+					if (mysql) {
+						return { ok: false, reason: 'a nested block comment was found' };
+					}
 					depth++;
 					index += 2;
 				} else if (sql[index] === '*' && sql[index + 1] === '/') {
@@ -112,7 +122,7 @@ export function splitSqlStatements(sql: string, dialect: NyalaSqlDialect = 'sqli
 		}
 		const escapeString = postgres && (char === 'E' || char === 'e') && sql[index + 1] === '\'';
 		if (char === '\'' || escapeString) {
-			const end = skipQuoted(sql, escapeString ? index + 1 : index, '\'', escapeString);
+			const end = skipQuoted(sql, escapeString ? index + 1 : index, '\'', escapeString || mysql);
 			if (end === -1) {
 				return { ok: false, reason: 'an unterminated string literal was found' };
 			}
@@ -120,7 +130,7 @@ export function splitSqlStatements(sql: string, dialect: NyalaSqlDialect = 'sqli
 			continue;
 		}
 		if (char === '"') {
-			const end = skipQuoted(sql, index, '"');
+			const end = skipQuoted(sql, index, '"', mysql);
 			if (end === -1) {
 				return { ok: false, reason: 'an unterminated quoted identifier was found' };
 			}
@@ -135,7 +145,7 @@ export function splitSqlStatements(sql: string, dialect: NyalaSqlDialect = 'sqli
 			index = end;
 			continue;
 		}
-		if (!postgres && char === '[') {
+		if (dialect === 'sqlite' && char === '[') {
 			const close = sql.indexOf(']', index + 1);
 			if (close === -1) {
 				return { ok: false, reason: 'an unterminated bracketed identifier was found' };
@@ -153,7 +163,7 @@ export function splitSqlStatements(sql: string, dialect: NyalaSqlDialect = 'sqli
 			}
 			continue;
 		}
-		if (!postgres && isWordStart(char)) {
+		if (dialect === 'sqlite' && isWordStart(char)) {
 			const wordEnd = readWord(sql, index);
 			const word = sql.slice(index, wordEnd).toUpperCase();
 			if (word === 'TRIGGER') {

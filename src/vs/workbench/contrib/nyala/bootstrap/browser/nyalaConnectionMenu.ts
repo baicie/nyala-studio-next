@@ -12,25 +12,28 @@ import { IInstantiationService, ServicesAccessor } from '../../../../../platform
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { INyalaConnectionNode, NyalaConnectionNodeKind } from '../../connections/browser/nyalaConnectionsTree.js';
-import { INyalaConnectionService } from '../../connections/common/nyalaConnectionService.js';
+import { INyalaConnectionService, supportsDriver } from '../../connections/common/nyalaConnectionService.js';
 import { INyalaQueryContextService } from '../../query/common/nyalaQueryContext.js';
 import { NyalaQueryEditorInput } from '../../query/common/nyalaQueryEditorInput.js';
 import { nyalaQueryResource } from '../../query/common/nyalaQueryResource.js';
+import { NyalaSqlDialect } from '../../query/common/nyalaSqlStatements.js';
 
 export const NYALA_ADD_SQLITE_CONNECTION_COMMAND_ID = 'nyala.connection.add';
 export const NYALA_ADD_POSTGRESQL_CONNECTION_COMMAND_ID = 'nyala.connection.addPostgreSQL';
+export const NYALA_ADD_MYSQL_CONNECTION_COMMAND_ID = 'nyala.connection.addMySQL';
 export const NYALA_CONNECT_COMMAND_ID = 'nyala.connection.connect';
 export const NYALA_DISCONNECT_COMMAND_ID = 'nyala.connection.disconnect';
 export const NYALA_REFRESH_CONNECTIONS_COMMAND_ID = 'nyala.connection.refresh';
 
 /** Quote the schema and object separately. Dots inside either identifier are literal. */
-export function generateSelect(name: string, schema?: string): string {
-	const quote = (identifier: string) => `"${identifier.replaceAll('"', '""')}"`;
+export function generateSelect(name: string, schema?: string, driver: NyalaSqlDialect = 'sqlite'): string {
+	const delimiter = driver === 'mysql' ? '`' : '"';
+	const quote = (identifier: string) => delimiter + identifier.replaceAll(delimiter, delimiter + delimiter) + delimiter;
 	return `SELECT * FROM ${schema === undefined ? '' : quote(schema) + '.'}${quote(name)};`;
 }
 
 // A tree action is an explicit choice of profile. Never bind the previously active editor or execute SQL.
-async function openQuery(accessor: ServicesAccessor, profileId: string, objectName?: string, schema?: string): Promise<void> {
+async function openQuery(accessor: ServicesAccessor, profileId: string, objectName?: string, schema?: string, driver?: NyalaSqlDialect): Promise<void> {
 	const editors = accessor.get(IEditorService);
 	const contexts = accessor.get(INyalaQueryContextService);
 	const notifications = accessor.get(INotificationService);
@@ -41,7 +44,7 @@ async function openQuery(accessor: ServicesAccessor, profileId: string, objectNa
 		return;
 	}
 	if (objectName !== undefined) {
-		input.setText(generateSelect(objectName, schema));
+		input.setText(generateSelect(objectName, schema, driver));
 	}
 	const result = await contexts.bind(input.getContext(), profileId);
 	if (!result.ok) {
@@ -64,6 +67,11 @@ export function connectionMenuActions(accessor: ServicesAccessor, row: INyalaCon
 			enabled: connections.canUsePostgreSQL === true,
 			run: () => commands.executeCommand(NYALA_ADD_POSTGRESQL_CONNECTION_COMMAND_ID)
 		}), toAction({
+			id: NYALA_ADD_MYSQL_CONNECTION_COMMAND_ID,
+			label: localize('nyala.menu.addMySQL', "Add MySQL Connection..."),
+			enabled: connections.canUseMySQL === true,
+			run: () => commands.executeCommand(NYALA_ADD_MYSQL_CONNECTION_COMMAND_ID)
+		}), toAction({
 			id: NYALA_REFRESH_CONNECTIONS_COMMAND_ID,
 			label: localize('nyala.menu.refreshAll', 'Refresh Connections'),
 			enabled: connections.connections.some(candidate => candidate.status === 'connected'),
@@ -76,7 +84,7 @@ export function connectionMenuActions(accessor: ServicesAccessor, row: INyalaCon
 		return [add];
 	}
 	const { profileId, target } = state.profile;
-	const supported = target.driver === 'sqlite' || connections.canUsePostgreSQL === true;
+	const supported = supportsDriver(connections, target.driver);
 	const clipboard = accessor.get(IClipboardService);
 	const instantiation = accessor.get(IInstantiationService);
 	const isProfile = row.kind === NyalaConnectionNodeKind.Profile || row.kind === NyalaConnectionNodeKind.Status;
@@ -87,7 +95,7 @@ export function connectionMenuActions(accessor: ServicesAccessor, row: INyalaCon
 
 	if (state.status === 'connected') {
 		if (row.kind === NyalaConnectionNodeKind.Object && (row.group === 'tables' || row.group === 'views') && row.objectName !== undefined) {
-			queries.push(toAction({ id: 'nyala.menu.select', label: localize('nyala.menu.select', 'Generate SELECT'), run: () => instantiation.invokeFunction(openQuery, profileId, row.objectName, row.schema) }));
+			queries.push(toAction({ id: 'nyala.menu.select', label: localize('nyala.menu.select', 'Generate SELECT'), enabled: supported, run: () => instantiation.invokeFunction(openQuery, profileId, row.objectName, row.schema, target.driver) }));
 		}
 		session.push(toAction({ id: 'nyala.menu.refresh', label: localize('nyala.menu.refresh', 'Refresh'), run: () => connections.refresh(profileId) }));
 	}

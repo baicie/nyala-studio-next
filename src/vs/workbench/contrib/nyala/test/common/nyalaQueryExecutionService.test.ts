@@ -195,6 +195,46 @@ suite('Nyala query execution service', () => {
 		return { promise, request: pending[pending.length - 1] };
 	}
 
+	test('MySQL binds its database and rejects scripts, multiple statements and PostgreSQL-only tools', async () => {
+		const row = connected('mysql', 's_mysql');
+		const pg = connected('pg', 's_pg');
+		const displayName = 'inventory @ db.example:3306 (reader)';
+		const target = { host: 'db.example', port: 3306, database: 'inventory', user: 'reader', sslMode: 'verify-full', readOnly: true } as const;
+		connections.rows = [{
+			...row,
+			profile: { ...row.profile, displayName, target: { driver: 'mysql', ...target } },
+		}, {
+			...pg,
+			profile: { ...pg.profile, displayName, target: { driver: 'postgresql', ...target } },
+		}];
+		connections.setRuntime({ generation: 1, status: 'ready', supportsMySQL: true, supportsPostgreSQL: true, supportsExplain: true, supportsResultExport: true });
+		const context = contextService.create('q_1');
+		await contextService.bind(context, 'pg');
+		assert.strictEqual(context.binding?.profileName, displayName);
+		await contextService.bind(context, 'mysql');
+		assert.strictEqual(context.binding?.driver, 'mysql');
+		assert.strictEqual(context.binding?.profileName, 'MySQL · ' + displayName);
+		assert.strictEqual(context.defaultDatabase, 'inventory');
+		assert.strictEqual(context.defaultSchema, 'inventory');
+		assert.strictEqual((await service.execute('q_1', 'SELECT 1', 'explain')).ok, false);
+		assert.strictEqual((await service.execute('q_1', 'SELECT 1', 'script')).ok, false);
+		assert.strictEqual((await service.execute('q_1', 'SELECT 1; SELECT 2', 'selection')).ok, false);
+		assert.strictEqual(bridge.requests.length, 0);
+		const { promise, request } = await start('q_1', 'SELECT * FROM `inventory`.`items`;');
+		request.answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'queued', sequence: 1 } });
+		await promise;
+		assert.strictEqual(service.getExecution('q_1')?.snapshot.sessionId, 's_mysql');
+		assert.ok(!service.getExecution('q_1')?.snapshot.exportable);
+		await contextService.bind(context, 'pg');
+		assert.strictEqual(context.binding?.profileName, displayName);
+		assert.strictEqual(service.getExecution('q_1')?.snapshot.profileName, 'MySQL · ' + displayName);
+		bridge.queryChanges.fire(stateEvent('ex_1', 'unknown', 2, {
+			error: { code: -32002, message: 'Network unreachable', data: { kind: 'NETWORK_UNREACHABLE', retryable: true } },
+		}));
+		assert.deepStrictEqual(connections.losses, [row.handle]);
+		assert.strictEqual(context.binding?.sessionId, 's_pg');
+	});
+
 	test('explain requires the bound PostgreSQL driver and the negotiated capability', async () => {
 		await boundTab('q_1');
 		connections.setRuntime({ generation: 1, status: 'ready', supportsExplain: true });

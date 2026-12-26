@@ -160,6 +160,7 @@ suite('Nyala runtime channel', function () {
 			}
 			assert.strictEqual(runtimeStateOf(first).status, 'ready');
 			assert.strictEqual(runtimeStateOf(first).supportsPostgreSQL, true);
+			assert.strictEqual(runtimeStateOf(first).supportsMySQL, true);
 			assert.strictEqual(runtimeStateOf(first).supportsExplain, true);
 			assert.strictEqual(runtimeStateOf(first).supportsResultExport, true);
 			const stale = await channel.call<INyalaRuntimeCallResult>('window:1', NyalaRuntimeCommand.ResultExport, {
@@ -194,6 +195,19 @@ suite('Nyala runtime channel', function () {
 		assert.deepStrictEqual({ ok: answer.ok, kind: answer.ok ? undefined : answer.error.data.kind }, { ok: false, kind: 'INVALID_PARAMS' });
 	});
 
+	test('negotiating MySQL independently never enables PostgreSQL and its query tools', async function () {
+		const logger = store.add(new TestRuntimeLogger());
+		const supportedFeatures = ['mysql', 'metadata.listObjects', 'query.execute', 'query.cancel', 'result.fetchPage', 'result.release'];
+		const supervisor = store.add(new NyalaRuntimeSupervisor({ label: 'mysql', clientBuild: 'test', supportedFeatures, resolveLaunch: async () => launch! }, logger));
+		try {
+			await supervisor.start();
+			const { supportsMySQL, supportsPostgreSQL, supportsExplain, supportsResultExport } = runtimeStateOf(supervisor);
+			assert.deepStrictEqual([supportsMySQL, supportsPostgreSQL, supportsExplain, supportsResultExport], [true, undefined, undefined, undefined]);
+		} finally {
+			await supervisor.stop();
+		}
+	});
+
 	test('an old handshake cannot forward PostgreSQL credentials or expose them in an error', async () => {
 		const logger = store.add(new TestRuntimeLogger());
 		const supervisor = store.add(new NyalaRuntimeSupervisor({ label: 'legacy', clientBuild: 'test', supportedFeatures: ['sqlite'], resolveLaunch: async () => launch! }, logger));
@@ -204,6 +218,11 @@ suite('Nyala runtime channel', function () {
 				driver: 'postgresql', host: 'db.example', database: 'test', port: 5432, user: 'reader', sslMode: 'verify-full', password: 'private-fixture', readOnly: true,
 			});
 			assert.ok(!result.ok && result.error.data.kind === 'PROTOCOL_MISMATCH' && result.sent === false);
+			const mysql = await channel.call<INyalaRuntimeCallResult>('window:1', NyalaRuntimeCommand.OpenConnection, {
+				driver: 'mysql', host: 'db.example', database: 'test', port: 3306, user: 'reader', sslMode: 'verify-full', password: 'private-fixture', readOnly: true,
+			});
+			assert.ok(!mysql.ok && mysql.error.data.kind === 'PROTOCOL_MISMATCH' && !mysql.sent);
+			assert.ok(!JSON.stringify([mysql, logger.lines]).includes('private-fixture'));
 			const explain = await channel.call<INyalaRuntimeCallResult>('window:1', NyalaRuntimeCommand.QueryExecute, {
 				sessionId: 's_1', sessionGeneration: 1, sql: 'SELECT 1', mode: 'explain', timeoutMs: 1000, maxInitialRows: 1,
 			});
@@ -226,6 +245,8 @@ suite('Nyala runtime channel', function () {
 
 	test('a malformed reply is reported as an internal failure, never as a statement about the SQL', () => {
 		const cases: Array<[NyalaRuntimeCommand, unknown, object]> = [
+			[NyalaRuntimeCommand.OpenConnection, { sessionId: 's_1', sessionGeneration: 1, capabilities: { driver: 'postgresql', readOnly: true, supportsMetadata: true } }, { driver: 'mysql' }],
+			[NyalaRuntimeCommand.OpenConnection, { sessionId: 's_1', sessionGeneration: 1, capabilities: { driver: 'mysql', readOnly: false, supportsMetadata: true } }, { driver: 'mysql' }],
 			[NyalaRuntimeCommand.OpenConnection, { sessionId: 's_1', sessionGeneration: 1, capabilities: { driver: 'sqlite', readOnly: true, supportsMetadata: true } }, { driver: 'postgresql' }],
 			[NyalaRuntimeCommand.OpenConnection, { sessionId: 's_1', sessionGeneration: 1, capabilities: { driver: 'postgresql', readOnly: false, supportsMetadata: true } }, { driver: 'postgresql' }],
 			[NyalaRuntimeCommand.ListObjects, { objects: [{ name: 't', kind: 'table', schema: 'wrong' }], hasMore: false, nextCursor: null }, { schema: 'public', limit: 10 }],

@@ -33,6 +33,7 @@ use serde_json::{json, Map, Value};
 
 use crate::error::{ErrorKind, Rollback, RpcError};
 use crate::events::{self, Event};
+use crate::remote::Remote;
 use crate::sqlite::{ConnectionInterrupt, Database};
 use crate::value::cell;
 
@@ -335,12 +336,12 @@ enum Command {
 
 enum SessionDatabase {
 	Sqlite(Database),
-	Postgres(Box<crate::postgres::Database>),
+	Network(Remote),
 }
 
 enum Interrupt {
 	Sqlite(ConnectionInterrupt),
-	Postgres(Arc<AtomicBool>),
+	Network(Arc<AtomicBool>),
 }
 
 /// One session thread owns the database. Only cancellation flags and the request queue are shared.
@@ -375,15 +376,15 @@ impl Worker {
 		)
 	}
 
-	pub(crate) fn postgres(
+	pub(crate) fn remote(
 		session: &str,
-		database: crate::postgres::Database,
+		database: crate::remote::Remote,
 		events: events::Sender,
 	) -> Result<Worker, RpcError> {
-		let interrupt = Interrupt::Postgres(database.closing());
+		let interrupt = Interrupt::Network(database.closing());
 		Self::start(
 			session,
-			SessionDatabase::Postgres(Box::new(database)),
+			SessionDatabase::Network(database),
 			events,
 			interrupt,
 		)
@@ -400,7 +401,7 @@ impl Worker {
 		let worker_session = session.to_owned();
 		let worker_events = events.clone();
 		let mut builder = thread::Builder::new().name(name);
-		if matches!(database, SessionDatabase::Postgres(_)) {
+		if matches!(database, SessionDatabase::Network(_)) {
 			// Room for the bounded SQL syntax tree in debug builds as well as release.
 			builder = builder.stack_size(8 * 1024 * 1024);
 		}
@@ -489,14 +490,14 @@ impl Worker {
 	pub(crate) fn interrupt(&self) {
 		match &self.interrupt {
 			Interrupt::Sqlite(handle) => handle.interrupt(),
-			Interrupt::Postgres(flag) => flag.store(true, Ordering::Release),
+			Interrupt::Network(flag) => flag.store(true, Ordering::Release),
 		}
 	}
 
 	/// Asks the worker to close the connection and waits for its answer. On `Err` the connection
 	/// is still open and the worker keeps serving, so the session stays usable.
 	pub(crate) fn shutdown(&mut self) -> Result<(), RpcError> {
-		if let Interrupt::Postgres(closing) = &self.interrupt {
+		if let Interrupt::Network(closing) = &self.interrupt {
 			closing.store(true, Ordering::Release);
 		}
 		let (ack, answer) = mpsc::channel();
@@ -561,7 +562,7 @@ fn worker_loop(
 			SessionDatabase::Sqlite(db) => db
 				.close()
 				.map_err(|(db, error)| (SessionDatabase::Sqlite(db), error)),
-			SessionDatabase::Postgres(db) => {
+			SessionDatabase::Network(db) => {
 				drop(db);
 				Ok(())
 			}
@@ -614,7 +615,7 @@ fn serve_session(
 					SessionDatabase::Sqlite(db) => {
 						Cursor::fetch(db, &mut cursors, &control, token, limit)
 					}
-					SessionDatabase::Postgres(_) => Err(crate::query::expired()),
+					SessionDatabase::Network(_) => Err(crate::query::expired()),
 				};
 				control.busy.store(false, Ordering::SeqCst);
 				events::report(
@@ -629,10 +630,18 @@ fn serve_session(
 			Command::Execute(job) => {
 				let checked = match database {
 					SessionDatabase::Sqlite(db) => prepare(db, &job),
-					SessionDatabase::Postgres(_) if job.request.mode == Mode::Script => Err(
-						invalid("PostgreSQL accepts a single statement or selection"),
+					SessionDatabase::Network(_) if job.request.mode == Mode::Script => Err(
+						invalid("network drivers accept a single statement or selection"),
 					),
-					SessionDatabase::Postgres(_) => crate::postgres::validate(&job.request.sql),
+					SessionDatabase::Network(Remote::Postgres(_)) => {
+						crate::postgres::validate(&job.request.sql)
+					}
+					SessionDatabase::Network(Remote::MySql(_)) if job.is_explain() => {
+						Err(invalid("explain mode requires a PostgreSQL session"))
+					}
+					SessionDatabase::Network(Remote::MySql(_)) => {
+						crate::mysql::validate(&job.request.sql)
+					}
 				};
 				if let Err(error) = checked {
 					events::report(
@@ -676,10 +685,13 @@ fn serve_session(
 				);
 				let outcome = match database {
 					SessionDatabase::Sqlite(db) => run_session(db, &job, &mut cursors),
-					SessionDatabase::Postgres(db) if job.is_explain() => {
+					SessionDatabase::Network(Remote::Postgres(db)) if job.is_explain() => {
 						db.explain(&job.request.sql, job.request.timeout, &job.stop)
 					}
-					SessionDatabase::Postgres(db) => {
+					SessionDatabase::Network(Remote::MySql(db)) => {
+						db.execute(&job.request.sql, job.request.timeout, &job.stop)
+					}
+					SessionDatabase::Network(Remote::Postgres(db)) => {
 						db.execute(&job.request.sql, job.request.timeout, &job.stop)
 					}
 				};
@@ -702,7 +714,8 @@ fn serve_session(
 						MetadataCall::ListObjects => db.list_objects(&params),
 						MetadataCall::Describe => db.describe(&params),
 					},
-					SessionDatabase::Postgres(db) => db.metadata(call, &params),
+					SessionDatabase::Network(Remote::Postgres(db)) => db.metadata(call, &params),
+					SessionDatabase::Network(Remote::MySql(db)) => db.metadata(call, &params),
 				};
 				events::report(
 					events,

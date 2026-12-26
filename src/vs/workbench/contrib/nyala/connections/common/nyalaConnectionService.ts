@@ -27,7 +27,7 @@ import { IStorageService, StorageScope, StorageTarget } from '../../../../../pla
 import { INyalaMetadataDescribeResult, INyalaMetadataListObjectsResult, NYALA_ERROR_KINDS } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeContract.generated.js';
 import { INyalaQueryStateChangedEvent, INyalaRuntimeCallResult, INyalaRuntimeState, NyalaRuntimeCommand } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeIpc.js';
 import { INyalaRuntimeErrorObject } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeProtocol.js';
-import { asRuntimeError, connectionTarget, INyalaConnectionTarget, INyalaPostgresTarget, NyalaRequestError } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeRequest.js';
+import { asRuntimeError, connectionTarget, INyalaConnectionTarget, INyalaNetworkTarget, NyalaRequestError } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeRequest.js';
 import { IExtensionService } from '../../../../services/extensions/common/extensions.js';
 
 /** A connection the user added: a persisted target and the session opened for it. */
@@ -48,7 +48,15 @@ export function connectionTargetLabel(target: INyalaConnectionTarget): string {
 }
 
 export function connectionTargetDescription(target: INyalaConnectionTarget): string {
-	return target.driver === 'sqlite' ? target.path : localize('nyala.connection.pgMode', "PostgreSQL · {0}", target.sslMode);
+	return target.driver === 'sqlite' ? target.path : localize('nyala.connection.networkMode', "{0} · {1}", networkDriverName(target.driver), target.sslMode);
+}
+
+export function networkDriverName(driver: INyalaNetworkTarget['driver']): string {
+	return driver === 'mysql' ? 'MySQL' : 'PostgreSQL';
+}
+
+export function supportsDriver(service: INyalaConnectionService, driver: INyalaConnectionTarget['driver']): boolean {
+	return driver === 'sqlite' || (driver === 'mysql' ? service.canUseMySQL : service.canUsePostgreSQL) === true;
 }
 
 function targetKey(target: INyalaConnectionTarget): string {
@@ -100,6 +108,7 @@ export interface INyalaConnectionService {
 	readonly connections: readonly INyalaConnectionState[];
 	readonly runtimeState: INyalaRuntimeState;
 	readonly canUsePostgreSQL?: boolean;
+	readonly canUseMySQL?: boolean;
 	/**
 	 * Adds a profile or updates the stored credential for the same target. Returns the identity
 	 * of the new or existing profile.
@@ -123,7 +132,7 @@ export interface INyalaConnectionService {
 
 /** The stable part of the tree a profile expands into. */
 export interface INyalaCatalog {
-	/** PostgreSQL lists schemas before loading objects for an expanded group. */
+	/** Network connections list schemas (MySQL databases) before objects. */
 	readonly schemas?: readonly string[];
 	readonly schemaCursor?: string;
 	readonly tables: string[];
@@ -188,8 +197,16 @@ export class NyalaConnectionService extends Disposable implements INyalaConnecti
 	}
 
 	get canUsePostgreSQL(): boolean {
-		return this.runtimeState.status === 'ready' && this.runtimeState.supportsPostgreSQL === true &&
-			this.extensions?.extensions.some(extension => extension.isBuiltin && ExtensionIdentifier.equals(extension.identifier, 'nyala.postgresql')) === true;
+		return this.runtimeState.supportsPostgreSQL === true && this.connectorEnabled('postgresql');
+	}
+
+	get canUseMySQL(): boolean {
+		return this.runtimeState.supportsMySQL === true && this.connectorEnabled('mysql');
+	}
+
+	private connectorEnabled(driver: INyalaNetworkTarget['driver']): boolean {
+		return this.runtimeState.status === 'ready' &&
+			this.extensions?.extensions.some(extension => extension.isBuiltin && ExtensionIdentifier.equals(extension.identifier, 'nyala.' + driver)) === true;
 	}
 
 	private currentRuntimeState: INyalaRuntimeState = { generation: 0, status: 'idle' };
@@ -226,16 +243,16 @@ export class NyalaConnectionService extends Disposable implements INyalaConnecti
 		return this.additions.queue(key, async () => {
 			const existing = this.connections.find(row => targetKey(row.profile.target) === key);
 			const profileId = existing?.profile.profileId ?? `p_${generateUuid()}`;
-			if (target.driver === 'postgresql') {
-				if (!this.canUsePostgreSQL || !this.secrets) {
-					throw new NyalaRequestError(postgreSQLUnavailable());
+			if (target.driver !== 'sqlite') {
+				if (!supportsDriver(this, target.driver) || !this.secrets) {
+					throw new NyalaRequestError(connectorUnavailable(target.driver));
 				}
 				// Bind the secret to the exact endpoint. A changed plain profile must never
 				// redirect a saved password to another server or downgrade its TLS policy.
 				try {
 					await this.secrets.set(credentialKey(profileId), JSON.stringify([key, password ?? '']));
 				} catch {
-					throw new NyalaRequestError(localize('nyala.connection.secretWrite', "The PostgreSQL password could not be saved."));
+					throw new NyalaRequestError(localize('nyala.connection.secretWrite', "The {0} password could not be saved.", networkDriverName(target.driver)));
 				}
 			}
 			if (!existing) {
@@ -306,8 +323,8 @@ export class NyalaConnectionService extends Disposable implements INyalaConnecti
 		if (target.driver === 'sqlite') {
 			return this.bridge.call<T>(command, target);
 		}
-		if (!this.canUsePostgreSQL) {
-			throw new NyalaRequestError(postgreSQLUnavailable());
+		if (!supportsDriver(this, target.driver)) {
+			throw new NyalaRequestError(connectorUnavailable(target.driver));
 		}
 		let credential: unknown;
 		try {
@@ -320,15 +337,15 @@ export class NyalaConnectionService extends Disposable implements INyalaConnecti
 			return undefined;
 		}
 		if (!Array.isArray(credential) || credential[0] !== targetKey(target) || typeof credential[1] !== 'string') {
-			throw new NyalaRequestError(localize('nyala.connection.secretMissing', "Add this PostgreSQL connection again to enter its password."));
+			throw new NyalaRequestError(localize('nyala.connection.secretMissing', "Add this {0} connection again to enter its password.", networkDriverName(target.driver)));
 		}
-		if (!this.canUsePostgreSQL) {
-			throw new NyalaRequestError(postgreSQLUnavailable());
+		if (!supportsDriver(this, target.driver)) {
+			throw new NyalaRequestError(connectorUnavailable(target.driver));
 		}
 		try {
 			return await this.bridge.call<T>(command, { ...target, password: credential[1] });
 		} catch {
-			throw new NyalaRequestError(localize('nyala.connection.postgresBridgeError', "Could not send the PostgreSQL connection request."));
+			throw new NyalaRequestError(localize('nyala.connection.networkBridgeError', "Could not send the {0} connection request.", networkDriverName(target.driver)));
 		}
 	}
 
@@ -362,7 +379,7 @@ export class NyalaConnectionService extends Disposable implements INyalaConnecti
 					this.catalogs.delete(profileId);
 					this.update(profileId, { status: 'connecting', handle: undefined, error: undefined });
 				}
-				if (profile.target.driver === 'postgresql') {
+				if (profile.target.driver !== 'sqlite') {
 					await this.extensions?.whenInstalledExtensionsRegistered();
 					if (!this.isCurrent(profileId, attempt)) {
 						return;
@@ -487,7 +504,7 @@ export class NyalaConnectionService extends Disposable implements INyalaConnecti
 	reportConnectionLoss(handle: INyalaConnectionHandle): void {
 		const { profileId } = handle;
 		const state = this.states.get(profileId);
-		if (state?.profile.target.driver !== 'postgresql' || state.status !== 'connected' || !this.sameHandle(profileId, handle)) {
+		if (!state || state.profile.target.driver === 'sqlite' || state.status !== 'connected' || !this.sameHandle(profileId, handle)) {
 			return;
 		}
 		this.beginAttempt(profileId);
@@ -499,7 +516,7 @@ export class NyalaConnectionService extends Disposable implements INyalaConnecti
 		void closing.then(() => this.closingLostSessions.delete(profileId));
 		this.update(profileId, {
 			status: 'lost', handle: undefined,
-			error: { message: localize('nyala.connection.pgLost', "The PostgreSQL connection was lost. Reconnect to continue.") },
+			error: { message: localize('nyala.connection.networkLost', "The {0} connection was lost. Reconnect to continue.", networkDriverName(state.profile.target.driver)) },
 		});
 	}
 
@@ -633,18 +650,18 @@ export class NyalaConnectionService extends Disposable implements INyalaConnecti
 	}
 
 	private async readCatalog(handle: INyalaConnectionHandle): Promise<{ ok: true; catalog: INyalaCatalog } | { ok: false; error: INyalaRuntimeErrorObject }> {
-		const postgres = this.states.get(handle.profileId)?.profile.target.driver === 'postgresql';
+		const scoped = this.states.get(handle.profileId)?.profile.target.driver !== 'sqlite';
 		const listed = await this.requestMetadata<INyalaMetadataListObjectsResult>(handle, NyalaRuntimeCommand.ListObjects, {
 			sessionId: handle.sessionId,
 			sessionGeneration: handle.sessionGeneration,
-			...(postgres ? { kinds: ['schema'] } : {}),
+			...(scoped ? { kinds: ['schema'] } : {}),
 			limit: 1000,
 		});
 		if (!listed.ok) {
 			return { ok: false, error: listed.error };
 		}
 		const catalog: { tables: string[]; views: string[]; indexes: string[] } = { tables: [], views: [], indexes: [] };
-		if (postgres) {
+		if (scoped) {
 			const { objects, hasMore, nextCursor } = listed.result;
 			if (objects.some(object => object.kind !== 'schema') || (hasMore && (!nextCursor || !objects.length))) {
 				throw new NyalaRequestError(localize('nyala.connection.invalidSchemas', "The runtime returned an invalid schema list."));
@@ -809,7 +826,7 @@ export const PROFILE_ID_PATTERN = /^p_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 
 /** Preserve the original flat SQLite record so that old profiles keep their IDs. */
 export type INyalaStoredProfile = Pick<INyalaConnectionProfile, 'profileId' | 'displayName'> &
-	(INyalaPostgresTarget | { readonly path: string; readonly readOnly: boolean });
+	(INyalaNetworkTarget | { readonly path: string; readonly readOnly: boolean });
 
 function storedProfile(profileId: string, displayName: string, target: INyalaConnectionTarget): INyalaStoredProfile {
 	return target.driver === 'sqlite'
@@ -821,8 +838,8 @@ function storedTarget(entry: INyalaStoredProfile): INyalaConnectionTarget {
 	return hasKey(entry, { path: true }) ? { driver: 'sqlite', path: entry.path, readOnly: entry.readOnly } : connectionTarget(entry);
 }
 
-function postgreSQLUnavailable(): string {
-	return localize('nyala.connection.postgresUnavailable', "Enable the built-in PostgreSQL connector and use a runtime with PostgreSQL support.");
+export function connectorUnavailable(driver: INyalaNetworkTarget['driver']): string {
+	return localize('nyala.connection.connectorUnavailable', "Enable the built-in {0} connector and use a runtime with {0} support.", networkDriverName(driver));
 }
 
 /** Parses whatever the storage service returned; malformed entries are dropped, not trusted. */

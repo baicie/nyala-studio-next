@@ -9,13 +9,13 @@ import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '.
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
 import { Action2, MenuId, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
-import { connectionParams, connectionTarget, INyalaPostgresTarget, NyalaRequestError } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeRequest.js';
+import { connectionParams, connectionTarget, INyalaNetworkTarget, NyalaRequestError } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeRequest.js';
 import { IInputBox, IQuickInputService, QuickInputType } from '../../../../../platform/quickinput/common/quickInput.js';
 import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { basename } from '../../../../../base/common/path.js';
-import { connectionTargetLabel, INyalaConnectionService } from '../../connections/common/nyalaConnectionService.js';
-import { NYALA_POSTGRESQL_AVAILABLE } from '../../connections/browser/nyalaConnectionService.contribution.js';
+import { connectionTargetLabel, connectorUnavailable, INyalaConnectionService, networkDriverName, supportsDriver } from '../../connections/common/nyalaConnectionService.js';
+import { NYALA_MYSQL_AVAILABLE, NYALA_POSTGRESQL_AVAILABLE } from '../../connections/browser/nyalaConnectionService.contribution.js';
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ThemeSettingDefaults, ThemeSettings } from '../../../../services/themes/common/workbenchThemeService.js';
 import { IStatusbarEntry, IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '../../../../services/statusbar/browser/statusbar.js';
@@ -27,7 +27,7 @@ import { registerIcon } from '../../../../../platform/theme/common/iconRegistry.
 import { Extensions as ViewExtensions, IViewContainersRegistry, IViewsRegistry, ViewContainerLocation } from '../../../../common/views.js';
 import { ViewPaneContainer } from '../../../../browser/parts/views/viewPaneContainer.js';
 import { NYALA_CONNECTIONS_CONTAINER_ID, NyalaActivityBarContribution } from './nyalaActivityBar.js';
-import { NYALA_ADD_POSTGRESQL_CONNECTION_COMMAND_ID, NYALA_ADD_SQLITE_CONNECTION_COMMAND_ID, NYALA_CONNECT_COMMAND_ID, NYALA_DISCONNECT_COMMAND_ID, NYALA_REFRESH_CONNECTIONS_COMMAND_ID } from './nyalaConnectionMenu.js';
+import { NYALA_ADD_MYSQL_CONNECTION_COMMAND_ID, NYALA_ADD_POSTGRESQL_CONNECTION_COMMAND_ID, NYALA_ADD_SQLITE_CONNECTION_COMMAND_ID, NYALA_CONNECT_COMMAND_ID, NYALA_DISCONNECT_COMMAND_ID, NYALA_REFRESH_CONNECTIONS_COMMAND_ID } from './nyalaConnectionMenu.js';
 import { NYALA_CONNECTIONS_VIEW_ID, NyalaConnectionsView } from './nyalaConnectionsView.js';
 import './nyalaOutput.js';
 
@@ -38,7 +38,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 
 export const NYALA_HELLO_COMMAND_ID = 'nyala.hello';
 export const NYALA_FOCUS_CONNECTIONS_COMMAND_ID = 'nyala.focusConnections';
-export { NYALA_ADD_POSTGRESQL_CONNECTION_COMMAND_ID, NYALA_ADD_SQLITE_CONNECTION_COMMAND_ID, NYALA_CONNECT_COMMAND_ID, NYALA_DISCONNECT_COMMAND_ID, NYALA_REFRESH_CONNECTIONS_COMMAND_ID };
+export { NYALA_ADD_MYSQL_CONNECTION_COMMAND_ID, NYALA_ADD_POSTGRESQL_CONNECTION_COMMAND_ID, NYALA_ADD_SQLITE_CONNECTION_COMMAND_ID, NYALA_CONNECT_COMMAND_ID, NYALA_DISCONNECT_COMMAND_ID, NYALA_REFRESH_CONNECTIONS_COMMAND_ID };
 
 registerAction2(class extends Action2 {
 
@@ -105,50 +105,55 @@ export async function addProfileForUri(connectionService: INyalaConnectionServic
 	await connectionService.connect(profileId);
 }
 
-registerAction2(class extends Action2 {
-
-	constructor() {
-		super({
-			id: NYALA_ADD_POSTGRESQL_CONNECTION_COMMAND_ID,
-			title: localize2('nyala.connection.addPostgreSQL', "Nyala: Add PostgreSQL Connection"),
-			precondition: NYALA_POSTGRESQL_AVAILABLE,
-			menu: {
-				id: MenuId.ViewTitle,
-				when: ContextKeyExpr.equals('view', NYALA_CONNECTIONS_VIEW_ID),
-				group: '1_connections',
-			},
-			f1: true,
-		});
-	}
-
-	override async run(accessor: ServicesAccessor): Promise<void> {
-		const connections = accessor.get(INyalaConnectionService);
-		const notifications = accessor.get(INotificationService);
-		const input = accessor.get(IQuickInputService);
-		if (!connections.canUsePostgreSQL) {
-			notifications.warn(localize('nyala.connection.noPostgreSQL', "PostgreSQL requires the built-in connector and a compatible runtime."));
-			return;
+for (const driver of ['postgresql', 'mysql'] as const) {
+	registerAction2(class extends Action2 {
+		constructor() {
+			super({
+				id: driver === 'mysql' ? NYALA_ADD_MYSQL_CONNECTION_COMMAND_ID : NYALA_ADD_POSTGRESQL_CONNECTION_COMMAND_ID,
+				title: driver === 'mysql' ? localize2('nyala.connection.addMySQL', "Nyala: Add MySQL Connection")
+					: localize2('nyala.connection.addPostgreSQL', "Nyala: Add PostgreSQL Connection"),
+				precondition: driver === 'mysql' ? NYALA_MYSQL_AVAILABLE : NYALA_POSTGRESQL_AVAILABLE,
+				menu: {
+					id: MenuId.ViewTitle,
+					when: ContextKeyExpr.equals('view', NYALA_CONNECTIONS_VIEW_ID),
+					group: '1_connections',
+				},
+				f1: true,
+			});
 		}
-		try {
-			const profileId = await addPostgreSQLProfile(connections, input);
-			if (profileId) {
-				await connections.connect(profileId);
+
+		override async run(accessor: ServicesAccessor): Promise<void> {
+			const connections = accessor.get(INyalaConnectionService);
+			const notifications = accessor.get(INotificationService);
+			const input = accessor.get(IQuickInputService);
+			if (!supportsDriver(connections, driver)) {
+				notifications.warn(connectorUnavailable(driver));
+				return;
 			}
-		} catch (error) {
-			notifications.error(error instanceof NyalaRequestError ? error.safeDetail : localize('nyala.connection.pgAddFailed', "The PostgreSQL connection could not be added."));
+			try {
+				const profileId = await addNetworkProfile(connections, input, driver);
+				if (profileId) {
+					await connections.connect(profileId);
+				}
+			} catch (error) {
+				notifications.error(error instanceof NyalaRequestError ? error.safeDetail : localize('nyala.connection.addFailed', "The {0} connection could not be added.", networkDriverName(driver)));
+			}
 		}
-	}
-});
+	});
+}
 
 /** Collect the target first. Password input is masked and never included in a profile. */
-async function addPostgreSQLProfile(connections: INyalaConnectionService, input: IQuickInputService): Promise<string | undefined> {
-	const defaults: INyalaPostgresTarget = {
-		driver: 'postgresql', host: '127.0.0.1', port: 5432, database: 'postgres', user: 'postgres', sslMode: 'verify-full', readOnly: true,
+async function addNetworkProfile(connections: INyalaConnectionService, input: IQuickInputService, driver: INyalaNetworkTarget['driver']): Promise<string | undefined> {
+	const mysql = driver === 'mysql';
+	const name = networkDriverName(driver);
+	// Use valid placeholders for fields not yet collected. Never suggest an administrative account.
+	const defaults: INyalaNetworkTarget = {
+		driver, host: '127.0.0.1', port: mysql ? 3306 : 5432, database: mysql ? 'inventory' : 'postgres', user: 'reader', sslMode: 'verify-full', readOnly: true,
 	};
 	const field = (key: 'host' | 'port' | 'database' | 'user', title: string) => input.input({
 		title,
-		value: key === 'user' ? '' : String(defaults[key]),
-		prompt: key === 'user' ? localize('nyala.connection.pgUserPrompt', "Use a database role with read-only permissions.") : undefined,
+		value: key === 'user' || (mysql && key === 'database') ? '' : String(defaults[key]),
+		prompt: key === 'user' ? localize('nyala.connection.userPrompt', "Use a database account with read-only permissions.") : undefined,
 		validateInput: async value => {
 			try {
 				connectionTarget({ ...defaults, [key]: key === 'port' && /^\d+$/.test(value) ? Number(value) : value });
@@ -157,41 +162,47 @@ async function addPostgreSQLProfile(connections: INyalaConnectionService, input:
 				if (key === 'host') {
 					return localize('nyala.connection.invalidHost', "Enter a host name or IP address without a port.");
 				}
-				return key === 'port' ? localize('nyala.connection.invalidPort', "Enter a port from 1 to 65535.")
-					: localize('nyala.connection.invalidName', "Enter a name of 1 to 63 UTF-8 bytes without control characters.");
+				if (key === 'port') {
+					return localize('nyala.connection.invalidPort', "Enter a port from 1 to 65535.");
+				}
+				if (mysql) {
+					return key === 'database' ? localize('nyala.connection.mysqlDatabase', "Enter a database name of 1 to 64 characters without slashes, dots, control characters or a trailing space.")
+						: localize('nyala.connection.mysqlUser', "Enter a user name of 1 to 32 characters without control characters.");
+				}
+				return localize('nyala.connection.invalidName', "Enter a name of 1 to 63 UTF-8 bytes without control characters.");
 			}
 		},
 	});
-	const host = await field('host', localize('nyala.connection.pgHost', "PostgreSQL: Host"));
+	const host = await field('host', localize('nyala.connection.host', "{0}: Host", name));
 	if (host === undefined) {
 		return;
 	}
-	const port = await field('port', localize('nyala.connection.pgPort', "PostgreSQL: Port"));
+	const port = await field('port', localize('nyala.connection.port', "{0}: Port", name));
 	if (port === undefined) {
 		return;
 	}
-	const database = await field('database', localize('nyala.connection.pgDatabase', "PostgreSQL: Database"));
+	const database = await field('database', localize('nyala.connection.database', "{0}: Database", name));
 	if (database === undefined) {
 		return;
 	}
-	const user = await field('user', localize('nyala.connection.pgUser', "PostgreSQL: User"));
+	const user = await field('user', localize('nyala.connection.user', "{0}: User", name));
 	if (user === undefined) {
 		return;
 	}
-	const modes: { label: INyalaPostgresTarget['sslMode']; description: string }[] = [
-		{ label: 'verify-full', description: localize('nyala.connection.pgVerify', "Verify the certificate and host name") }
+	const modes: { label: INyalaNetworkTarget['sslMode']; description: string }[] = [
+		{ label: 'verify-full', description: localize('nyala.connection.verify', "Verify the certificate and host name") }
 	];
 	if (host === '127.0.0.1' || host === '::1') {
-		modes.push({ label: 'disable', description: localize('nyala.connection.pgDisable', "No encryption (local loopback only)") });
+		modes.push({ label: 'disable', description: localize('nyala.connection.disable', "No encryption (local loopback only)") });
 	}
-	const mode = await input.pick(modes, { title: localize('nyala.connection.pgTLS', "PostgreSQL: SSL Mode"), activeItem: modes[0] });
+	const mode = await input.pick(modes, { title: localize('nyala.connection.tls', "{0}: SSL Mode", name), activeItem: modes[0] });
 	if (!mode) {
 		return;
 	}
-	const target: INyalaPostgresTarget = { ...defaults, host, port: Number(port), database, user, sslMode: mode.label };
+	const target: INyalaNetworkTarget = { ...defaults, host, port: Number(port), database, user, sslMode: mode.label };
 	const prompt = input.input({
-		title: localize('nyala.connection.pgPassword', "PostgreSQL: Password"),
-		prompt: localize('nyala.connection.pgPasswordPrompt', "Stored in secret storage. Leave blank for a connection without a password."),
+		title: localize('nyala.connection.password', "{0}: Password", name),
+		prompt: localize('nyala.connection.passwordPrompt', "Stored in secret storage. Leave blank for a connection without a password."),
 		password: true,
 		validateInput: async value => {
 			try {

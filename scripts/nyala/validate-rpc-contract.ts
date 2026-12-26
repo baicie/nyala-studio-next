@@ -129,6 +129,9 @@ function validate(value, schema, path, root, errors) {
 		if (schema.minLength !== undefined && value.length < schema.minLength) {
 			errors.push(`${path}: string shorter than ${schema.minLength}`);
 		}
+		if (schema.maxLength !== undefined && Array.from(value).length > schema.maxLength) {
+			errors.push(`${path}: string longer than ${schema.maxLength}`);
+		}
 		if (schema.pattern !== undefined && !new RegExp(schema.pattern).test(value)) {
 			errors.push(`${path}: string does not match pattern ${schema.pattern}`);
 		}
@@ -260,34 +263,42 @@ const messages = sampleTexts.map((text, index) => {
 // ---- 2b. Negative controls: prove schema validation is not a no-op ----
 const helloRequest = messages[0].value;
 const { params: _helloParams, ...helloWithoutParams } = helloRequest;
-const executeRequest = messages[10].value;
+const executeRequest = messages.find(({ value }) => value.method === 'query.execute').value;
 // The stdio replay corpus remains usable without a PostgreSQL server.
 const postgres = { driver: 'postgresql', readOnly: true, host: 'db.example', port: 5432, database: 'shop', user: 'reader', sslMode: 'verify-full' };
-const pgRequest = (params, method = 'connection.test') => ({ jsonrpc: '2.0', id: 'rq_pg', method, params });
+const mysql = { ...postgres, driver: 'mysql', port: 3306 };
+const sampleRequest = (params, method = 'connection.test') => ({ jsonrpc: '2.0', id: 'rq_sample', method, params });
 const exportParams = { sessionId: 's_1', sessionGeneration: 1, executionId: 'ex_1', resultId: 'rs_1', format: 'csv', cursor: null };
 for (const request of [
-	pgRequest({ ...executeRequest.params, mode: 'explain' }, 'query.execute'),
-	pgRequest(exportParams, 'result.export'),
-	pgRequest({ ...exportParams, format: 'json', cursor: 'next' }, 'result.export'),
-	pgRequest(postgres), pgRequest({ ...postgres, profileId: 'p_1', password: 'fixture' }, 'connection.open'),
-	pgRequest({ sessionId: 's_1', sessionGeneration: 1, kinds: ['schema'], limit: 100 }, 'metadata.listObjects')
+	sampleRequest({ ...executeRequest.params, mode: 'explain' }, 'query.execute'),
+	sampleRequest(exportParams, 'result.export'),
+	sampleRequest({ ...exportParams, format: 'json', cursor: 'next' }, 'result.export'),
+	sampleRequest(mysql), sampleRequest({ ...mysql, profileId: 'p_1', password: 'fixture' }, 'connection.open'),
+	sampleRequest(postgres), sampleRequest({ ...postgres, profileId: 'p_1', password: 'fixture' }, 'connection.open'),
+	sampleRequest({ sessionId: 's_1', sessionGeneration: 1, kinds: ['schema'], limit: 100 }, 'metadata.listObjects')
 ]) {
-	check(!collectErrors(request, schema).length, `PostgreSQL ${request.method} must conform`);
+	check(!collectErrors(request, schema).length, `RPC ${request.method} must conform`);
 }
 const chunk = { text: 'a,b', hasMore: false, nextCursor: null, rowCount: 3 };
 const chunkSchema = schema.$defs['method.result.export.result'];
 check(!collectErrors(chunk, chunkSchema).length, 'export response must conform');
 check(collectErrors({ ...chunk, rowCount: 10001 }, chunkSchema).length > 0, 'export row count is bounded');
 const brokenSamples = [
-	['execute analyze', pgRequest({ ...executeRequest.params, mode: 'analyze' }, 'query.execute')],
-	['export to server path', pgRequest({ ...exportParams, path: '/tmp/foo' }, 'result.export')],
-	['bad export format', pgRequest({ ...exportParams, format: 'sql' }, 'result.export')],
-	['export without execution', pgRequest({ ...exportParams, executionId: null }, 'result.export')],
-	['writable PostgreSQL', pgRequest({ ...postgres, readOnly: false })],
-	['invalid PostgreSQL port', pgRequest({ ...postgres, port: 65536 })],
-	['unverified PostgreSQL TLS', pgRequest({ ...postgres, sslMode: 'prefer' })],
-	['driver field mixing', pgRequest({ ...postgres, path: '/db.sqlite' })],
-	['missing PostgreSQL user', pgRequest({ ...postgres, user: '' })],
+	['execute analyze', sampleRequest({ ...executeRequest.params, mode: 'analyze' }, 'query.execute')],
+	['export to server path', sampleRequest({ ...exportParams, path: '/tmp/foo' }, 'result.export')],
+	['bad export format', sampleRequest({ ...exportParams, format: 'sql' }, 'result.export')],
+	['export without execution', sampleRequest({ ...exportParams, executionId: null }, 'result.export')],
+	['writable MySQL', sampleRequest({ ...mysql, readOnly: false })],
+	['invalid MySQL port', sampleRequest({ ...mysql, port: 0 })],
+	['invalid MySQL TLS mode', sampleRequest({ ...mysql, sslMode: 'preferred' })],
+	['MySQL missing database', sampleRequest({ ...mysql, database: '' })],
+	['MySQL overlong user', sampleRequest({ ...mysql, user: 'x'.repeat(33) })],
+	['MySQL path injection', sampleRequest({ ...mysql, path: '/tmp/mysql.sock' }, 'connection.open')],
+	['writable PostgreSQL', sampleRequest({ ...postgres, readOnly: false })],
+	['invalid PostgreSQL port', sampleRequest({ ...postgres, port: 65536 })],
+	['unverified PostgreSQL TLS', sampleRequest({ ...postgres, sslMode: 'prefer' })],
+	['driver field mixing', sampleRequest({ ...postgres, path: '/db.sqlite' })],
+	['missing PostgreSQL user', sampleRequest({ ...postgres, user: '' })],
 	['missing params', helloWithoutParams],
 	['unexpected property', { ...helloRequest, nyalaDebug: true }],
 	['invalid enum', { ...executeRequest, params: { ...executeRequest.params, mode: 'batch' } }]
@@ -416,7 +427,7 @@ if (failures.length > 0) {
 	process.exit(1);
 }
 
-console.log('nyala rpc contract v1.2: OK');
+console.log('nyala rpc contract v1.3: OK');
 console.log(`  frames: ${sampleTexts.length} (byte-wise + glued decoding, half/zero/oversize rejection)`);
 console.log(`  envelope schema: ${Object.keys(schema.$defs).length} definitions, ${requestCount} requests / ${notificationCount} notifications / ${errorCount} error responses`);
 console.log(`  methods: ${implementedMethods.size} implemented, ${documentedMethods.size} documented`);

@@ -11,6 +11,26 @@ suite('Nyala runtime bridge parameters', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('MySQL connection profiles keep credentials out of storage and require an explicitly read-only endpoint', () => {
+		const target = { driver: 'mysql', host: 'db.example', port: 3306, user: 'reader', database: '商城', sslMode: 'verify-full', readOnly: true };
+		assert.deepStrictEqual(connectionTarget({ ...target, password: 'transient' }), target);
+		assert.deepStrictEqual(connectionParams({ ...target, password: 'transient', extra: 'ignored' }), { ...target, password: 'transient' });
+		assert.strictEqual(connectionTarget({ ...target, database: '数'.repeat(64), user: '用'.repeat(32) }).driver, 'mysql');
+		for (const change of [
+			{ host: 'mysql://db' }, { host: '/tmp/mysql.sock' }, { readOnly: false }, { readOnly: undefined },
+			{ port: 0 }, { port: 65536 }, { port: 3.5 }, { sslMode: 'disable' }, { sslMode: 'preferred' },
+			{ user: '' }, { user: 'x'.repeat(33) }, { user: 'a\0b' }, { database: 'x'.repeat(65) }, { database: 'a.b' },
+			{ database: 'a/b' }, { database: 'a\\b' }, { database: 'name ' }, { database: 'x\u{10000}' }, { database: 'a\nb' },
+			{ password: 'a\0b' }, { password: '密'.repeat(1366) }, { password: 7 },
+		]) {
+			assert.throws(() => connectionParams({ ...target, ...change }), NyalaRequestError);
+		}
+		for (const host of ['127.0.0.1', '::1']) {
+			const local = { ...target, host, sslMode: 'disable' };
+			assert.deepStrictEqual(connectionTarget(local), local);
+		}
+	});
+
 	test('PostgreSQL profiles are read-only, structured and never retain a transport password', () => {
 		const target = { driver: 'postgresql', host: 'db.example', port: 5432, user: 'reader', database: 'shop', sslMode: 'verify-full', readOnly: true };
 		assert.deepStrictEqual(connectionTarget({ ...target, password: 'transient' }), target);

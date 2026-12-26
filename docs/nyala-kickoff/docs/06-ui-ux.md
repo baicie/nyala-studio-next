@@ -34,6 +34,15 @@ Status Bar: Active Profile/DB/Schema · READ ONLY · Query State · Elapsed
 
 普通查询完成后，核对结果栏连接名，选择 `Export CSV` 或 `Export JSON`，指定扩展名与所选格式一致的新本地文件。导出包含原结果的全部行，即使只看过第一页。命令面板也提供 `Nyala: Export Result as CSV` 和 `Nyala: Export Result as JSON`。现有文件不覆盖。导出可能包含敏感数据，请自行确认保存位置和访问权限。
 
+### MySQL 只读预览
+
+1. 从连接树右键菜单选择 Add MySQL Connection，或在命令面板运行 `Nyala: Add MySQL Connection`。依次输入主机、端口（默认 3306）、数据库、用户名、TLS 选项和密码。使用只读账户，通常保留 verify-full。
+2. 展开 MySQL 连接和目标数据库，浏览表、视图、索引和列。仅显示当前账号可见的非系统目录。对象可见未必代表拥有读取全部字段的权限。
+3. 右键表或视图选择 Generate SELECT。核对标签连接与反引号中的库名、表名，按 ⌘Enter 手动执行。也可选中一条只读查询执行。可翻页、选择和复制结果。
+4. 查询过程中用 Cancel Query 请求取消。连接丢失时手动连接并重新绑定查询标签。不会自动重放上一条 SQL。
+
+未看到入口时检查内置扩展 MySQL for Nyala Studio 和运行时版本。仅在本机测试库使用数字环回地址并显式关闭 TLS。更多限制见 [ADR 0012](../../adr/0012-mysql-readonly.md)。
+
 ## 空状态
 
 - 初次启动：主要 CTA 为 `Create Connection`、`Open SQLite File`、`Open SQL File`；展示最近连接但不得暴露凭证。

@@ -9,7 +9,8 @@ use serde_json::{json, Map, Value};
 use tokio_postgres::{Client, Row};
 
 use super::{invalid, pg_error, ErrorKind, RpcError};
-use crate::metadata::{kinds, limit, schema};
+use crate::metadata::schema;
+use crate::remote::List;
 use crate::worker::MetadataCall;
 
 const SCHEMAS: &str = r#"
@@ -47,76 +48,8 @@ const DESCRIBE: &str = "
    AND a.attnum > 0 AND NOT a.attisdropped
  ORDER BY a.attnum LIMIT 1601";
 
-pub(super) struct List {
-	scope: Value,
-	schema: String,
-	kinds: Vec<&'static str>,
-	limit: usize,
-	after_kind: String,
-	after_name: String,
-}
-
 impl List {
-	pub(super) fn parse(params: &Map<String, Value>) -> Result<Self, RpcError> {
-		const METHOD: &str = "metadata.listObjects";
-		if params.keys().any(|k| {
-			!matches!(
-				k.as_str(),
-				"sessionId" | "sessionGeneration" | "schema" | "kinds" | "cursor" | "limit"
-			)
-		}) {
-			return Err(invalid());
-		}
-		let limit = limit(params, METHOD)?;
-		let schema = schema(params, METHOD)?.unwrap_or_else(|| "public".to_owned());
-		if schema.len() > 63 || schema.contains('\0') {
-			return Err(invalid());
-		}
-		let kinds = if params.get("kinds") == Some(&json!(["schema"])) {
-			if params.contains_key("schema") {
-				return Err(invalid());
-			}
-			vec!["schema"]
-		} else {
-			kinds(params)?
-		};
-		let scope = json!([
-			params.get("sessionId"),
-			params.get("sessionGeneration"),
-			schema,
-			kinds
-		]);
-		let (after_kind, after_name) = match params.get("cursor") {
-			None | Some(Value::Null) => (String::new(), String::new()),
-			Some(Value::String(raw)) if raw.len() <= 2048 => {
-				let (saved, kind, name): (Value, String, String) =
-					serde_json::from_str(raw).map_err(|_| invalid())?;
-				if saved != scope
-					|| !kinds.contains(&kind.as_str())
-					|| name.is_empty()
-					|| name.contains('\0')
-				{
-					return Err(invalid());
-				}
-				(kind, name)
-			}
-			_ => return Err(invalid()),
-		};
-		Ok(Self {
-			scope,
-			schema,
-			kinds,
-			limit,
-			after_kind,
-			after_name,
-		})
-	}
-
-	pub(super) fn cursor(&self, kind: &str, name: &str) -> String {
-		json!([self.scope, kind, name]).to_string()
-	}
-
-	async fn list(&self, client: &Client) -> Result<Value, RpcError> {
+	async fn postgres_list(&self, client: &Client) -> Result<Value, RpcError> {
 		let count = self.limit as i64 + 1;
 		let schemas = self.kinds == ["schema"];
 		let rows = if schemas {
@@ -171,7 +104,9 @@ pub(super) async fn read(
 	params: &Map<String, Value>,
 ) -> Result<Value, RpcError> {
 	if matches!(call, MetadataCall::ListObjects) {
-		return List::parse(params)?.list(client).await;
+		return List::parse(params, "public", super::DRIVER)?
+			.postgres_list(client)
+			.await;
 	}
 	if params
 		.keys()

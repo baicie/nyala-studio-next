@@ -95,7 +95,7 @@ export interface INyalaRuntimeHealthResult {
 	readonly pendingResults: number;
 }
 
-export type INyalaConnectionTestParams = INyalaConnectionTestParamsSqlite | INyalaConnectionTestParamsPostgresql;
+export type INyalaConnectionTestParams = INyalaConnectionTestParamsSqlite | INyalaConnectionTestParamsPostgresql | INyalaConnectionTestParamsMysql;
 
 export interface INyalaConnectionTestParamsSqlite {
 	readonly driver: 'sqlite';
@@ -114,13 +114,24 @@ export interface INyalaConnectionTestParamsPostgresql {
 	readonly password?: string;
 }
 
+export interface INyalaConnectionTestParamsMysql {
+	readonly driver: 'mysql';
+	readonly host: string;
+	readonly port: number;
+	readonly database: string;
+	readonly user: string;
+	readonly sslMode: 'verify-full' | 'disable';
+	readonly readOnly: true;
+	readonly password?: string;
+}
+
 export interface INyalaConnectionTestResult {
 	readonly ok: boolean;
 	readonly serverVersion?: string;
 	readonly elapsedMs: number;
 }
 
-export type INyalaConnectionOpenParams = INyalaConnectionOpenParamsSqlite | INyalaConnectionOpenParamsPostgresql;
+export type INyalaConnectionOpenParams = INyalaConnectionOpenParamsSqlite | INyalaConnectionOpenParamsPostgresql | INyalaConnectionOpenParamsMysql;
 
 export interface INyalaConnectionOpenParamsSqlite {
 	readonly driver: 'sqlite';
@@ -141,6 +152,18 @@ export interface INyalaConnectionOpenParamsPostgresql {
 	readonly profileId?: string;
 }
 
+export interface INyalaConnectionOpenParamsMysql {
+	readonly driver: 'mysql';
+	readonly host: string;
+	readonly port: number;
+	readonly database: string;
+	readonly user: string;
+	readonly sslMode: 'verify-full' | 'disable';
+	readonly readOnly: true;
+	readonly password?: string;
+	readonly profileId?: string;
+}
+
 export interface INyalaConnectionOpenResult {
 	readonly sessionId: NyalaId;
 	readonly sessionGeneration: number;
@@ -148,7 +171,7 @@ export interface INyalaConnectionOpenResult {
 }
 
 export interface INyalaConnectionOpenResultCapabilities {
-	readonly driver: 'sqlite' | 'postgresql';
+	readonly driver: 'sqlite' | 'postgresql' | 'mysql';
 	readonly readOnly: boolean;
 	readonly cancel: 'none' | 'cooperative';
 	readonly supportsTransactions: boolean;
@@ -174,7 +197,7 @@ export interface INyalaConnectionListSessionsResult {
 export interface INyalaConnectionListSessionsResultSessionsItem {
 	readonly sessionId: NyalaId;
 	readonly sessionGeneration: number;
-	readonly driver: 'sqlite' | 'postgresql';
+	readonly driver: 'sqlite' | 'postgresql' | 'mysql';
 	readonly state: 'open' | 'closed' | 'lost';
 }
 

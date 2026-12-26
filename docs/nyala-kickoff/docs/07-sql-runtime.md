@@ -10,6 +10,10 @@
 
 启用 [PostgreSQL 查询工具](../../adr/0011-postgresql-tools.md) 后，计划与查询共用只读校验及会话工作线程。导出在完成态结果上独立编码，按句柄校验会话与游标，无文件系统访问，也不会重跑查询。
 
+## MySQL 只读驱动
+
+[ADR 0012](../../adr/0012-mysql-readonly.md) 对应 `nyala-runtime/src/mysql`。两种网络驱动共用异步准入、会话工作线程、带作用域的目录游标及只读语法检查框架。驱动分别处理认证、方言、元数据、取消和类型解码。MySQL 使用只读事务与二进制预处理协议，取消控制连接不得执行用户 SQL。
+
 ## Rust crate 规划（按垂直切片逐渐拆）
 
 - `nyala-protocol`：RPC envelope/version/error/serializable domain DTO。

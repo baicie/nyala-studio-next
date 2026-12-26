@@ -14,10 +14,11 @@ import { ILogService } from '../../../../../platform/log/common/log.js';
 import { ISecretStorageService } from '../../../../../platform/secrets/common/secrets.js';
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { IExtensionService } from '../../../../services/extensions/common/extensions.js';
-import { INyalaConnectionService, INyalaRuntimeBridge, NyalaConnectionService } from '../common/nyalaConnectionService.js';
+import { INyalaConnectionService, INyalaRuntimeBridge, NyalaConnectionService, supportsDriver } from '../common/nyalaConnectionService.js';
 import { NyalaRuntimeBridge } from './nyalaRuntimeBridge.js';
 
 export const NYALA_POSTGRESQL_AVAILABLE = new RawContextKey<boolean>('nyala.postgresqlAvailable', false);
+export const NYALA_MYSQL_AVAILABLE = new RawContextKey<boolean>('nyala.mysqlAvailable', false);
 
 export class BrowserNyalaConnectionService extends NyalaConnectionService {
 	constructor(
@@ -29,23 +30,25 @@ export class BrowserNyalaConnectionService extends NyalaConnectionService {
 		@IContextKeyService contextKeys: IContextKeyService,
 	) {
 		super(bridge, logService, storageService, secrets, extensions);
-		const available = NYALA_POSTGRESQL_AVAILABLE.bindTo(contextKeys);
-		this._register(toDisposable(() => available.reset()));
-		const update = () => available.set(this.canUsePostgreSQL);
-		this._register(Event.any(this.onDidChangeRuntime, extensions.onDidRegisterExtensions)(update));
-		this._register(extensions.onDidChangeExtensions(() => {
-			const wasAvailable = available.get();
-			update();
-			// An unrelated extension registering during startup must not cancel a
-			// restored PostgreSQL connection still waiting for registration.
-			if (wasAvailable && !available.get()) {
-				for (const row of this.connections) {
-					if (row.profile.target.driver === 'postgresql' && (row.handle || row.status === 'connecting')) {
-						void this.disconnect(row.profile.profileId);
+		for (const [driver, key] of [['postgresql', NYALA_POSTGRESQL_AVAILABLE], ['mysql', NYALA_MYSQL_AVAILABLE]] as const) {
+			const available = key.bindTo(contextKeys);
+			this._register(toDisposable(() => available.reset()));
+			const update = () => available.set(supportsDriver(this, driver));
+			this._register(Event.any(this.onDidChangeRuntime, extensions.onDidRegisterExtensions)(update));
+			this._register(extensions.onDidChangeExtensions(() => {
+				const wasAvailable = available.get();
+				update();
+				// Only a connector that was enabled can retire its own sessions. A
+				// registration event during startup must not cancel pending restores.
+				if (wasAvailable && !available.get()) {
+					for (const row of this.connections) {
+						if (row.profile.target.driver === driver && (row.handle || row.status === 'connecting')) {
+							void this.disconnect(row.profile.profileId);
+						}
 					}
 				}
-			}
-		}));
+			}));
+		}
 		// The profiles this window saved earlier come back; their sessions do not.
 		void this.restoreProfiles();
 		// The palette must be usable even when the Connections view starts hidden.

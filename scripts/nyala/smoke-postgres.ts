@@ -10,121 +10,17 @@
 
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { release, tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { isDeepStrictEqual, parseArgs } from 'node:util';
-import type { Browser, Page } from 'playwright-core';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import type { Page } from 'playwright-core';
 import {
-	api, check, closeWindow, connect, connectionRow, executeAndWait, expectResult, focusEditor,
-	isPortOpen, launch, modifier, pick, pickTreeAction, QUICK_INPUT, replaceEditorText, ROW_LABEL, runCommand,
-	selectConnection, stop, texts, TREE_ROW, until, whenRestored,
-	type ISmokeConnection, type ISmokeContext, type ISmokeExecution
+	api, check, checkExecution, connectionRow, execute, executeCurrent, expand, expectResult, focusEditor,
+	modifier, networkSmoke, pickTreeAction, QUICK_INPUT, replaceEditorText, ROW_LABEL, runCommand,
+	selectConnection, texts, TREE_ROW, until, type ISmokeConnection, type ISmokeContext, type ISmokeExecution
 } from './smoke-sql.ts';
 
-const { values } = parseArgs({ options: {
-	fixture: { type: 'string' }, app: { type: 'string' }, port: { type: 'string' }, evidence: { type: 'string' }
-} });
-check(values.fixture, 'Supply --fixture <directory created by pg-fixture.sh>');
-check(!process.env['DEBUG'] && !process.env['PWDEBUG'], 'Disable debug tracing before running a password smoke');
-const fixture = resolve(values.fixture);
-const read = (name: string) => readFileSync(join(fixture, name), 'utf8').trim();
-check(read('.nyala-pg-fixture') === 'nyala-pg17-fixture-v1', 'Expected a Nyala test cluster');
-const dbPort = read('port');
-check(/^\d+$/.test(dbPort) && Number(dbPort) !== 5432 && read('cluster/postmaster.pid').split('\n')[3] === dbPort, 'Invalid fixture port');
-const port = Number(values.port ?? '9361');
-check(Number.isInteger(port) && port > 1024 && port < 65536 && port !== Number(dbPort), 'Invalid CDP port');
-const evidenceDir = resolve(values.evidence ?? join(tmpdir(), `nyala-pg-smoke-${Date.now()}`));
-mkdirSync(evidenceDir, { mode: 0o700 });
-const profile = join(evidenceDir, 'user-data', 'User');
-mkdirSync(profile, { recursive: true });
-writeFileSync(join(profile, 'settings.json'), JSON.stringify({
-	'files.simpleDialog.enable': true,
-	'window.dialogStyle': 'custom', 'window.menuStyle': 'custom', 'workbench.secondarySideBar.defaultVisibility': 'hidden'
-}));
-
-function password(name: string): string {
-	const file = name + '.password';
-	const stat = lstatSync(join(fixture, file));
-	check(stat.isFile() && !(stat.mode & 0o077), 'Insecure test password file');
-	const value = read(file);
-	check(/^[a-f0-9]{48}$/.test(value), 'Unexpected test credential format');
-	return value;
-}
-
-const credentials = { a: password('a'), b: password('b'), invalid: randomBytes(24).toString('hex') };
-const steps: { name: string; result: 'PASS' | 'FAIL'; detail?: string }[] = [];
-
-async function step<T>(name: string, fn: () => Promise<T>): Promise<T> {
-	try {
-		const result = await fn();
-		steps.push({ name, result: 'PASS' });
-		console.log(`PASS  ${name}`);
-		return result;
-	} catch (error) {
-		// Playwright exceptions can contain method arguments. Keep only a sanitized first line.
-		const message = error instanceof Error ? error.message.split('\n')[0] : 'Unexpected error';
-		const detail = message.replace(/[a-f0-9]{48}/gi, '[redacted]');
-		steps.push({ name, result: 'FAIL', detail });
-		console.error(`FAIL  ${name} (${detail})`);
-		throw error;
-	}
-}
-
-async function login(page: Page, suffix: 'a' | 'b', mode: 'wrong' | 'verified' | 'local'): Promise<ISmokeConnection> {
-	const before = await api<ISmokeConnection[]>(page, 'connections');
-	await runCommand(page, 'Nyala: Add PostgreSQL Connection');
-	const title = (field: string) => page.locator('.quick-input-widget .quick-input-title')
-		.filter({ hasText: 'PostgreSQL: ' + field }).waitFor({ state: 'visible', timeout: 10_000 });
-	const database = 'nyala_' + suffix;
-	const user = 'nyala_reader_' + suffix;
-	const input = page.locator(QUICK_INPUT);
-	for (const [field, value] of [['Host', '127.0.0.1'], ['Port', dbPort], ['Database', database], ['User', user]]) {
-		await title(field);
-		await input.fill(value);
-		await page.keyboard.press('Enter');
-	}
-	await title('SSL Mode');
-	await pick(page, mode === 'verified' ? 'verify-full' : 'disable');
-	await title('Password');
-	const secret = page.locator(QUICK_INPUT + '[type="password"]:focus');
-	await secret.waitFor({ timeout: 5_000 });
-	await secret.fill(mode === 'wrong' ? credentials.invalid : credentials[suffix]);
-	await page.keyboard.press('Enter');
-	await input.waitFor({ state: 'hidden', timeout: 5_000 });
-	const label = `${database} @ 127.0.0.1:${dbPort} (${user})`;
-	return until(`PostgreSQL ${mode} login`, async () => (await api<ISmokeConnection[]>(page, 'connections')).find(c =>
-		c.displayName === label && c.status === (mode === 'local' ? 'connected' : 'error') &&
-		(mode !== 'verified' || !before.some(previous => previous.profileId === c.profileId))));
-}
-
-async function expand(page: Page, label: string, open = true): Promise<void> {
-	const row = await connectionRow(page, label);
-	if (await row.getAttribute('aria-expanded') !== String(open)) {
-		await row.locator('.monaco-tl-twistie').click();
-	}
-}
-
-function checkExecution(result: ISmokeExecution, tab: ISmokeContext, sql: string, error?: RegExp): void {
-	check(result.profileId === tab.profileId && result.profileName === tab.connectionName, 'Execution used a different database');
-	check(result.sql === sql, 'Statement changed on execution');
-	if (error) {
-		check(result.state === 'failed' && error.test(result.error ?? ''), 'Expected a specific query denial');
-	} else {
-		check(result.state === 'completed', 'PostgreSQL query did not complete');
-	}
-}
-
-async function executeCurrent(page: Page, tab: ISmokeContext, sql: string, error?: RegExp): Promise<void> {
-	const previous = await api<ISmokeExecution | undefined>(page, 'execution', [tab.queryId]);
-	const result = await executeAndWait(page, tab.queryId, previous?.requestId, `${modifier}+Enter`);
-	checkExecution(result, tab, sql, error);
-}
-
-async function execute(page: Page, tab: ISmokeContext, sql: string, error?: RegExp): Promise<void> {
-	await replaceEditorText(page, sql);
-	await executeCurrent(page, tab, sql, error);
-}
+const { fixture, dbPort, evidenceDir, step, run } = networkSmoke('PostgreSQL', import.meta.filename);
 
 async function complete(page: Page, tab: ISmokeContext, prefix: string, suffix: string, label: string, forbidden?: string): Promise<void> {
 	// Place the caret between the qualifier and the rest of the statement.
@@ -241,20 +137,11 @@ async function interrupt(page: Page, tab: ISmokeContext): Promise<string> {
 	return running.requestId;
 }
 
-async function exercise(page: Page): Promise<void> {
+async function exercise(page: Page, a: ISmokeConnection, b: ISmokeConnection): Promise<void> {
 	const connections = () => api<ISmokeConnection[]>(page, 'connections');
 	const contexts = () => api<ISmokeContext[]>(page, 'contexts');
 	const bound = (connection: ISmokeConnection) => until('query tab bound to its database', async () =>
 		(await contexts()).find(c => c.profileId === connection.profileId && c.canExecute));
-	const { a, b } = await step('Reject a wrong SCRAM password and correct the same profile', async () => {
-		const failed = await login(page, 'a', 'wrong');
-		await expand(page, failed.displayName);
-		const row = await connectionRow(page, 'Connection failed');
-		check(/authenticat|password/i.test(await row.textContent() ?? ''), 'Expected an authentication error');
-		const a = await login(page, 'a', 'local');
-		check(a.profileId === failed.profileId && (await connections()).length === 1, 'Retry duplicated the profile');
-		return { a, b: await login(page, 'b', 'local') };
-	});
 	await step('Browse permitted schemas, tables, views, indexes and columns', async () => {
 		await expand(page, a.displayName);
 		await connectionRow(page, 'analytics');
@@ -351,77 +238,6 @@ async function exercise(page: Page): Promise<void> {
 		check(!last || last.requestId === requestId && last.state === 'unknown', 'Reconnected query was replayed');
 		await readMarker(page, tabB, 'B');
 	});
-	await step('Reject a self-signed server with verify-full and keep both local sessions', async () => {
-		const tls = await login(page, 'a', 'verified');
-		// Both modes have the same display name and different TLS descriptions.
-		const target = page.locator(TREE_ROW).filter({ hasText: tls.displayName })
-			.filter({ has: page.locator('.label-description').filter({ hasText: 'verify-full' }) });
-		await target.locator('.monaco-tl-twistie').click();
-		const row = await connectionRow(page, 'Connection failed');
-		check(/TLS|certificate|SSL/i.test(await row.textContent() ?? ''), 'Expected a TLS validation error');
-		check((await connections()).filter(c => c.status === 'connected').length === 2, 'TLS rejection changed an existing connection');
-		const observations = JSON.stringify([await connections(), await contexts(), await api(page, 'executions'), await texts(page, TREE_ROW)]);
-		check(!Object.values(credentials).some(value => observations.includes(value)), 'Credential exposed in the tree or test snapshots');
-	});
-	await step('Close both isolated test tabs without saving', async () => {
-		const tabs = page.locator('.part.editor .tab');
-		for (const remaining of [1, 0]) {
-			const dirty = await page.locator('.part.editor .tab.active.dirty').isVisible();
-			await focusEditor(page);
-			await page.keyboard.press(`${modifier}+w`);
-			if (dirty) {
-				await page.locator('.monaco-dialog-box .monaco-button').filter({ hasText: /^Don.t Save$/ }).click({ timeout: 5_000 });
-			}
-			await until('closed SQL tab', async () => (await tabs.count()) === remaining, 5_000);
-		}
-	});
 }
 
-async function main(): Promise<void> {
-	check(!await isPortOpen(port), 'The CDP port is occupied');
-	const launcher = launch(values.app ?? '', evidenceDir, port, import.meta.filename);
-	let browser: Browser | undefined;
-	try {
-		const page = await step('Start a hidden workbench with an isolated profile', async () => {
-			const connection = await connect(port);
-			browser = connection.browser;
-			await whenRestored(connection.page);
-			return connection.page;
-		});
-		await exercise(page);
-		await step('Quit the isolated app', async () => check(await closeWindow(page, launcher), 'Desktop shutdown timed out'));
-	} finally {
-		await browser?.close().catch(() => undefined);
-		stop(launcher);
-		await until('test process exit', async () => launcher.exitCode !== null || launcher.signalCode !== null, 8_000);
-	}
-}
-
-async function scan(): Promise<void> {
-	const needles = Object.values(credentials).flatMap(text => [Buffer.from(text), Buffer.from(text, 'utf16le')]);
-	const files = readdirSync(evidenceDir, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile());
-	check(files.some(f => f.name === 'renderer.log'), 'Missing renderer logs');
-	for (const file of files) {
-		const contents = readFileSync(join(file.parentPath, file.name));
-		check(!needles.some(n => contents.includes(n)), 'Test credential leaked to the isolated workbench profile or logs');
-	}
-}
-
-let failed = false;
-try {
-	await main();
-} catch {
-	failed = true;
-}
-try {
-	await step('Scan logs and profile files for plaintext fixture credentials', scan);
-} catch {
-	failed = true;
-}
-const result = failed ? 'FAIL' : 'PASS';
-writeFileSync(join(evidenceDir, 'result.json'), JSON.stringify({
-	result, platform: `${process.platform} ${release()} ${process.arch}`, node: process.version, app: values.app ?? 'development',
-	commit: spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim(), steps,
-}, null, 2));
-console.log(`${result}  ${steps.filter(step => step.result === 'PASS').length}/${steps.length} steps, evidence in ${evidenceDir}`);
-process.exitCode = failed ? 1 : 0;
+await run(exercise);

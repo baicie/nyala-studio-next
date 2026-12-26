@@ -473,14 +473,14 @@ impl Server {
 	/// a `query.execute` it prepared.
 	fn handle_event(&mut self, event: Event) -> Reply {
 		match event {
-			Event::PostgresConnected { request, result } => {
+			Event::NetworkConnected { request, result } => {
 				let Some(attempt) = self.connecting.remove(&request) else {
 					return Reply::none();
 				};
 				let _ = attempt.thread.join();
 				let result = result.and_then(|database| {
 					if attempt.open {
-						self.sessions.open_postgres(*database)
+						self.sessions.open_remote(database)
 					} else {
 						Ok(database.test_result())
 					}
@@ -578,15 +578,18 @@ impl Server {
 		Some(self.pending.remove(index))
 	}
 
-	fn start_postgres(&mut self, request: Request) -> Reply {
+	fn start_remote(&mut self, request: Request, driver: &str) -> Reply {
 		let fail = |kind, detail| {
 			Reply::send(failure(
 				Some(&request.id),
 				&RpcError::with_detail(kind, detail),
 			))
 		};
-		if !self.features.contains("postgresql") {
-			return fail(ErrorKind::ProtocolMismatch, "PostgreSQL was not negotiated");
+		if !self.features.contains(driver) {
+			return Reply::send(failure(
+				Some(&request.id),
+				&RpcError::new(ErrorKind::ProtocolMismatch),
+			));
 		}
 		let open = request.method == "connection.open";
 		if self.connecting.len() >= MAX_CONNECTING
@@ -601,20 +604,20 @@ impl Server {
 		let id = request.id.clone();
 		// DNS, TCP, TLS and authentication must not delay cancellation on other sessions.
 		let thread = thread::Builder::new()
-			.name("nyala-postgres-connect".into())
+			.name("nyala-network-connect".into())
 			.spawn(move || {
-				let result =
-					std::panic::catch_unwind(|| crate::postgres::connect(&request.params, open))
-						.unwrap_or_else(|_| {
-							Err(RpcError::with_detail(
-								ErrorKind::Internal,
-								"PostgreSQL connector stopped",
-							))
-						})
-						.map(Box::new);
+				let result = std::panic::catch_unwind(|| {
+					crate::remote::Remote::connect(&request.params, open)
+				})
+				.unwrap_or_else(|_| {
+					Err(RpcError::with_detail(
+						ErrorKind::Internal,
+						"network connector stopped",
+					))
+				});
 				events::report(
 					&sender,
-					Event::PostgresConnected {
+					Event::NetworkConnected {
 						request: id,
 						result,
 					},
@@ -641,9 +644,16 @@ impl Server {
 		if matches!(
 			request.method.as_str(),
 			"connection.test" | "connection.open"
-		) && request.params.get("driver").and_then(Value::as_str) == Some("postgresql")
-		{
-			return self.start_postgres(request);
+		) {
+			match request.params.get("driver").and_then(Value::as_str) {
+				Some(crate::postgres::DRIVER) => {
+					return self.start_remote(request, crate::postgres::DRIVER)
+				}
+				Some(crate::mysql::DRIVER) => {
+					return self.start_remote(request, crate::mysql::DRIVER)
+				}
+				_ => {}
+			}
 		}
 		// `query.cancel` answers with its reply first, then with the notification it produced.
 		if request.method == "query.cancel" && self.ready_for("query.cancel") {
@@ -773,7 +783,7 @@ impl Server {
 			&& self.hello_completed
 			&& (required_feature(method).is_some_and(|feature| self.features.contains(&feature))
 				|| (matches!(method, "connection.close" | "connection.listSessions")
-					&& self.features.contains("postgresql")))
+					&& (self.features.contains("postgresql") || self.features.contains("mysql"))))
 	}
 
 	fn hello(&mut self, request: &Request) -> Reply {

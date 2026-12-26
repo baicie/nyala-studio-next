@@ -186,6 +186,7 @@ const KEYWORDS: &[&str] = &[
 	"const",
 	"enum",
 	"minLength",
+	"maxLength",
 	"pattern",
 	"minimum",
 	"maximum",
@@ -297,6 +298,11 @@ impl Schema {
 				if let Some(min) = schema.get("minLength").and_then(Value::as_u64) {
 					if (text.chars().count() as u64) < min {
 						errors.push(format!("{path}: string shorter than {min}"));
+					}
+				}
+				if let Some(max) = schema.get("maxLength").and_then(Value::as_u64) {
+					if (text.chars().count() as u64) > max {
+						errors.push(format!("{path}: string longer than {max}"));
 					}
 				}
 				if let Some(pattern) = schema.get("pattern").and_then(Value::as_str) {

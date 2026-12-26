@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nyala.studio/rpc/v1/nyala-rpc.v1.schema.json",
-  "title": "Nyala RPC envelope v1.2",
-  "description": "Nyala Studio stdio RPC v1.2 的可执行合同。成功响应的 result 由校验脚本按配对请求的方法做方法级校验。",
+  "title": "Nyala RPC envelope v1.3",
+  "description": "Nyala Studio stdio RPC v1.3 的可执行合同。成功响应的 result 由校验脚本按配对请求的方法做方法级校验。",
   "oneOf": [
     {
       "$ref": "#/$defs/request"
@@ -878,6 +878,58 @@
             }
           },
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "driver",
+            "host",
+            "port",
+            "database",
+            "user",
+            "sslMode",
+            "readOnly"
+          ],
+          "properties": {
+            "driver": {
+              "const": "mysql"
+            },
+            "host": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 253
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "database": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "user": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32
+            },
+            "sslMode": {
+              "type": "string",
+              "enum": [
+                "verify-full",
+                "disable"
+              ]
+            },
+            "readOnly": {
+              "const": true
+            },
+            "password": {
+              "type": "string",
+              "maxLength": 4096
+            }
+          },
+          "additionalProperties": false
         }
       ]
     },
@@ -980,6 +1032,62 @@
             }
           },
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "driver",
+            "host",
+            "port",
+            "database",
+            "user",
+            "sslMode",
+            "readOnly"
+          ],
+          "properties": {
+            "driver": {
+              "const": "mysql"
+            },
+            "host": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 253
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "database": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "user": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32
+            },
+            "sslMode": {
+              "type": "string",
+              "enum": [
+                "verify-full",
+                "disable"
+              ]
+            },
+            "readOnly": {
+              "const": true
+            },
+            "password": {
+              "type": "string",
+              "maxLength": 4096
+            },
+            "profileId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false
         }
       ]
     },
@@ -1012,7 +1120,8 @@
               "type": "string",
               "enum": [
                 "sqlite",
-                "postgresql"
+                "postgresql",
+                "mysql"
               ]
             },
             "readOnly": {
@@ -1099,7 +1208,8 @@
                 "type": "string",
                 "enum": [
                   "sqlite",
-                  "postgresql"
+                  "postgresql",
+                  "mysql"
                 ]
               },
               "state": {

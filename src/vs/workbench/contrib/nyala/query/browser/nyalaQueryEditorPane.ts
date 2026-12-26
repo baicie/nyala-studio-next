@@ -219,7 +219,7 @@ export class NyalaQueryEditorPane extends AbstractTextCodeEditor<ICodeEditorView
 		if (context.defaultDatabase) {
 			parts.push(context.defaultDatabase);
 		}
-		if (context.defaultSchema) {
+		if (context.defaultSchema && context.defaultSchema !== context.defaultDatabase) {
 			parts.push(context.defaultSchema);
 		}
 		this.statusDetail.textContent = parts.join(' · ');

@@ -142,7 +142,7 @@ export class NyalaConnectionsDataSource implements IAsyncDataSource<INyalaConnec
 				if (!state || state.status !== 'connected' || !state.handle) {
 					return [statusRow(state ?? detachedState(element))];
 				}
-				return state.profile.target.driver === 'postgresql' ? this.objectsOf(element) : this.groups(element);
+				return state.profile.target.driver === 'sqlite' ? this.groups(element) : this.objectsOf(element);
 			}
 			case NyalaConnectionNodeKind.Schema:
 				return this.groups(element);
@@ -174,7 +174,7 @@ export class NyalaConnectionsDataSource implements IAsyncDataSource<INyalaConnec
 				kind: NyalaConnectionNodeKind.Schema,
 				id: `${parent.id}:@schema-${encodeURIComponent(name)}`,
 				label: name, profileId, schema: name, icon: Codicon.symbolNamespace,
-				description: localize('nyala.connections.pgPermissions', "Filtered by permissions"),
+				description: localize('nyala.connections.permissions', "Filtered by permissions"),
 			};
 		}
 		return {
@@ -214,7 +214,7 @@ export class NyalaConnectionsDataSource implements IAsyncDataSource<INyalaConnec
 			if (group) {
 				pages.pending = this.readPage(handle, catalog, pages);
 			} else {
-				// The initial PostgreSQL catalog is already the first schema page.
+				// The initial catalog is already the first schema page.
 				for (const name of catalog.schemas ?? []) {
 					pages.objects.set(name, this.objectRow(parent, name));
 				}
@@ -231,9 +231,12 @@ export class NyalaConnectionsDataSource implements IAsyncDataSource<INyalaConnec
 			rows.push(pages.more);
 		}
 		if (!rows.length && catalog.schemas) {
+			const mysql = this.stateOf(parent)?.profile.target.driver === 'mysql';
 			rows.push({
 				kind: NyalaConnectionNodeKind.Status, id: parent.id + ':@empty', profileId,
-				label: group ? localize('nyala.connections.noVisibleObjects', "No objects visible to this role") : localize('nyala.connections.noVisibleSchemas', "No schemas visible to this role"),
+				label: group ? localize('nyala.connections.noVisibleObjects', "No objects visible to this role")
+					: mysql ? localize('nyala.connections.noVisibleDatabases', "No databases visible to this account")
+						: localize('nyala.connections.noVisibleSchemas', "No schemas visible to this role"),
 				icon: Codicon.info,
 			});
 		}

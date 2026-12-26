@@ -53,7 +53,8 @@
 ### 后续阶段 · 分轮验收
 
 - [ ] **P3** 完成 PostgreSQL 预览剩余验收、SQL 补全、执行计划和流式导出。
-- [ ] **P4** 接入 MySQL 预览，演练事务提交时断线，验证查询历史隐私选项和单平台升级回滚。
+- [x] **P4.1** 接入 MySQL 8.4 只读预览，在本机验证连接、元数据、执行和取消。
+- [ ] **P4 后续** 演练事务提交时断线，验证查询历史隐私选项和单平台升级回滚。
 - [ ] **P5 可选** 用真实慢 SQL 复查索引建议的依据。由 Codex 调用 Nyala 的本地 MCP 工具，验证越权请求被拒绝，生成草稿不执行。
 - [ ] **P6** 完成 macOS、Windows 安装升级回滚、上游同步回归、安全与许可审查、签名和发行文档。此项不依赖 P5。
 
@@ -128,7 +129,7 @@
 
 | ID | Priority | Depends | 任务 | 验收/证据 |
 |---|---|---|---|---|
-| N-401 | P0 | N-301 | MySQL Preview Driver | 核心类型/元数据/查询/取消能力表 |
+| N-401 | P0 | N-301 | MySQL Preview Driver | 本机只读预览，见[驱动能力](09-drivers-metadata.md#mysql)及[测试矩阵](15-testing-performance.md#mysql-只读预览验收) |
 | N-402 | P0 | N-108 | Transaction ownership & uncertain state | COMMIT 断线测试 |
 | N-403 | P0 | N-206 | Query History/privacy settings | 删除与不保存模式测试 |
 | N-404 | P0 | N-004,N-207 | Installer/Update/signing audit | 单平台完整 Install/Uninstall |

@@ -34,7 +34,7 @@ const option = (name: string, fallback: string) => {
 const evidenceDir = resolve(option('evidence', join(tmpdir(), `nyala-sqlite-smoke-${Date.now()}`)));
 const port = Number(option('port', '9334'));
 const app = option('app', '');
-const CONNECTIONS_EMPTY = 'No connections yet. Right-click here to add a SQLite or PostgreSQL connection.';
+const CONNECTIONS_EMPTY = 'No connections yet. Right-click here to add a database connection.';
 const WARNING_MESSAGE = '.notifications-toasts .notification-list-item-message, .monaco-aria-container [role="alert"]';
 const OUTPUT_PICKER = '.part.panel > .title .nyala-output-picker';
 const RUNTIME_OUTPUT = '.output-view .monaco-editor[data-uri="output:nyalaRuntime"]';

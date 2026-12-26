@@ -119,6 +119,13 @@ suite('Nyala SQL completion', () => {
 		assert.deepStrictEqual(metadata.calls, []);
 	});
 
+	test('MySQL never invokes PostgreSQL metadata completion even when PostgreSQL is also available', async () => {
+		const query = tab('SELECT p.| FROM inventory.probe AS p');
+		query.context.bind({ ...query.context.binding!, driver: 'mysql' }, { readOnly: true });
+		assert.deepStrictEqual(await query.complete(), []);
+		assert.deepStrictEqual(metadata.calls, []);
+	});
+
 	test('FROM and JOIN offer schemas and scoped tables and views, replace the word and skip unnecessary pages', async () => {
 		const query = tab('SELECT * FROM ev|ent');
 		const items = await query.complete();

@@ -8,7 +8,7 @@
 // schemas before it becomes a runtime request, and results the renderer receives are checked
 // against the same generated contract. Nothing here reads a database or a file.
 
-import { INyalaConnectionTestParams, INyalaConnectionTestParamsPostgresql, INyalaConnectionTestParamsSqlite, INyalaQueryExecuteParams, INyalaResultExportParams } from './nyalaRuntimeContract.generated.js';
+import { INyalaConnectionTestParams, INyalaConnectionTestParamsMysql, INyalaConnectionTestParamsPostgresql, INyalaConnectionTestParamsSqlite, INyalaQueryExecuteParams, INyalaResultExportParams } from './nyalaRuntimeContract.generated.js';
 import { INyalaRuntimeErrorObject } from './nyalaRuntimeProtocol.js';
 
 /** A request the runtime would refuse, raised before it is sent. */
@@ -25,7 +25,9 @@ const ID_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
 
 export type INyalaSqliteTarget = INyalaConnectionTestParamsSqlite;
 export type INyalaPostgresTarget = Omit<INyalaConnectionTestParamsPostgresql, 'password'>;
-export type INyalaConnectionTarget = INyalaSqliteTarget | INyalaPostgresTarget;
+export type INyalaMysqlTarget = Omit<INyalaConnectionTestParamsMysql, 'password'>;
+export type INyalaNetworkTarget = INyalaPostgresTarget | INyalaMysqlTarget;
+export type INyalaConnectionTarget = INyalaSqliteTarget | INyalaNetworkTarget;
 
 export interface INyalaSessionRef {
 	readonly sessionId: string;
@@ -68,7 +70,7 @@ function boundedInteger(value: unknown, field: string, minimum: number, maximum:
 	return value;
 }
 
-function validPostgresHost(host: unknown): host is string {
+function validNetworkHost(host: unknown): host is string {
 	if (typeof host !== 'string' || !host || host.length > 253) {
 		return false;
 	}
@@ -82,24 +84,35 @@ function postgresName(name: unknown): name is string {
 	return typeof name === 'string' && name.length > 0 && name.length <= 63 && !/\p{Cc}/u.test(name) && new TextEncoder().encode(name).length <= 63;
 }
 
+function mysqlName(name: unknown, limit: number): name is string {
+	return typeof name === 'string' && name.length > 0 && name.length <= limit && !/[\p{Cc}\p{Cs}\u{10000}-\u{10ffff}]/u.test(name);
+}
+
 /** Build a fresh, non-secret profile. Only the IPC boundary adds a transient password. */
 export function connectionTarget(params: unknown): INyalaConnectionTarget {
 	if (!isRecord(params)) {
 		fail('parameters must be an object');
 	}
-	if (params.driver === 'postgresql') {
-		const { host, user, database, sslMode } = params;
-		if (!validPostgresHost(host) || !postgresName(database) || !postgresName(user)) {
-			fail('invalid PostgreSQL host, database or user');
+	if (params.driver === 'postgresql' || params.driver === 'mysql') {
+		const { driver, host, user, database, sslMode } = params;
+		if (!validNetworkHost(host)) {
+			fail('invalid database host');
+		}
+		if (driver === 'mysql') {
+			if (!mysqlName(database, 64) || /[.\\/]/.test(database) || database.endsWith(' ') || !mysqlName(user, 32)) {
+				fail('invalid MySQL database or user');
+			}
+		} else if (!postgresName(database) || !postgresName(user)) {
+			fail('invalid PostgreSQL database or user');
 		}
 		const port = boundedInteger(params.port, 'port', 1, 65535);
 		if (sslMode !== 'verify-full' && !(sslMode === 'disable' && (host === '127.0.0.1' || host === '::1'))) {
-			fail('PostgreSQL requires verify-full outside the local loopback interface');
+			fail('Network connections require verify-full outside the local loopback interface');
 		}
 		if (params.readOnly !== true) {
-			fail('PostgreSQL connections must be read-only');
+			fail('Database connections must be read-only');
 		}
-		return { driver: 'postgresql', host, port, database, user, sslMode, readOnly: true };
+		return { driver, host, port, database, user, sslMode, readOnly: true };
 	}
 	if (params.driver !== 'sqlite') {
 		fail('unsupported database driver');
@@ -126,7 +139,7 @@ export function connectionParams(params: unknown): INyalaConnectionTestParams {
 	}
 	const password = params.password;
 	if (typeof password !== 'string' || password.includes('\0') || password.length > 4096 || new TextEncoder().encode(password).length > 4096) {
-		fail('invalid PostgreSQL password field');
+		fail('invalid database password field');
 	}
 	return { ...target, password };
 }

@@ -153,15 +153,15 @@ impl Sessions {
 	}
 
 	/// Attach an already authenticated connection without doing network I/O on the request loop.
-	pub(crate) fn open_postgres(
+	pub(crate) fn open_remote(
 		&mut self,
-		database: crate::postgres::Database,
+		database: crate::remote::Remote,
 	) -> Result<Value, RpcError> {
 		if self.open.len() >= MAX_OPEN_SESSIONS {
 			return Err(RpcError::new(ErrorKind::ResourceLimit));
 		}
-		self.register(crate::postgres::DRIVER, true, |session, events| {
-			Worker::postgres(session, database, events)
+		self.register(database.driver(), true, |session, events| {
+			Worker::remote(session, database, events)
 		})
 	}
 
@@ -570,7 +570,7 @@ impl Sessions {
 				// Answered by `Sessions::prepared`; the request loop holds the pending request.
 				Event::Prepared { .. } => Vec::new(),
 				// Answered by `server::Server::handle_event`; the reply names no session state.
-				Event::Response { .. } | Event::PostgresConnected { .. } => Vec::new(),
+				Event::Response { .. } | Event::NetworkConnected { .. } => Vec::new(),
 				Event::Started { execution, .. } => registry.started(&execution),
 				Event::Finished {
 					execution, outcome, ..
@@ -595,7 +595,7 @@ impl Sessions {
 			} => registry.finished(&execution, outcome, result_ttl()),
 			Event::Started { execution, .. } => registry.started(&execution),
 			Event::WorkerGone { .. } => registry.worker_gone(),
-			Event::Prepared { .. } | Event::Response { .. } | Event::PostgresConnected { .. } => {
+			Event::Prepared { .. } | Event::Response { .. } | Event::NetworkConnected { .. } => {
 				Vec::new()
 			}
 		};

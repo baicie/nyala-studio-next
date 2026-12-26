@@ -21,6 +21,28 @@ suite('Nyala SQL statements', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('MySQL handles escaped strings, backticks, hash comments and whitespace-sensitive double dashes', () => {
+		const first = 'SELECT `a``;b`, "a\\";b", \'it\\\'s;ok\' FROM `t` # comment;\n;';
+		const second = 'SELECT 2 -- comment;\r\n;';
+		const script = first + '\n' + second;
+		assert.strictEqual(countStatements(script, 'mysql'), 2);
+		for (const [offset, expected] of [[10, first], [script.length, second]] as const) {
+			const selected = statementAt(script, offset, 'mysql');
+			assert.ok(selected.ok);
+			assert.strictEqual(selected.statement?.text, expected);
+		}
+		assert.strictEqual(countStatements('SELECT 1--2; SELECT 3;', 'mysql'), 2);
+		assert.strictEqual(countStatements('SELECT 1--2; SELECT 3;', 'postgresql'), 1);
+		assert.strictEqual(countStatements('# nothing;\n-- also nothing', 'mysql'), 0);
+	});
+
+	test('MySQL refuses executable comments, hints and ambiguous quoting before choosing a statement', () => {
+		for (const sql of ['/*!80000 SELECT 1 */', '/*M! SELECT 1 */', 'SELECT /*+ hint */ 1;', '/* outer /* inner */ x */ SELECT 1', 'SELECT `a;', 'SELECT "open']) {
+			assert.strictEqual(countStatements(sql, 'mysql'), undefined, sql);
+		}
+		assert.strictEqual(countStatements('SELECT \'/*! comment */\', `#field` FROM t; /* ; */', 'mysql'), 1);
+	});
+
 	test('PostgreSQL keeps dollar quotes, nested comments and escape strings in one statement', () => {
 		const first = 'SELECT $tag$a; \'b\' $$ $tag$, $$c;d$$, E\'it\\\'s;ok\';';
 		const second = '/*outer; /*inner*/ ; */ SELECT 2;';

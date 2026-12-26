@@ -32,7 +32,7 @@ const readJson = path => JSON.parse(readFileSync(path, 'utf8'));
 /** Schema keywords this generator understands. Anything else fails the run. */
 const KEYWORDS = new Set([
 	'$schema', '$id', '$defs', '$ref', 'title', 'description', 'oneOf', 'type', 'const', 'enum',
-	'minLength', 'pattern', 'minimum', 'maximum', 'minItems', 'maxItems', 'uniqueItems', 'items',
+	'minLength', 'maxLength', 'pattern', 'minimum', 'maximum', 'minItems', 'maxItems', 'uniqueItems', 'items',
 	'minProperties', 'maxProperties', 'required', 'properties', 'additionalProperties',
 ]);
 

@@ -31,7 +31,7 @@ import { IStatusbarEntry, IStatusbarEntryAccessor, IStatusbarService, StatusbarA
 import { ITestInstantiationService, TestLifecycleService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { NYALA_ADD_SQLITE_CONNECTION_COMMAND_ID, NYALA_HELLO_COMMAND_ID, NyalaStatusContribution, addProfileForUri } from '../../bootstrap/browser/nyala.contribution.js';
 import { applyNyalaActivityBarDefaults, NYALA_CONNECTIONS_CONTAINER_ID } from '../../bootstrap/browser/nyalaActivityBar.js';
-import { connectionMenuActions, generateSelect, NYALA_ADD_POSTGRESQL_CONNECTION_COMMAND_ID } from '../../bootstrap/browser/nyalaConnectionMenu.js';
+import { connectionMenuActions, generateSelect, NYALA_ADD_MYSQL_CONNECTION_COMMAND_ID, NYALA_ADD_POSTGRESQL_CONNECTION_COMMAND_ID } from '../../bootstrap/browser/nyalaConnectionMenu.js';
 import { NYALA_CONNECTIONS_VIEW_ID, NyalaConnectionsView } from '../../bootstrap/browser/nyalaConnectionsView.js';
 import { INyalaCatalog, INyalaConnectionHandle, INyalaConnectionService, INyalaConnectionState, NyalaConnectionStatus } from '../../connections/common/nyalaConnectionService.js';
 import { INyalaConnectionNode, NyalaConnectionNodeKind, NyalaConnectionsDataSource } from '../../connections/browser/nyalaConnectionsTree.js';
@@ -45,7 +45,7 @@ function registerContribution(registry: WorkbenchContributionsRegistry): void {
 	register(NyalaStatusContribution.ID, NyalaStatusContribution, WorkbenchPhase.AfterRestored);
 }
 const READY_MESSAGE = 'Nyala Studio Workbench is ready.';
-const EMPTY_VIEW_MESSAGE = 'No connections yet. Right-click here to add a SQLite or PostgreSQL connection.';
+const EMPTY_VIEW_MESSAGE = 'No connections yet. Right-click here to add a database connection.';
 
 /**
  * Models a window reload: the renderer fires `onWillShutdown` with
@@ -129,6 +129,7 @@ class FakeConnectionService implements INyalaConnectionService {
 	rows: INyalaConnectionState[] = [];
 	runtimeState: INyalaRuntimeState = { generation: 1, status: 'ready' };
 	canUsePostgreSQL = false;
+	canUseMySQL = false;
 	/** Everything the view or the tree asked this service to do, in order. */
 	readonly calls: string[] = [];
 	describeFailure: string | undefined;
@@ -202,6 +203,10 @@ const HANDLE: INyalaConnectionHandle = { profileId: 'p_1', sessionId: 's_1', ses
 const POSTGRES_PROFILE = {
 	profileId: 'p_1', displayName: 'inventory @ pg.example.test:5432 (reader)',
 	target: { driver: 'postgresql', host: 'pg.example.test', port: 5432, database: 'inventory', user: 'reader', sslMode: 'verify-full', readOnly: true }
+} as const;
+const MYSQL_PROFILE = {
+	profileId: 'p_1', displayName: 'inventory @ db.example.test:3306 (reader)',
+	target: { ...POSTGRES_PROFILE.target, driver: 'mysql', host: 'db.example.test', port: 3306 }
 } as const;
 
 function profileState(status: NyalaConnectionStatus, extra: Partial<INyalaConnectionState> = {}): INyalaConnectionState {
@@ -510,6 +515,42 @@ suite('Nyala bootstrap contribution', () => {
 		assert.deepStrictEqual(connections.calls, ['addProfile', 'connect:p_1'], 'a local file becomes one profile and one connect');
 	});
 
+	test('MySQL has its own availability gate, defaults to verified TLS and keeps the password separate', async () => {
+		const connections = store.add(new FakeConnectionService());
+		const services = createWindowServices(connections);
+		const canAdd = () => services.invokeFunction(connectionMenuActions, null).find(action => action.id === NYALA_ADD_MYSQL_CONNECTION_COMMAND_ID)?.enabled;
+		connections.canUsePostgreSQL = true;
+		assert.strictEqual(canAdd(), false);
+		connections.canUsePostgreSQL = false;
+		connections.canUseMySQL = true;
+		assert.strictEqual(canAdd(), true);
+		const inputs: IInputOptions[] = [];
+		const values = ['db.example.test', '3306', 'inventory', 'reader', 'test-input'];
+		const labels: string[] = [];
+		services.stub(IQuickInputService, {
+			async input(options: IInputOptions) {
+				inputs.push(options);
+				return values.shift();
+			},
+			async pick(options: IQuickPickItem[], pick: IPickOptions<IQuickPickItem>) {
+				labels.push(...options.map(option => option.label));
+				return pick.activeItem;
+			}
+		});
+		let added: unknown[] = [];
+		connections.addProfile = async (...args: unknown[]) => { added = args; return 'p_1'; };
+		const handler = CommandsRegistry.getCommand(NYALA_ADD_MYSQL_CONNECTION_COMMAND_ID)!.handler;
+		await services.invokeFunction(accessor => handler(accessor));
+		assert.deepStrictEqual(inputs.map(option => option.title), ['MySQL: Host', 'MySQL: Port', 'MySQL: Database', 'MySQL: User', 'MySQL: Password']);
+		assert.deepStrictEqual(inputs.map(option => option.value), ['127.0.0.1', '3306', '', '', undefined]);
+		assert.ok(await inputs[2].validateInput?.('db.invalid'));
+		assert.ok(await inputs[3].validateInput?.('a'.repeat(33)));
+		assert.strictEqual(inputs[4].password, true);
+		assert.deepStrictEqual(labels, ['verify-full']);
+		assert.deepStrictEqual(added, [{ displayName: MYSQL_PROFILE.displayName, target: MYSQL_PROFILE.target }, 'test-input']);
+		assert.deepStrictEqual(connections.calls, ['connect:p_1']);
+	});
+
 	test('PostgreSQL prompts for a masked password after selecting TLS and cancellation leaves no profile', async () => {
 		const connections = store.add(new FakeConnectionService());
 		connections.canUsePostgreSQL = true;
@@ -681,6 +722,36 @@ suite('Nyala bootstrap contribution', () => {
 		const [hint] = await source.getChildren(profile);
 		assert.strictEqual(hint.label, 'No schemas visible to this role');
 		assert.strictEqual(source.hasChildren(hint), false);
+	});
+
+	test('MySQL shows database-scoped tables, views, indexes and columns with backtick-qualified SELECT', async () => {
+		const connections = store.add(new FakeConnectionService());
+		connections.canUseMySQL = true;
+		connections.rows = [profileState('connected', { handle: HANDLE, profile: MYSQL_PROFILE })];
+		connections.catalogs.set('p_1', { tables: [], views: [], indexes: [], schemas: ['inventory'] });
+		connections.pages.push(
+			{ objects: [{ kind: 'table', name: 'things', schema: 'inventory' }], hasMore: false, nextCursor: null },
+			{ objects: [{ kind: 'view', name: 'current', schema: 'inventory' }], hasMore: false, nextCursor: null },
+			{ objects: [{ kind: 'index', name: 'things.PRIMARY', schema: 'inventory' }], hasMore: false, nextCursor: null }
+		);
+		const source = createDataSource(connections);
+		const [profile] = await source.getChildren(connections);
+		assert.strictEqual(profile.description, 'MySQL · verify-full');
+		const [database] = await source.getChildren(profile);
+		assert.strictEqual(database.schema, 'inventory');
+		const [tables, views, indexes] = await source.getChildren(database);
+		const [table] = await source.getChildren(tables);
+		const [view] = await source.getChildren(views);
+		const [index] = await source.getChildren(indexes);
+		assert.deepStrictEqual([table.label, view.label, index.label], ['things', 'current', 'things.PRIMARY']);
+		assert.strictEqual(source.hasChildren(index), false);
+		await source.getChildren(table);
+		await source.getChildren(view);
+		assert.deepStrictEqual(connections.calls, [
+			'list:s_1:table:first:inventory', 'list:s_1:view:first:inventory', 'list:s_1:index:first:inventory',
+			'describe:inventory.things', 'describe:inventory.current'
+		]);
+		assert.strictEqual(generateSelect('a`b', 's`chema', 'mysql'), 'SELECT * FROM `s``chema`.`a``b`;');
 	});
 
 	test('PostgreSQL qualifies generated queries and quotes both identifiers independently', () => {

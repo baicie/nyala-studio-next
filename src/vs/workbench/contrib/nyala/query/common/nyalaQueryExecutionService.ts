@@ -34,7 +34,7 @@ import {
 } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeIpc.js';
 import { INyalaQueryGetStateResult, INyalaResultExportParams, INyalaResultExportResult, INyalaResultFetchPageResult, INyalaRuntimeErrorObject } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeContract.generated.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
-import { INyalaConnectionService, INyalaRuntimeBridge } from '../../connections/common/nyalaConnectionService.js';
+import { INyalaConnectionService, INyalaRuntimeBridge, networkDriverName } from '../../connections/common/nyalaConnectionService.js';
 import { INyalaQueryContextService } from './nyalaQueryContext.js';
 import {
 	applyCalibration,
@@ -49,6 +49,11 @@ import {
 	NyalaExecutionState,
 	NyalaUnknownReason,
 } from './nyalaQueryExecution.js';
+import { countStatements, NyalaSqlDialect } from './nyalaSqlStatements.js';
+
+export function singleSelectMessage(driver: Exclude<NyalaSqlDialect, 'sqlite'>): string {
+	return localize('nyala.query.execute.singleSelect', '{0} supports one read-only SELECT at a time. Select one complete statement and use Nyala: Execute.', networkDriverName(driver));
+}
 
 /** One page as the execution service hands it to N-204. */
 export type INyalaResultPage = INyalaResultFetchPageResult;
@@ -248,6 +253,9 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 
 		if (mode === 'explain' && (binding.driver !== 'postgresql' || !runtime.supportsExplain)) {
 			return { ok: false, message: localize('nyala.query.explain.unsupported', 'Explain Query requires a PostgreSQL connection and a runtime with query plan support.') };
+		}
+		if (binding.driver === 'mysql' && (mode === 'script' || countStatements(sql, binding.driver) !== 1)) {
+			return { ok: false, message: singleSelectMessage(binding.driver) };
 		}
 		const active = this.byQuery.get(queryId);
 		if (active && holdsMutex(active)) {

@@ -21,7 +21,7 @@ import { generateUuid } from '../../../../../base/common/uuid.js';
 import { localize } from '../../../../../nls.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { INyalaRuntimeState } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeIpc.js';
-import { INyalaConnectionService } from '../../connections/common/nyalaConnectionService.js';
+import { INyalaConnectionProfile, INyalaConnectionService } from '../../connections/common/nyalaConnectionService.js';
 import { INyalaQueryBindingResult, INyalaQueryContextService, NyalaQueryContext } from './nyalaQueryContext.js';
 
 export class NyalaQueryContextService extends Disposable implements INyalaQueryContextService {
@@ -123,7 +123,7 @@ export class NyalaQueryContextService extends Disposable implements INyalaQueryC
 		// untouched, so a failed refresh cannot cost the user a working connection.
 		const previous = context.binding;
 		if ((previous && previous.profileId !== profileId) || context.bindingState === 'switching') {
-			context.beginSwitch(row.profile.displayName);
+			context.beginSwitch(queryProfileName(row.profile));
 		}
 
 		// Every failure from here on ends the switch; only the latest intent may do so, because a
@@ -169,13 +169,14 @@ export class NyalaQueryContextService extends Disposable implements INyalaQueryC
 		context.bind({
 			driver: target.driver,
 			profileId: handle.profileId,
-			profileName: connected.profile.displayName,
+			profileName: queryProfileName(connected.profile),
 			sessionId: handle.sessionId,
 			sessionGeneration: handle.sessionGeneration,
 			runtimeGeneration: handle.runtimeGeneration,
 		}, {
 			readOnly: target.readOnly,
-			defaultDatabase: target.driver === 'postgresql' ? target.database : undefined,
+			defaultDatabase: target.driver !== 'sqlite' ? target.database : undefined,
+			defaultSchema: target.driver === 'mysql' ? target.database : undefined,
 		});
 
 		this.logService.trace(`Nyala: query ${context.queryId} bound to ${profileId}/${handle.sessionId}`);
@@ -272,6 +273,12 @@ export class NyalaQueryContextService extends Disposable implements INyalaQueryC
 			}
 		}
 	}
+}
+
+// The tree and picker show the driver separately. Query tabs and result snapshots only
+// carry one label, so distinguish MySQL from an existing PostgreSQL profile at the same endpoint.
+function queryProfileName(profile: INyalaConnectionProfile): string {
+	return profile.target.driver === 'mysql' ? localize('nyala.query.mysqlProfile', 'MySQL · {0}', profile.displayName) : profile.displayName;
 }
 
 /** Why a bind that was overtaken by a later action did not change anything. */

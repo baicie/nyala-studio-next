@@ -45,9 +45,9 @@ pub(crate) enum EndOfInput {
 #[derive(Debug)]
 pub(crate) enum Event {
 	/// A bounded connection attempt finishes before a session id exists.
-	PostgresConnected {
+	NetworkConnected {
 		request: String,
-		result: Result<Box<crate::postgres::Database>, RpcError>,
+		result: Result<crate::remote::Remote, RpcError>,
 	},
 	/// The first statement of an execution was prepared, or preparing it failed. This is what
 	/// completes a deferred `query.execute` reply.
@@ -79,7 +79,7 @@ pub(crate) enum Event {
 impl Event {
 	pub(crate) fn session(&self) -> Option<&str> {
 		match self {
-			Event::PostgresConnected { .. } => None,
+			Event::NetworkConnected { .. } => None,
 			Event::Prepared { session, .. }
 			| Event::Started { session, .. }
 			| Event::Finished { session, .. }

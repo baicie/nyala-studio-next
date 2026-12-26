@@ -32,7 +32,7 @@ const port = Number(option('port', '9333'));
 const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
 
 const READY_MESSAGE = 'Nyala Studio Workbench is ready.';
-const CONNECTIONS_EMPTY = 'No connections yet. Right-click here to add a SQLite or PostgreSQL connection.';
+const CONNECTIONS_EMPTY = 'No connections yet. Right-click here to add a database connection.';
 const HELLO = 'Nyala: Hello Workbench';
 const MARKDOWN_HEADING = 'Nyala native smoke';
 const STATUS_ITEM = '.part.statusbar [id="workbench.contrib.nyalaStatus"]';

@@ -115,7 +115,7 @@ export class NyalaFrameDecoder {
 //#region Envelope and errors
 
 export const NYALA_PROTOCOL_MAJOR = 1;
-export const NYALA_PROTOCOL_MINOR = 2;
+export const NYALA_PROTOCOL_MINOR = 3;
 
 /** `error.data` of a failure response (README section 7); generated from `$defs/error`. */
 export type INyalaRuntimeErrorData = INyalaRuntimeErrorObjectData;

@@ -67,6 +67,19 @@ for (const entry of readdirSync('extensions', { withFileTypes: true })) {
 		assert.ok(skipBuiltinExtensions.has(id.toLowerCase()), `built-in ${id} contributes ${points.join(', ')} and must be listed in product.json skipBuiltinExtensions`);
 	}
 }
+// Nyala database connectors are local availability declarations. Executable extension entry
+// points would bypass the Rust runtime ownership and credential boundary.
+for (const driver of ['mysql', 'postgresql']) {
+	const folder = join('extensions', 'nyala-' + driver);
+	const manifest = readJson(join(folder, 'package.json'));
+	const labels = readJson(join(folder, 'package.nls.json'));
+	const id = 'nyala.' + driver;
+	assert.equal(`${manifest.publisher}.${manifest.name}`, id, 'unexpected Nyala connector identity');
+	assert.ok(!skipBuiltinExtensions.has(id), `${id} must be bundled locally`);
+	assert.ok(!manifest.main && !manifest.browser && !manifest.activationEvents && !manifest.extensionDependencies, `${id} must remain declarative`);
+	assert.ok(labels.displayName && labels.description, `${id} needs localized labels`);
+}
+
 // The extensions/ scan above cannot see extensions that a packaged build resolves from
 // product.json builtInExtensions. Apply the same chat restriction to any entry that maps to a
 // folder in this repository, and refuse chat-related entries outright.

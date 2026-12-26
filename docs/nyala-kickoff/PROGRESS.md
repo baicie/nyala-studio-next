@@ -1,5 +1,14 @@
 # Nyala Studio · 项目进度快照
 
+## 2026-12-26 · P4.1 MySQL 只读预览
+
+本机分支 `feat/mysql-readonly` 基于 `8138e04d64e`。在连接树右键或命令面板运行 `Nyala: Add MySQL Connection`。本轮先实现 N-401，未开启写事务。详见[设计及限制](../adr/0012-mysql-readonly.md)、[操作说明](docs/06-ui-ux.md#mysql-只读预览)和[真库测试矩阵](docs/15-testing-performance.md#mysql-只读预览验收)。
+
+- **PASS**　Rust 工作区 194 项，另显式运行 4 项 MySQL 8.4.13、2 项 PostgreSQL 17.10 真库测试。覆盖认证、临时 CA、权限过滤、读写权限账号下的只读保护、精确数值、超时、取消归属和会话复用。格式及 Clippy 通过。
+- **PASS**　Nyala Node 286 项、Chromium 342 项。范围类型检查、32 个变更 TS 文件的 oxlint、冒烟脚本类型及 Shell 检查、RPC 1.3 合同和生成物、产品配置通过。
+- **PASS**　macOS arm64 开发版 MySQL 桌面 15/15、PostgreSQL 桌面 17/17。分别核对双库同名表隔离和查询。独立协议检查在同一进程内同时连接 MySQL、PostgreSQL 和 SQLite，确认权限、跨代拒绝和资源释放。安装验收按实际打包提交另存。
+- **NOT RUN**　生产网络、系统钥匙串跨启动恢复、其他操作系统、MariaDB、其他 MySQL 版本与 Rust 1.82 实编。本机内存受限，类型检查覆盖 Nyala 及其依赖，未跑整仓类型检查。
+
 ## 2026-12-26 · P3 PostgreSQL 查询工具
 
 本机分支 `feat/postgresql-tools` 基于只读预览 `a6ce864ac5e`。[查询工具设计](../adr/0011-postgresql-tools.md)及[操作说明](docs/06-ui-ux.md#postgresql-只读预览)涵盖表名和字段建议、静态 EXPLAIN 与原始结果的 CSV / JSON 导出。

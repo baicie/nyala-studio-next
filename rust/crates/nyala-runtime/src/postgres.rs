@@ -6,8 +6,8 @@
 //! A PostgreSQL connection runs only on its session worker. Each user query gets
 //! an independent READ ONLY transaction and a bounded, extended-protocol portal.
 
+use crate::remote::Target;
 use std::cell::RefCell;
-use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -25,12 +25,12 @@ use crate::worker::{
 };
 
 mod metadata;
-mod policy;
+
 #[cfg(test)]
 mod tests;
 mod values;
 
-pub(crate) use policy::validate;
+pub(crate) use crate::readonly::postgres as validate;
 pub(crate) const DRIVER: &str = "postgresql";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_PLAN_BYTES: usize = 1024 * 1024;
@@ -70,92 +70,7 @@ fn pg_error(error: tokio_postgres::Error) -> RpcError {
 	RpcError::new(kind).with_sql_state(code)
 }
 
-struct Target<'a> {
-	host: &'a str,
-	port: u16,
-	database: &'a str,
-	user: &'a str,
-	password: Option<&'a str>,
-	mode: SslMode,
-}
-
-fn valid_host(host: &str) -> bool {
-	host.parse::<IpAddr>().is_ok()
-		|| (host.len() <= 253
-			&& host.split('.').all(|label| {
-				(1..=63).contains(&label.len())
-					&& !label.starts_with('-')
-					&& !label.ends_with('-')
-					&& label
-						.bytes()
-						.all(|b| b.is_ascii_alphanumeric() || b == b'-')
-			}))
-}
-
-impl<'a> Target<'a> {
-	fn parse(params: &'a Map<String, Value>, open: bool) -> Result<Self, RpcError> {
-		if params.keys().any(|k| {
-			!matches!(
-				k.as_str(),
-				"driver"
-					| "host"
-					| "port"
-					| "database"
-					| "user"
-					| "password"
-					| "sslMode"
-					| "readOnly"
-					| "profileId"
-			)
-		}) || params.get("driver").and_then(Value::as_str) != Some(DRIVER)
-			|| params.get("readOnly").and_then(Value::as_bool) != Some(true)
-			|| params
-				.get("profileId")
-				.is_some_and(|v| !open || v.as_str().is_none_or(str::is_empty))
-		{
-			return Err(invalid());
-		}
-		let host = params
-			.get("host")
-			.and_then(Value::as_str)
-			.filter(|s| valid_host(s))
-			.ok_or_else(invalid)?;
-		let mode = match params.get("sslMode").and_then(Value::as_str) {
-			Some("verify-full") => SslMode::Require,
-			Some("disable") if matches!(host, "127.0.0.1" | "::1") => SslMode::Disable,
-			_ => return Err(invalid()),
-		};
-		let port = params
-			.get("port")
-			.and_then(Value::as_u64)
-			.and_then(|n| u16::try_from(n).ok())
-			.filter(|n| *n != 0)
-			.ok_or_else(invalid)?;
-		let name = |key: &str| {
-			params
-				.get(key)
-				.and_then(Value::as_str)
-				.filter(|s| (1..=63).contains(&s.len()) && !s.chars().any(char::is_control))
-				.ok_or_else(invalid)
-		};
-		let password = params
-			.get("password")
-			.map(|v| {
-				v.as_str()
-					.filter(|s| s.len() <= 4096 && !s.contains('\0'))
-					.ok_or_else(invalid)
-			})
-			.transpose()?;
-		Ok(Self {
-			host,
-			port,
-			mode,
-			user: name("user")?,
-			database: name("database")?,
-			password,
-		})
-	}
-
+impl Target<'_> {
 	fn config(self) -> Config {
 		// No URI, environment, pgpass or default host/user resolution.
 		let mut config = Config::new();
@@ -164,7 +79,11 @@ impl<'a> Target<'a> {
 			.port(self.port)
 			.dbname(self.database)
 			.user(self.user)
-			.ssl_mode(self.mode)
+			.ssl_mode(if self.tls {
+				SslMode::Require
+			} else {
+				SslMode::Disable
+			})
 			.connect_timeout(CONNECT_TIMEOUT)
 			.options(concat!(
 				"-c default_transaction_read_only=on -c search_path=pg_catalog,public ",
@@ -194,7 +113,7 @@ impl std::fmt::Debug for Database {
 }
 
 pub(crate) fn connect(params: &Map<String, Value>, open: bool) -> Result<Database, RpcError> {
-	let config = Target::parse(params, open)?.config();
+	let config = Target::parse(params, open, DRIVER)?.config();
 	let tls = MakeTlsConnector::new(
 		native_tls::TlsConnector::new().map_err(|_| RpcError::new(ErrorKind::TlsError))?,
 	);

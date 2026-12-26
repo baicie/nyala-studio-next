@@ -1,6 +1,6 @@
-# Nyala RPC 合同 v1.2（stdio · Length-prefixed JSON）
+# Nyala RPC 合同 v1.3（stdio · Length-prefixed JSON）
 
-> 状态：**Draft for review** · 协议版本 `1.2` · 更新日期 2026-12-26
+> 状态：**Draft for review** · 协议版本 `1.3` · 更新日期 2026-12-26
 > 上位设计：[08-ipc-contract.md](../../docs/nyala-kickoff/docs/08-ipc-contract.md)、[07-sql-runtime.md](../../docs/nyala-kickoff/docs/07-sql-runtime.md)
 > 本目录是 P1 的**可执行**合同：`v1/` 下的 envelope schema、错误码表和一致性样例必须与 Rust Runtime 同步演进，不得由实现单方面漂移。
 
@@ -87,7 +87,9 @@
 - 计划请求使用 `mode="explain"`，只传原始单条只读查询。Rust 先验证权限及语句，再构造静态 JSON 计划，不允许 ANALYZE。复用执行通知、取消、超时和结果释放。计划结果以单行单列 JSON 文本返回，按不可信数据处理。
 - 导出使用已完成的 PostgreSQL 结果，绑定原会话、代际、执行和结果，游标与网格独立。首个请求 cursor 为 null，后续只回传上个响应的 nextCursor。每次 text 为非空 UTF-8 片段，最多 256 KiB。rowCount 是固定的完整行数，hasMore 为假时 nextCursor 必须为 null。使用文件适配器增量写入，数据库运行时不接收路径。取消后不再请求下一个片段，清理未完成文件并释放租约。禁止重新执行或降级为只导出缓存行。
 
-## 4. 方法目录（v1.2）
+1.3 新增独立功能位 `mysql`。未协商时拒绝 MySQL 建连。MySQL 沿用结构化的 host、port、database、user、sslMode、readOnly 和可选 password 字段。数据库名最多 64 个 BMP 字符，用户名最多 32 个 BMP 字符，密码最多 4096 个 UTF-8 字节。预览仅允许只读，默认 verify-full，仅 127.0.0.1 或 ::1 可显式选择 disable。元数据操作中 schema 对应 MySQL 数据库，按可见性返回对象。MySQL 不支持脚本、计划和完整导出，仍使用现有分页、取消和释放机制。旧驱动请求无需变更。
+
+## 4. 方法目录（v1.3）
 
 | Method | 请求参数 | 结果 | 幂等/语义 |
 |---|---|---|---|

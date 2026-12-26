@@ -31,6 +31,38 @@
 | EXPLAIN | 后续 | 必需 | 必需 |
 | 多结果集 | 后续 | 协议明确 | 驱动明确 |
 
+## MySQL 只读预览验收
+
+使用 [MySQL 8.4 临时夹具](../../../scripts/nyala/mysql-fixture.sh) 与[桌面脚本](../../../scripts/nyala/smoke-mysql.ts)，需 MySQL 8.4 完整二进制目录、OpenSSL 3 和仓库指定的 Node.js、Rust 工具链。仅操作新建的测试实例。使用独立账号和私有测试证书，不改变系统信任设置。
+
+```sh
+(
+  set -eu
+  unset DEBUG PWDEBUG
+  export MYSQL_BINDIR="$(brew --prefix mysql@8.4)/bin"
+  export OPENSSL="$(brew --prefix openssl@3)/bin/openssl"
+  run_dir="$(mktemp -d /private/tmp/nyala-my.XXXXXXXX)"
+  fixture="$run_dir/fixture"
+  echo "$run_dir"
+  scripts/nyala/mysql-fixture.sh start "$fixture"
+  trap 'scripts/nyala/mysql-fixture.sh clean "$fixture"' EXIT
+  NYALA_TEST_MYSQL_FIXTURE="$fixture" cargo test --manifest-path rust/Cargo.toml \
+    --locked -p nyala-runtime --lib live_mysql -- --ignored
+  node --experimental-strip-types scripts/nyala/smoke-mysql.ts \
+    --fixture "$fixture" --app "/Applications/Nyala Studio.app" \
+    --port 9362 --evidence "$run_dir/desktop"
+)
+```
+
+| 套件 | 验收条件 |
+|---|---|
+| RPC 与驱动 | 老客户端未协商驱动时拒绝请求，未认证或未授权时错误脱敏。验证 TLS 校验、原会话取消、超时、只读事务、错误恢复和有界分页 |
+| 真实目录 | 两个独立用户访问同名表。目录包含可见的数据库、表、视图、索引和列，未授权对象不出现。生成 SQL 的数据库和表名分别引用 |
+| 桌面查询 | 选库后手动执行，验证双标签隔离、整数及定点数精度、日期、无时区时间、翻页、取消后重查和断线后手动重新绑定 |
+| 权限与兼容 | 拒绝写入、多句脚本及未授权查询。MySQL 不能使用 PostgreSQL 专属能力。检查日志及隔离配置无测试密码，复跑 PostgreSQL 与 SQLite 兼容套件 |
+
+只归档脱敏结果。夹具、私钥、账号配置、日志与完整用户数据目录均不得上传。失败重试使用新的桌面证据目录。
+
 ## PostgreSQL 只读预览验收
 
 范围见 [ADR 0010](../../adr/0010-postgresql-readonly.md)。在 macOS 仓库根目录运行，使用仓库指定的 Node.js、pnpm 依赖和 Rust 工具链。需安装 Homebrew PostgreSQL 17、OpenSSL 3，以及包含 `nyala.postgresql` 和对应 Rust 引擎的 Nyala Studio。桌面调试端口 `9361` 需空闲，可用 `--port` 更换。

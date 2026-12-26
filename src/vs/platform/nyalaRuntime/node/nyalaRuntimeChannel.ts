@@ -16,7 +16,7 @@ import { Event } from '../../../base/common/event.js';
 import { CancellationToken } from '../../../base/common/cancellation.js';
 import { IServerChannel } from '../../../base/parts/ipc/common/ipc.js';
 import { ILogger } from '../../log/common/log.js';
-import { INyalaQueryStateChangedEvent, INyalaRuntimeCallResult, INyalaRuntimeState, NYALA_POSTGRESQL_FEATURES, NyalaRuntimeCommand, NyalaRuntimeEvent } from '../common/nyalaRuntimeIpc.js';
+import { INyalaQueryStateChangedEvent, INyalaRuntimeCallResult, INyalaRuntimeState, NYALA_QUERY_FEATURES, NyalaRuntimeCommand, NyalaRuntimeEvent } from '../common/nyalaRuntimeIpc.js';
 import { INyalaRuntimeErrorObject, NyalaRuntimeError } from '../common/nyalaRuntimeProtocol.js';
 import { asRuntimeError, cancelParams, connectionParams, describeParams, executeParams, executionRef, exportParams, fetchPageParams, listObjectsParams, NyalaRequestError, resultRef, sessionRef } from '../common/nyalaRuntimeRequest.js';
 import { NyalaRuntimeSupervisor } from './nyalaRuntimeSupervisor.js';
@@ -44,11 +44,14 @@ export function runtimeStateOf(supervisor: NyalaRuntimeSupervisor | undefined): 
 	const state = supervisor.state;
 	switch (state.type) {
 		case 'ready': {
-			const supportsPostgreSQL = NYALA_POSTGRESQL_FEATURES.every(feature => state.features.includes(feature));
+			const supportsQueries = NYALA_QUERY_FEATURES.every(feature => state.features.includes(feature));
+			const supportsPostgreSQL = supportsQueries && state.features.includes('postgresql');
+			const supportsMySQL = supportsQueries && state.features.includes('mysql');
 			return {
 				generation: state.generation,
 				status: 'ready',
 				...(supportsPostgreSQL ? { supportsPostgreSQL } : {}),
+				...(supportsMySQL ? { supportsMySQL } : {}),
 				...(supportsPostgreSQL && state.features.includes('query.explain') ? { supportsExplain: true } : {}),
 				...(supportsPostgreSQL && state.features.includes('result.export') ? { supportsResultExport: true } : {}),
 			};
@@ -120,12 +123,13 @@ export class NyalaRuntimeChannel implements IServerChannel<string> {
 			validated = validate(command as NyalaRuntimeCommand, params, generation);
 			const runtime = runtimeStateOf(supervisor);
 			const { driver, mode } = validated as { driver?: string; mode?: string };
-			if ((driver === 'postgresql' && !runtime.supportsPostgreSQL)
+			if ((driver === 'mysql' && !runtime.supportsMySQL)
+				|| (driver === 'postgresql' && !runtime.supportsPostgreSQL)
 				|| (mode === 'explain' && !runtime.supportsExplain)
 				|| (command === NyalaRuntimeCommand.ResultExport && !runtime.supportsResultExport)) {
 				throw new NyalaRuntimeError({
-					code: -32011, message: 'PostgreSQL is unavailable',
-					data: { kind: 'PROTOCOL_MISMATCH', retryable: false, safeDetail: 'This PostgreSQL capability was not negotiated for this runtime.' },
+					code: -32011, message: 'Database capability is unavailable',
+					data: { kind: 'PROTOCOL_MISMATCH', retryable: false, safeDetail: 'This database capability was not negotiated for this runtime.' },
 				});
 			}
 		} catch (error) {
@@ -224,7 +228,7 @@ function validate(command: NyalaRuntimeCommand, params: unknown, generation: num
 			case NyalaRuntimeCommand.OpenConnection: {
 				const target = connectionParams(params);
 				if (!target.readOnly) {
-					throw new NyalaRequestError('The SQLite preview only allows read-only connections');
+					throw new NyalaRequestError('The preview only allows read-only connections');
 				}
 				return target;
 			}

@@ -39,8 +39,7 @@ export const enum NyalaRuntimeCommand {
 	ResultExport = 'result.export',
 }
 
-export const NYALA_POSTGRESQL_FEATURES: readonly string[] = [
-	'postgresql',
+export const NYALA_QUERY_FEATURES: readonly string[] = [
 	'metadata.listObjects',
 	'query.execute',
 	'query.cancel',
@@ -56,7 +55,9 @@ export const NYALA_POSTGRESQL_FEATURES: readonly string[] = [
  */
 export const NYALA_RUNTIME_FEATURES: readonly string[] = [
 	'sqlite',
-	...NYALA_POSTGRESQL_FEATURES,
+	'postgresql',
+	'mysql',
+	...NYALA_QUERY_FEATURES,
 	'query.explain',
 	'result.export',
 ];
@@ -93,6 +94,7 @@ export interface INyalaQueryStateChangedEvent {
 export interface INyalaRuntimeState {
 	/** Only advertised after the driver and all required query features are negotiated. */
 	readonly supportsPostgreSQL?: boolean;
+	readonly supportsMySQL?: boolean;
 	readonly supportsExplain?: boolean;
 	readonly supportsResultExport?: boolean;
 	readonly generation: number;

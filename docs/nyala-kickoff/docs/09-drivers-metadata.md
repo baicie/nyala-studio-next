@@ -41,10 +41,16 @@ DriverCapabilities
 
 ## MySQL
 
-- 不同 Server 版本/MariaDB 差异需要显式处理，不自动宣称完全兼容。
-- `INFORMATION_SCHEMA` + `SHOW`/`EXPLAIN`；时区、CHARSET、Collation、DECIMAL、UNSIGNED BIGINT 特别测试。
-- `cancel` 能力根据驱动/服务器协议区分；如需 terminate connection，必须提示事务/会话影响。
-- 连接池默认隔离 Session Variables；不允许事务查询漂移至其他连接。
+[MySQL 8.4 只读预览](../../adr/0012-mysql-readonly.md)以 macOS arm64 为本轮验收平台。
+
+| 能力 | 预览行为 |
+|---|---|
+| 认证和 TLS | 结构化 TCP 参数，默认校验证书与主机名。控制连接使用同一账号，需允许两个并发连接 |
+| 元数据 | 数据库、表、视图、表范围索引、列类型、可空及主键标记。默认库优先，按权限分页 |
+| 执行 | 单条只读查询，支持当前语句及选区。拒绝脚本、写入、手动事务和可执行注释 |
+| 结果 | 有界缓冲、句柄分页、缓存内选择与复制。保留 BIGINT、UNSIGNED BIGINT 和 DECIMAL 精度 |
+| 取消 | 向同实例的目标语句请求取消，确认回滚后可复用。无法确认时连接失效，需手动重连 |
+| 暂未覆盖 | MySQL 其他版本、MariaDB、完整导出、计划、元数据补全、SSH 隧道和代理池 |
 
 ## 元数据缓存
 
