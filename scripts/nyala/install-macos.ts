@@ -20,14 +20,14 @@ const build = join(root, '.build');
 const receipt = join(build, 'nyala-macos.json');
 const applications = '/Applications';
 const usage = `Usage: scripts/nyala/install-macos.sh [operation] [--no-open]
-  (default)       Build, verify, install and run an isolated SQLite desktop smoke test
-  --build-only    Build and verify a local arm64 preview without installing
-  --install-only  Install the verified build for the current Git commit
-  --status        Show installed and previous versions and pending recovery
-  --rollback      Reinstall the previous copy and keep the current one as backup
-  --recover       Resume an interrupted operation without starting the app
-  --uninstall --confirm   Move the app and its backup to Trash, keeping user data
-  --no-open       Skip opening the normal window after install or rollback
+	(default)       Build, verify, install and run an isolated SQLite desktop smoke test
+	--build-only    Build and verify a local arm64 preview without installing
+	--install-only  Install the verified build for the current Git commit
+	--status        Show installed and previous versions and pending recovery
+	--rollback      Reinstall the previous copy and keep the current one as backup
+	--recover       Resume an interrupted operation without starting the app
+	--uninstall --confirm   Move the app and its backup to Trash, keeping user data
+	--no-open       Skip opening the normal window after install or rollback
 Quit Nyala Studio before replacement or removal. Never run this installer with sudo.`;
 
 export function parseOptions(args: string[]) {

@@ -53,7 +53,7 @@ function packageWindows(commit: string): void {
 	run(join(root, 'node_modules/innosetup/bin/ISCC.exe'), [
 		'/Qp', '/O' + output, '/DSourceRoot=' + packageRoot, '/DVersion=' + bundle.version,
 		'/DUserAppId=' + product.win32x64UserAppId, '/DMutex=' + product.win32MutexName,
-		'/DModelId=' + product.win32AppUserModelId, join(import.meta.dirname, 'windows-user.iss')
+		'/DModelId=' + product.win32AppUserModelId, join(root, 'build', 'win32', 'nyala-studio.iss')
 	]);
 	assert.equal(head(), commit, 'Source commit changed while packaging.');
 	writeReceipt(receipt, setup, bundle);
