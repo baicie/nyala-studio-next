@@ -56,7 +56,8 @@
 - [x] **P4.1** 接入 MySQL 8.4 只读预览，在本机验证连接、元数据、执行和取消。
 - [x] **P4.1 扩展** 在 MySQL 真库验证[表名与字段补全、静态计划、完整 CSV 和 JSON 导出](../../adr/0013-mysql-query-tools.md)。
 - [x] **N-402 只读事务。** 绑定原查询标签与会话，验证提交、回滚、读取断线及提交回执丢失后无重放。
-- [ ] **P4 后续** 验证查询历史隐私选项和单平台升级回滚。
+- [x] **N-403 本地查询历史。** 验证检索、收藏、删除、隐私设置、关闭与清空。
+- [ ] **P4 后续** 验证单平台安装升级和失败回滚。
 - [ ] **P5 可选** 用真实慢 SQL 复查索引建议的依据。由 Codex 调用 Nyala 的本地 MCP 工具，验证越权请求被拒绝，生成草稿不执行。
 - [ ] **P6** 完成 macOS、Windows 安装升级回滚、上游同步回归、安全与许可审查、签名和发行文档。此项不依赖 P5。
 
@@ -133,7 +134,7 @@
 |---|---|---|---|---|
 | N-401 | P0 | N-301 | MySQL Preview Driver | 本机只读预览及查询工具，见[驱动能力](09-drivers-metadata.md#mysql)及[测试矩阵](15-testing-performance.md#mysql-只读预览验收) |
 | N-402 | P0 | N-108 | Transaction ownership & uncertain state | [本机只读预览](../../adr/0014-transaction-ownership.md)已验证三驱动事务归属，MySQL 和 PostgreSQL 丢失 COMMIT 回执后显示未知并阻止重放 |
-| N-403 | P0 | N-206 | Query History/privacy settings | 删除与不保存模式测试 |
+| N-403 | P0 | N-206 | Query History/privacy settings | [本地预览](../../adr/0015-query-history.md)覆盖历史检索、脱敏、收藏、删除、不保存与清空 |
 | N-404 | P0 | N-004,N-207 | Installer/Update/signing audit | 单平台完整 Install/Uninstall |
 | N-405 | P1 | N-404 | Windows/macOS native packaging | [macOS arm64 本地试用](../../adr/0009-sqlite-preview.md)包含 Rust release 引擎、签名检查和安装后查询冒烟。Windows、双平台 CI 产物与正式签名仍待交付 |
 | N-406 | P1 | N-405 | Upstream bump rehearsal | 冲突/工时/回归报告 |

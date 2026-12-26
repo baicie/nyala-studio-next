@@ -46,6 +46,10 @@ Untrusted SQL text / result cells / extension messages
 
 Schema 名称、表结构、SQL 文本、连接历史、导出 CSV、执行计划、截图都可能构成敏感数据。`AI Context Builder` 必须最小化提取、显式授权，第三方模型不在 MVP 默认链路里。
 
+### 本地查询历史
+
+[历史记录](../../adr/0015-query-history.md)默认关闭，仅从本机用户设置授权。只记录执行信息或额外保存已脱敏的查询结构。普通对象名仍可能敏感，处理机密数据时请选择关闭或仅保存执行信息。清理当前工作区的历史不会清除已保存的文件、草稿、其他工作区或系统备份。
+
 ## 发行/更新安全
 
 - Electron/Node/Rust 依赖漏洞扫描、签名/Hash、受控更新通道。

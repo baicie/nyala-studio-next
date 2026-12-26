@@ -70,6 +70,12 @@ Status Bar: Active Profile/DB/Schema · READ ONLY · Query State · Elapsed
 
 读取中断时，先从连接树重新连接，再用 **Nyala: Change Query Connection** 选择新会话。若提示提交或回滚结果未知，先核实数据库状态，使用 **Nyala: Acknowledge Transaction Outcome** 确认已知悉，再重连并重新绑定。确认提示不会重发请求。详见 [ADR 0014](../../adr/0014-transaction-ownership.md)。
 
+### 查询历史
+
+- 使用查询编辑器标题栏的历史按钮或 **Nyala: Query History**。首次打开显示关闭状态。回车可配置保存范围。已开启时，可按连接名、驱动、日期、状态、指纹或脱敏 SQL 搜索。使用星标收藏、筛选，使用删除按钮移除单条记录。回车仅查看详情，查询不会重跑。
+- **Nyala: Query History Privacy** 提供 Off、Metadata Only 和 Redacted SQL。选择后先确认隐私提示。降级到 Metadata Only 会移除旧 SQL 结构与指纹。关闭会清空当前工作区历史。
+- **Nyala: Clear Query History** 清空当前工作区的历史及收藏，保留记录模式。取消确认不会改变记录。存储范围及上限见 [ADR 0015](../../adr/0015-query-history.md)。
+
 ## Results
 
 - 底部面板默认只固定 `SQL Results` 和 `Output`，前者排第一。用户可通过原生右键菜单恢复其他面板。升级保留手动调整的顺序和窗口布局。

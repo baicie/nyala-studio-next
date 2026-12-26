@@ -41,6 +41,8 @@ import { NyalaQueryCompletionProvider } from '../common/nyalaQueryCompletion.js'
 import { INyalaQueryContextService } from '../common/nyalaQueryContext.js';
 import { NyalaQueryContextService } from '../common/nyalaQueryContextService.js';
 import { INyalaQueryDocumentService, NyalaQueryDocumentService } from '../common/nyalaQueryDocumentService.js';
+import { INyalaQueryExecutionService } from '../common/nyalaQueryExecutionService.js';
+import { INyalaQueryHistoryService, NyalaQueryHistoryService } from '../common/nyalaQueryHistory.js';
 import { NyalaQueryEditorInput } from '../common/nyalaQueryEditorInput.js';
 import { NYALA_QUERY_LANGUAGE_ID, NYALA_QUERY_SCHEME, nyalaQueryResource, queryIdOf } from '../common/nyalaQueryResource.js';
 import { NyalaQueryEditorPane } from './nyalaQueryEditorPane.js';
@@ -48,12 +50,27 @@ import { NyalaWorkspaceConnections } from './nyalaWorkspaceConnections.js';
 // The execution commands register themselves; this import keeps them in the same contribution.
 import './nyalaQueryDrafts.contribution.js';
 import './nyalaQueryExecution.contribution.js';
+import './nyalaQueryHistory.contribution.js';
 import './nyalaQuerySmoke.contribution.js';
 import './nyalaResults.contribution.js';
 
 export const NYALA_NEW_QUERY_COMMAND_ID = 'nyala.query.new';
 export const NYALA_CHANGE_CONNECTION_COMMAND_ID = 'nyala.query.changeConnection';
 
+class NyalaHistoryRecorder extends Disposable implements IWorkbenchContribution {
+	static readonly ID = 'workbench.contrib.nyala.queryHistory';
+
+	constructor(
+		@INyalaQueryExecutionService executions: INyalaQueryExecutionService,
+		@INyalaQueryHistoryService history: INyalaQueryHistoryService,
+	) {
+		super();
+		this._register(executions.onDidChangeExecution(record => history.record(record)));
+	}
+}
+
+registerSingleton(INyalaQueryHistoryService, NyalaQueryHistoryService, InstantiationType.Eager);
+registerWorkbenchContribution2(NyalaHistoryRecorder.ID, NyalaHistoryRecorder, WorkbenchPhase.BlockRestore);
 registerSingleton(INyalaQueryContextService, NyalaQueryContextService, InstantiationType.Delayed);
 registerSingleton(INyalaQueryDocumentService, NyalaQueryDocumentService, InstantiationType.Delayed);
 registerWorkbenchContribution2(NyalaWorkspaceConnections.ID, NyalaWorkspaceConnections, WorkbenchPhase.AfterRestored);

@@ -290,6 +290,7 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 
 		const snapshot: INyalaExecutionSnapshot = {
 			queryId,
+			driver: binding.driver ?? 'sqlite',
 			profileId: binding.profileId,
 			profileName: binding.profileName,
 			sessionId: binding.sessionId,

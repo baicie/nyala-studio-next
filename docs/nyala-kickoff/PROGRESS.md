@@ -1,5 +1,14 @@
 # Nyala Studio · 项目进度快照
 
+## 2026-12-26 · P4.2 N-403 本机查询历史
+
+[ADR 0015](../adr/0015-query-history.md) 和[测试矩阵](docs/15-testing-performance.md#查询历史与隐私)。支持连接、日期、状态、脱敏结构与指纹检索，收藏、单条删除、关闭和清空。默认关闭。仅本机用户可以选择记录执行信息或脱敏结构，不保存原始 SQL 和结果。
+
+- **PASS**　Nyala Node 328 项、Chromium 388 项。类型检查覆盖 3,414 个相关文件，12 个 TS 文件的 oxlint、桌面脚本类型检查、ShellCheck、RPC 1.5 及生成物、产品配置通过。
+- **PASS**　Rust 工作区 205 项，显式运行 16 项真库测试。格式、Clippy、调试及发布构建与新旧协议混合会话通过。
+- **PASS**　macOS arm64 开发版 SQLite 36/36，MySQL 8.4.13 与 PostgreSQL 17.10 各 25/25。检查隐私选项、重载不重放、历史检索、清除和事务故障恢复。安装版及完整进程重启证据按打包提交另存。
+- **NOT RUN**　8 GB 本机未执行整仓类型检查。未验证其他系统、生产网络或物理介质擦除。
+
 ## 2026-12-26 · P4.2 N-402 手动只读事务
 
 [ADR 0014](../adr/0014-transaction-ownership.md) 和[测试矩阵](docs/15-testing-performance.md#只读事务与断线恢复)。SQLite、PostgreSQL 和 MySQL 的事务绑定原查询标签和物理连接。执行失败或取消后只允许回滚。失联后隔离会话，结果未知时要核实并确认，重连不重发命令。

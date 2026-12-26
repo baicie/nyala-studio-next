@@ -9,7 +9,7 @@
 | Nyala ConnectionProfile | `IStorageService` 的 PROFILE / MACHINE | 只含端点和标签，凭据单独保存 |
 | Password/Token/Private Key | OS Keychain / Credential Manager 等 | 不保存在普通 SQLite/JSON |
 | SQL Draft | 带版本的本地草稿存储 | 可含敏感查询，应允许关闭保存/清空 |
-| Query History | 本地受控 History Store | 默认不保存结果行，支持关闭与清除 |
+| Query History | IStorageService 的 WORKSPACE / MACHINE | 默认关闭，支持执行信息或脱敏结构，不保存结果行 |
 | Result Cache | 内存 LRU/临时加密文件（未来） | TTL/Size/明确删除 |
 | 实验/执行计划报告 | 用户指定的工作区文件 | 明确导出，隐私提示 |
 
@@ -39,13 +39,13 @@
 - 文件仅含 `schemaVersion: 1`、`queryId`、`documentVersion` 和 `text`。停止输入 750 毫秒后写入，本机磁盘使用原子替换。退出前等候待写内容。异常退出只能恢复最后一次写入成功的版本。
 - 恢复时校验文件名、查询 ID、格式及版本，跳过符号链接，遇到损坏或未知版本时提示并保留原文件。草稿文件只恢复正文，不记录绑定、结果或事务。工作区另外恢复之前打开的标签绑定，不会自动执行。空窗口的原生备份只含[窗口标记](../../adr/0007-n202-query-editor-context.md)。
 - 保存为文件、清空正文或关闭最后一个引用后删除对应草稿。命令 `Nyala: Clear Local SQL Drafts` 取消定时写入，等正在写入的操作结束后清除当前工作区目录。再次编辑才会生成新草稿。关闭设置清除打开的工作区草稿，其他工作区可单独清空。
-- 已关联 `.sql` 文件的修改仍由显式保存流程处理。查询历史中的 `Interrupted`/`Unknown` 状态留到历史功能实现。
+- 已关联 `.sql` 文件的修改仍由显式保存流程处理。历史状态与草稿恢复相互独立。
 
 ## History
 
-- 可按 Profile、日期、SQL 指纹查询；支持收藏、清理与关闭历史记录。
-- 默认不保存参数秘密、数据结果；SQL 文本可能含敏感字面量，提供 redact/opt-out，并在第一次启用时说明。
-- 生命周期、磁盘配额、失效数据迁移都是必需字段。
+[ADR 0015](../../adr/0015-query-history.md) 对应本机工作区键 `nyala.query.history.v1`。机器设置 `nyala.query.historyMode` 默认 `off`。启用 `metadata` 后保存执行时间、耗时、连接配置 ID、驱动、执行方式、状态和收藏标记。选择 `redacted` 可附加脱敏的 SQL 结构及指纹，普通未加引号的对象名可见。连接显示名根据现有配置解析。结果、错误内容、密码、会话和事务 ID 均不写入历史。
+
+版本 1 校验结构、类型、时间和指纹。按 30 天、500 条和 1 MiB 总预算清理，收藏不例外。重载时未完成的记录标为 Interrupted，结果未知保留 Unknown。删除、清空或关闭后的迟到回执不能重建条目。降级到仅执行信息时清除 SQL 结构和指纹。工作区存储只做逻辑删除，未打开的工作区在下次加载时按当时设置处理。
 
 ## 迁移
 

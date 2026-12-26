@@ -455,7 +455,8 @@ export function networkSmoke(driver: 'PostgreSQL' | 'MySQL', entry: string) {
 	const mysql = driver === 'MySQL';
 	const kind = mysql ? 'mysql' : 'pg';
 	const { values } = parseArgs({ options: {
-		transactions: { type: 'boolean' }, fixture: { type: 'string' }, app: { type: 'string' }, port: { type: 'string' }, evidence: { type: 'string' }
+		transactions: { type: 'boolean' }, history: { type: 'boolean' },
+		fixture: { type: 'string' }, app: { type: 'string' }, port: { type: 'string' }, evidence: { type: 'string' }
 	} });
 	check(values.fixture, `Supply --fixture <directory created by ${kind}-fixture.sh>`);
 	check(!process.env['DEBUG'] && !process.env['PWDEBUG'], 'Disable debug tracing before running a password smoke');
@@ -490,6 +491,7 @@ export function networkSmoke(driver: 'PostgreSQL' | 'MySQL', entry: string) {
 	}
 
 	const credentials = { a: password('a'), b: password('b'), invalid: randomBytes(24).toString('hex') };
+	const historyLiterals: string[] = [];
 	const steps: { name: string; result: 'PASS' | 'FAIL'; detail?: string }[] = [];
 
 	async function step<T>(name: string, fn: () => Promise<T>): Promise<T> {
@@ -568,6 +570,9 @@ export function networkSmoke(driver: 'PostgreSQL' | 'MySQL', entry: string) {
 			const observations = JSON.stringify([await connections(), await contexts(), await api(page, 'executions'), await texts(page, TREE_ROW)]);
 			check(!Object.values(credentials).some(value => observations.includes(value)), 'Credential exposed in the tree or test snapshots');
 		});
+		if (values.history) {
+			await exerciseHistory(page, a, b);
+		}
 		await step('Close both isolated test tabs without saving', async () => {
 			const tabs = page.locator('.part.editor .tab');
 			for (const remaining of [1, 0]) {
@@ -579,6 +584,84 @@ export function networkSmoke(driver: 'PostgreSQL' | 'MySQL', entry: string) {
 				}
 				await until('closed SQL tab', async () => (await tabs.count()) === remaining, 5_000);
 			}
+		});
+	}
+
+	async function exerciseHistory(page: Page, a: ISmokeConnection, b: ISmokeConnection): Promise<void> {
+		const input = page.locator(QUICK_INPUT);
+		const dialog = page.locator('.monaco-dialog-box');
+		const confirm = async (button: RegExp) => {
+			await dialog.locator('.monaco-button').filter({ hasText: button }).click({ timeout: 5_000 });
+			await dialog.waitFor({ state: 'hidden', timeout: 5_000 });
+		};
+		const openHistory = async (mode: 'Off' | 'Redacted SQL') => {
+			await runCommand(page, 'Nyala: Query History');
+			await page.locator('.quick-input-widget .quick-input-title').filter({ hasText: 'Query History · ' + mode }).waitFor({ timeout: 5_000 });
+		};
+		const expectEmpty = async (mode: 'Off' | 'Redacted SQL', message: string) => {
+			await openHistory(mode);
+			await until('empty history', async () => isDeepStrictEqual(await texts(page, ROW_LABEL), [message]), 5_000);
+			await page.keyboard.press('Escape');
+			await input.waitFor({ state: 'hidden', timeout: 5_000 });
+		};
+		const probes = [
+			{ connection: a, suffix: 'a', title: /^source_marker$/ },
+			{ connection: b, suffix: 'b', title: /^Query 1$/ }
+		];
+		const requests = async () => (await api<ISmokeExecution[]>(page, 'executions')).map(e => e.requestId);
+		const before = await step('Confirm history starts off and opt into redacted SQL for both profiles', async () => {
+			await expectEmpty('Off', 'Query history is off');
+			await runCommand(page, 'Nyala: Query History Privacy');
+			await pick(page, 'Redacted SQL');
+			await confirm(/^Save Redacted SQL$/);
+			await expectEmpty('Redacted SQL', 'No queries recorded');
+			const contexts = await api<ISmokeContext[]>(page, 'contexts');
+			for (const { connection, suffix, title } of probes) {
+				const tab = contexts.find(c => c.profileId === connection.profileId && c.canExecute);
+				check(tab, 'Missing original query tab for history');
+				await page.locator('.part.editor .tab .label-name').filter({ hasText: title }).click();
+				const alias = `history_${suffix}_label`;
+				// Synthetic literals only. Never submit a fixture credential as SQL.
+				const literal = randomBytes(24).toString('hex');
+				historyLiterals.push(literal);
+				try {
+					await execute(page, tab, `SELECT label AS ${alias}, '${literal}' AS sample FROM source_marker;`);
+					await expectResult(page, alias, suffix.toUpperCase());
+					check((await texts(page, '.nyala-results-cell'))[1] === literal, 'Missing synthetic literal in the result');
+				} finally {
+					await replaceEditorText(page, 'SELECT label FROM source_marker;');
+				}
+			}
+			return requests();
+		});
+		await step('Filter redacted SQL by database and inspect both entries without replay', async () => {
+			for (const { connection, suffix } of probes) {
+				await openHistory('Redacted SQL');
+				await until('two history entries', async () => (await texts(page, ROW_LABEL)).length === 2, 5_000);
+				await input.fill('nyala_reader_' + suffix);
+				const label = `${driver} · ${connection.displayName}`;
+				await until('only the matching profile', async () => isDeepStrictEqual(await texts(page, ROW_LABEL), [label]), 5_000);
+				const checkEntry = (text: string) => {
+					check(text.includes(label) && text.includes('Completed'), 'Incorrect history profile or state');
+					check(text.includes(`history_${suffix}_label, ? AS sample`), 'Incorrect redacted SQL for this profile');
+					check(!text.includes(suffix === 'a' ? 'history_b_label' : 'history_a_label'), 'History mixed two databases');
+					check(!historyLiterals.some(value => text.includes(value)), 'History exposed a SQL literal');
+				};
+				checkEntry((await texts(page, QUICK_INPUT_ROW))[0]);
+				await pick(page, label);
+				await dialog.filter({ hasText: 'Query Details' }).waitFor({ timeout: 5_000 });
+				const detail = await dialog.textContent() ?? '';
+				checkEntry(detail);
+				check(/\b[a-f0-9]{40}\b/.test(detail), 'Missing SQL fingerprint in query details');
+				await confirm(/^Close$/);
+			}
+			check(isDeepStrictEqual(await requests(), before), 'Opening history replayed SQL');
+		});
+		await step('Clear history for both profiles and retain the chosen privacy mode', async () => {
+			await runCommand(page, 'Nyala: Clear Query History');
+			await confirm(/^Clear History$/);
+			await expectEmpty('Redacted SQL', 'No queries recorded');
+			check(isDeepStrictEqual(await requests(), before), 'Clearing history replayed SQL');
 		});
 	}
 
@@ -691,12 +774,12 @@ export function networkSmoke(driver: 'PostgreSQL' | 'MySQL', entry: string) {
 	}
 
 	async function scan(): Promise<void> {
-		const needles = Object.values(credentials).flatMap(text => [Buffer.from(text), Buffer.from(text, 'utf16le')]);
+		const needles = [...Object.values(credentials), ...historyLiterals].flatMap(text => [Buffer.from(text), Buffer.from(text, 'utf16le')]);
 		const files = readdirSync(evidenceDir, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile());
 		check(files.some(f => f.name === 'renderer.log'), 'Missing renderer logs');
 		for (const file of files) {
 			const contents = readFileSync(join(file.parentPath, file.name));
-			check(!needles.some(n => contents.includes(n)), 'Test credential leaked to the isolated workbench profile or logs');
+			check(!needles.some(n => contents.includes(n)), 'Test credential or SQL literal leaked to the isolated workbench profile or logs');
 		}
 	}
 
@@ -713,7 +796,7 @@ export function networkSmoke(driver: 'PostgreSQL' | 'MySQL', entry: string) {
 			fault?.close();
 		}
 		try {
-			await step('Scan logs and profile files for plaintext fixture credentials', scan);
+			await step(values.history ? 'Scan logs and profile files for credentials and SQL literals' : 'Scan logs and profile files for plaintext fixture credentials', scan);
 		} catch {
 			failed = true;
 		}

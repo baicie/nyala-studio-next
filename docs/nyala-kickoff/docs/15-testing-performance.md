@@ -32,6 +32,18 @@
 | CSV / JSON 完整结果导出 | 后续 | 必需 | 必需 |
 | 多结果集 | 后续 | 协议明确 | 驱动明确 |
 
+## 查询历史与隐私
+
+对应 [N-403](../../adr/0015-query-history.md)。沿用下方的隔离网络库命令，开启 `--history`。SQLite 使用 `node --experimental-strip-types scripts/nyala/smoke-sqlite.ts --transactions --history --app "/Applications/Nyala Studio.app"`。所有数据均为测试生成。不要把真实凭据作为 SQL 探针。
+
+| 范围 | 验收条件 |
+|---|---|
+| Node | 三方言字符串、数字、绑定变量、注释及模糊输入脱敏。执行去重、迟到通知、Unknown 和 Interrupted、版本校验、外部清除、过期、条数及字节限额 |
+| Chromium | 仅本地用户授权，首次确认可取消。检索日期、指纹、连接，收藏与单条删除，关闭详情时清理。切换到仅执行信息及关闭时不残留原预览 |
+| SQLite 桌面 | 默认关闭，按结构、指纹与日期筛选，验证收藏、删除、取消清空、重载不执行、降级清除文本、清空后仍可记录、关闭后重载不回填 |
+| PostgreSQL 和 MySQL | 每个驱动用 A、B 两个同名表分别执行含测试字面量的查询。验证按连接筛选、结构与详情、清空且保持设置，核对请求身份与日志、配置文件 |
+| 真实进程重启 | 隔离的同一工作区连续启动三次，不使用扩展测试的内存存储。每次退出后只读核对本地历史键，首轮仅见脱敏结构，关闭后键消失，再次开启无旧条目，无自动执行 |
+
 ## 只读事务与断线恢复
 
 [N-402](../../adr/0014-transaction-ownership.md) 先运行 Rust 工作区、Nyala Node 与 Chromium 套件。下方两组网络库命令已开启 `--transactions`。SQLite 使用 `node --experimental-strip-types scripts/nyala/smoke-sqlite.ts --transactions --app "/Applications/Nyala Studio.app"`。开发版省略 `--app`，设置 NYALA_RUNTIME_PATH 指向对应的调试引擎。每次使用新证据目录。故障注入仅用于临时回环夹具，不可指向用户连接。
@@ -62,7 +74,7 @@
   NYALA_TEST_MYSQL_FIXTURE="$fixture" cargo test --manifest-path rust/Cargo.toml \
     --locked -p nyala-runtime --lib live_mysql -- --ignored
   node --experimental-strip-types scripts/nyala/smoke-mysql.ts \
-    --transactions --fixture "$fixture" --app "/Applications/Nyala Studio.app" \
+    --transactions --history --fixture "$fixture" --app "/Applications/Nyala Studio.app" \
     --port 9362 --evidence "$run_dir/desktop"
 )
 ```
@@ -97,7 +109,7 @@
   NYALA_TEST_PG_FIXTURE="$fixture" cargo test --manifest-path rust/Cargo.toml \
     --locked -p nyala-runtime --lib live_postgres -- --ignored
   node --experimental-strip-types scripts/nyala/smoke-postgres.ts \
-    --transactions --fixture "$fixture" --app "/Applications/Nyala Studio.app" \
+    --transactions --history --fixture "$fixture" --app "/Applications/Nyala Studio.app" \
     --port 9361 --evidence "$run_dir/desktop"
 )
 ```
