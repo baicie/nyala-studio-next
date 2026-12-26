@@ -489,7 +489,10 @@ async fn cancel(
 		.execute(format!("KILL QUERY {id}").as_str())
 		.await
 		.map_err(|_| lost())?;
-	control.execute("ROLLBACK").await.map_err(|_| lost())?;
+	control
+		.execute("ROLLBACK AND NO CHAIN NO RELEASE")
+		.await
+		.map_err(|_| lost())?;
 	Ok(())
 }
 
@@ -520,7 +523,9 @@ async fn transaction(
 	let result = collect(data, sql, running, interrupted, mode == Mode::Explain).await;
 	running.set(false);
 	if mode != Mode::Manual {
-		data.execute("ROLLBACK").await.map_err(|_| lost())?;
+		data.execute("ROLLBACK AND NO CHAIN NO RELEASE")
+			.await
+			.map_err(|_| lost())?;
 	}
 	result
 }
