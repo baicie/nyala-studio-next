@@ -1,5 +1,67 @@
 # Nyala Studio · 项目进度快照
 
+## 2026-12-26 · P4.2 N-403 本机查询历史
+
+[ADR 0015](../adr/0015-query-history.md) 和[测试矩阵](docs/15-testing-performance.md#查询历史与隐私)。支持连接、日期、状态、脱敏结构与指纹检索，收藏、单条删除、关闭和清空。默认关闭。仅本机用户可以选择记录执行信息或脱敏结构，不保存原始 SQL 和结果。
+
+- **PASS**　Nyala Node 328 项、Chromium 388 项。类型检查覆盖 3,414 个相关文件，12 个 TS 文件的 oxlint、桌面脚本类型检查、ShellCheck、RPC 1.5 及生成物、产品配置通过。
+- **PASS**　Rust 工作区 205 项，显式运行 16 项真库测试。格式、Clippy、调试及发布构建与新旧协议混合会话通过。
+- **PASS**　macOS arm64 开发版 SQLite 36/36，MySQL 8.4.13 与 PostgreSQL 17.10 各 25/25。检查隐私选项、重载不重放、历史检索、清除和事务故障恢复。安装版及完整进程重启证据按打包提交另存。
+- **NOT RUN**　8 GB 本机未执行整仓类型检查。未验证其他系统、生产网络或物理介质擦除。
+
+## 2026-12-26 · P4.2 N-402 手动只读事务
+
+[ADR 0014](../adr/0014-transaction-ownership.md) 和[测试矩阵](docs/15-testing-performance.md#只读事务与断线恢复)。SQLite、PostgreSQL 和 MySQL 的事务绑定原查询标签和物理连接。执行失败或取消后只允许回滚。失联后隔离会话，结果未知时要核实并确认，重连不重发命令。
+
+- **PASS**　Rust 工作区 205 项，另显式运行 MySQL 8.4.13 与 PostgreSQL 17.10 真库测试共 16 项。格式、Clippy、调试与发布构建、三库并行事务和旧客户端兼容性通过。
+- **PASS**　Nyala Node 308 项、Chromium 362 项。相关类型检查、33 个 TS 文件的 oxlint、桌面脚本类型检查、ShellCheck、RPC 1.5 合同及生成物、产品配置通过。
+- **PASS**　macOS arm64 开发版 SQLite 32/32，两个网络驱动各 22/22。PostgreSQL 一轮取消确认超时，脚本改为先等待本次查询进入运行态，并增加事务内取消后回滚检查。两种网络库均实测读取断线和丢失服务端 COMMIT 成功回执。安装版证据按打包提交另存。
+- **NOT RUN**　受本机内存限制未跑整仓类型检查。其他平台、生产网络和写事务不在本轮验收范围。
+
+## 2026-12-26 · P4.1 MySQL 查询工具
+
+本机分支 `feat/mysql-tools` 基于 `61c6e2c9ccc`。本轮扩展 N-401，事务和历史另行验收。使用 [MySQL 查询工具](../adr/0013-mysql-query-tools.md) 时，可在表名前缀或别名点号后触发建议，运行 `Nyala: Explain Query` 查看估算计划，执行普通查询后导出 CSV 或 JSON。详见[操作说明](docs/06-ui-ux.md#mysql-只读预览)和[测试矩阵](docs/15-testing-performance.md#mysql-只读预览验收)。
+
+- **PASS**　Rust 工作区 195 项，另显式运行 7 项 MySQL 8.4.13 与 2 项 PostgreSQL 17.10 真库测试。覆盖协议协商、计划布局及大小上限、只读拒绝、取消、游标隔离和释放。格式与 Clippy 通过。
+- **PASS**　Nyala Node 294 项、Chromium 351 项。相关类型检查、19 个 TS 文件的 oxlint、桌面脚本类型检查、ShellCheck、RPC 1.4 合同及生成物、产品配置通过。
+- **PASS**　macOS arm64 开发版 MySQL 和 PostgreSQL 桌面各 17/17。核对双库补全隔离、静态计划、两种格式各 4,501 行导出与原执行身份。安装版证据按打包提交另存。
+- **NOT RUN**　受本机内存限制未跑整仓类型检查。未验证其他平台、生产网络、系统钥匙串跨启动恢复、其他 MySQL 版本或 MariaDB。
+
+## 2026-12-26 · P4.1 MySQL 只读预览
+
+本机分支 `feat/mysql-readonly` 基于 `8138e04d64e`。在连接树右键或命令面板运行 `Nyala: Add MySQL Connection`。本轮先实现 N-401，未开启写事务。详见[设计及限制](../adr/0012-mysql-readonly.md)、[操作说明](docs/06-ui-ux.md#mysql-只读预览)和[真库测试矩阵](docs/15-testing-performance.md#mysql-只读预览验收)。
+
+- **PASS**　Rust 工作区 194 项，另显式运行 4 项 MySQL 8.4.13、2 项 PostgreSQL 17.10 真库测试。覆盖认证、临时 CA、权限过滤、读写权限账号下的只读保护、精确数值、超时、取消归属和会话复用。格式及 Clippy 通过。
+- **PASS**　Nyala Node 286 项、Chromium 342 项。范围类型检查、32 个变更 TS 文件的 oxlint、冒烟脚本类型及 Shell 检查、RPC 1.3 合同和生成物、产品配置通过。
+- **PASS**　macOS arm64 开发版 MySQL 桌面 15/15、PostgreSQL 桌面 17/17。分别核对双库同名表隔离和查询。独立协议检查在同一进程内同时连接 MySQL、PostgreSQL 和 SQLite，确认权限、跨代拒绝和资源释放。安装验收按实际打包提交另存。
+- **NOT RUN**　生产网络、系统钥匙串跨启动恢复、其他操作系统、MariaDB、其他 MySQL 版本与 Rust 1.82 实编。本机内存受限，类型检查覆盖 Nyala 及其依赖，未跑整仓类型检查。
+
+## 2026-12-26 · P3 PostgreSQL 查询工具
+
+本机分支 `feat/postgresql-tools` 基于只读预览 `a6ce864ac5e`。[查询工具设计](../adr/0011-postgresql-tools.md)及[操作说明](docs/06-ui-ux.md#postgresql-只读预览)涵盖表名和字段建议、静态 EXPLAIN 与原始结果的 CSV / JSON 导出。
+
+- **PASS**　Rust 工作区 192 项，另显式运行两个 PostgreSQL 17.10 真库测试。格式与 Clippy 检查通过。
+- **PASS**　Nyala Node 277 项、Chromium 332 项，含过期、取消、失败清理和切库竞争。Nyala 范围类型检查、变更 TS 的 oxlint、脚本类型及 Shell 检查、RPC 1.2 合同与生成物、产品配置通过。
+- **PASS**　macOS arm64 开发版真库桌面 17/17。两库同名表的建议相互隔离，含慢函数的查询返回静态估算，写入计划被拒绝。仅显示 100 行时导出 4,501 行，原查询时间戳、结果标识及网格位置保持不变。
+- **NOT RUN**　受本机内存限制，未执行整仓类型检查。其他操作系统及生产网络未测。安装版证据按实际打包提交单独存档。
+
+## 2026-12-26 · P3 PostgreSQL 只读预览
+
+本机分支 `feat/postgresql-readonly` 基于 P2 的 `7b69d0deb2d`，采用内置扩展、RPC 1.1 和 Rust 会话驱动。用命令面板的 `Nyala: Add PostgreSQL Connection` 添加只读角色，展开模式与对象，生成查询后手动执行。见[设计与限制](../adr/0010-postgresql-readonly.md)和[验收步骤](docs/15-testing-performance.md#postgresql-只读预览验收)。
+
+- **PASS**　PostgreSQL 17.10 真库测试与 Rust 工作区共 189 项。覆盖 SCRAM、TLS 信任与主机名校验、只读事务、权限、分页、超限、超时、取消及会话复用。测试证书仅用于单次测试连接器。
+- **PASS**　Node 254 项、Chromium 309 项，Nyala 工作台与运行时平台依赖图 3,400 个文件类型检查、33 个 TypeScript 改动文件 oxlint、协议与生成物一致性、产品基线校验。
+- **PASS**　macOS arm64 开发窗口 PostgreSQL 14/14，含两个独立测试库、精确数值、分页、越权拒绝、断线解除绑定、手动重连和明文凭据扫描。安装验收单独按打包提交记录。
+- **NOT RUN**　生产网络、系统钥匙串跨重启、其他操作系统和数据库版本。此轮未复跑受本机内存限制的整仓类型检查。后续补全、执行计划和导出见[路线图](docs/19-roadmap.md)。
+
+## 2026-12-26 · P2 大目录与结果复制
+
+本机分支 `feat/sqlite-catalog-and-results` 基于 `nyala/main` 的 `95d5e0f76d7`。连接树按分组加载后续对象并保留重试入口。结果面板支持鼠标和键盘选择、缓存范围内的 TSV 复制与带列名复制。详见[大目录分页](../adr/0006-p2-workbench-runtime-bridge.md)和[结果操作](../adr/0009-sqlite-preview.md)。
+
+- **PASS**　macOS arm64 开发版 SQLite 隐藏窗口 33/33。覆盖 1,001 张表、刷新、视图和索引，以及单格、区域、带列名复制，系统剪贴板内容与预期一致。
+- **PASS**　Nyala Node 239 项、Chromium 291 项。Nyala Workbench 及其依赖 3,237 个文件通过严格类型检查，13 个 TypeScript 改动文件通过 oxlint。[验收矩阵](docs/15-testing-performance.md)列出专项参数。
+- **BLOCKED**　整仓客户端类型检查在 8 GB 设备上出现持续换页，停止该进程后完成上述范围检查。
+
 ## 2026-12-17 · macOS 本地试用
 
 **P2 正在试用自动重连、SQL 标签恢复和大结果浏览。** 本机安装版为 `feat/sqlite-preview` 的 `7e08cc1b345`，基于 Code OSS 1.151.0、Electron 和 Rust SQL 运行时。主线状态以 Git 和 PR 为准。

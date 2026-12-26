@@ -55,6 +55,11 @@ class FakeExecutionService extends Disposable {
 		return lease;
 	}
 
+	available = true;
+
+	hasExportBinding(): boolean { return this.available; }
+	canExport(): boolean { return this.available; }
+
 	readonly cursors: (string | null)[] = [];
 	readonly cancellations: string[] = [];
 
@@ -81,6 +86,9 @@ class FakeLease implements INyalaResultLease {
 }
 
 class FakeContextService extends Disposable {
+	readonly bindingChange = this._register(new Emitter<void>());
+	get() { return { onDidChangeBinding: this.bindingChange.event }; }
+
 	readonly onDidReleaseEmitter = this._register(new Emitter<string>());
 	readonly onDidRelease = this.onDidReleaseEmitter.event;
 }
@@ -190,6 +198,40 @@ suite('Nyala query results service', () => {
 		editorService.setActive(input('q_1', 'fixture-a.sqlite'));
 		await flush();
 		assert.deepStrictEqual({ leases: executionService.leases.length, pages: executionService.pages.length }, { leases: 1, pages: 1 });
+	});
+
+	test('an exportable final page keeps its lease until replacement without offering Stop Reading', async () => {
+		editorService.setActive(input('q_1'));
+		const model = createModel();
+		const record = execution('q_1', 'rq_1', ['rs_1']);
+		executionService.fire({ ...record, snapshot: { ...record.snapshot, exportable: true } });
+		executionService.pages[0].complete(page('1'));
+		await flush();
+		assert.strictEqual(model.active.exportExecutionId, record.executionId);
+		assert.strictEqual(model.active.canCancel, false);
+		assert.strictEqual(executionService.leases[0].isDisposed, false);
+		const plan = execution('q_1', 'rq_2', ['rs_2']);
+		executionService.fire({ ...plan, snapshot: { ...plan.snapshot, mode: 'explain' } });
+		executionService.pages[1].complete(page('2'));
+		await flush();
+		assert.strictEqual(executionService.leases[0].isDisposed, true);
+		assert.strictEqual(executionService.leases[1].isDisposed, true);
+		assert.strictEqual(model.active.isExplain, true);
+		assert.strictEqual(model.active.exportExecutionId, undefined);
+	});
+
+	test('a rebind retires the export lease without losing the displayed rows', async () => {
+		editorService.setActive(input('q_1'));
+		const model = createModel();
+		const record = execution('q_1', 'rq_1', ['rs_1']);
+		executionService.fire({ ...record, snapshot: { ...record.snapshot, exportable: true } });
+		executionService.pages[0].complete(page('1'));
+		await flush();
+		executionService.available = false;
+		contextService.bindingChange.fire();
+		assert.strictEqual(model.active.exportExecutionId, undefined);
+		assert.strictEqual(executionService.leases[0].isDisposed, true);
+		assert.strictEqual(model.active.rows.length, 1);
 	});
 
 	test('a rerun releases the old lease and rejects its late page', async () => {

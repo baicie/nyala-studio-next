@@ -25,6 +25,7 @@ import { IInstantiationService, ServicesAccessor } from '../../../../../platform
 import { Action2, MenuId, MenuRegistry, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
 import { ITextModel } from '../../../../../editor/common/model.js';
+import { ILanguageFeaturesService } from '../../../../../editor/common/services/languageFeatures.js';
 import { IModelService } from '../../../../../editor/common/services/model.js';
 import { ITextModelService } from '../../../../../editor/common/services/resolverService.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
@@ -35,23 +36,41 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { NYALA_CONNECTIONS_VIEW_ID } from '../../bootstrap/browser/nyalaConnectionsView.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
 import { Schemas } from '../../../../../base/common/network.js';
-import { INyalaConnectionService } from '../../connections/common/nyalaConnectionService.js';
+import { connectionTargetDescription, INyalaConnectionService } from '../../connections/common/nyalaConnectionService.js';
+import { NyalaQueryCompletionProvider } from '../common/nyalaQueryCompletion.js';
 import { INyalaQueryContextService } from '../common/nyalaQueryContext.js';
 import { NyalaQueryContextService } from '../common/nyalaQueryContextService.js';
 import { INyalaQueryDocumentService, NyalaQueryDocumentService } from '../common/nyalaQueryDocumentService.js';
+import { INyalaQueryExecutionService } from '../common/nyalaQueryExecutionService.js';
+import { INyalaQueryHistoryService, NyalaQueryHistoryService } from '../common/nyalaQueryHistory.js';
 import { NyalaQueryEditorInput } from '../common/nyalaQueryEditorInput.js';
-import { NYALA_QUERY_SCHEME, nyalaQueryResource, queryIdOf } from '../common/nyalaQueryResource.js';
+import { NYALA_QUERY_LANGUAGE_ID, NYALA_QUERY_SCHEME, nyalaQueryResource, queryIdOf } from '../common/nyalaQueryResource.js';
 import { NyalaQueryEditorPane } from './nyalaQueryEditorPane.js';
 import { NyalaWorkspaceConnections } from './nyalaWorkspaceConnections.js';
 // The execution commands register themselves; this import keeps them in the same contribution.
 import './nyalaQueryDrafts.contribution.js';
 import './nyalaQueryExecution.contribution.js';
+import './nyalaQueryHistory.contribution.js';
 import './nyalaQuerySmoke.contribution.js';
 import './nyalaResults.contribution.js';
 
 export const NYALA_NEW_QUERY_COMMAND_ID = 'nyala.query.new';
 export const NYALA_CHANGE_CONNECTION_COMMAND_ID = 'nyala.query.changeConnection';
 
+class NyalaHistoryRecorder extends Disposable implements IWorkbenchContribution {
+	static readonly ID = 'workbench.contrib.nyala.queryHistory';
+
+	constructor(
+		@INyalaQueryExecutionService executions: INyalaQueryExecutionService,
+		@INyalaQueryHistoryService history: INyalaQueryHistoryService,
+	) {
+		super();
+		this._register(executions.onDidChangeExecution(record => history.record(record)));
+	}
+}
+
+registerSingleton(INyalaQueryHistoryService, NyalaQueryHistoryService, InstantiationType.Eager);
+registerWorkbenchContribution2(NyalaHistoryRecorder.ID, NyalaHistoryRecorder, WorkbenchPhase.BlockRestore);
 registerSingleton(INyalaQueryContextService, NyalaQueryContextService, InstantiationType.Delayed);
 registerSingleton(INyalaQueryDocumentService, NyalaQueryDocumentService, InstantiationType.Delayed);
 registerWorkbenchContribution2(NyalaWorkspaceConnections.ID, NyalaWorkspaceConnections, WorkbenchPhase.AfterRestored);
@@ -119,10 +138,17 @@ class NyalaQueryEditorResolverContribution extends Disposable implements IWorkbe
 		@ITextModelService textModelService: ITextModelService,
 		@IModelService modelService: IModelService,
 		@INyalaQueryDocumentService documents: INyalaQueryDocumentService,
+		@INyalaConnectionService connections: INyalaConnectionService,
+		@ILanguageFeaturesService languageFeatures: ILanguageFeaturesService,
 		@ILogService logService: ILogService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 	) {
 		super();
+		// Word-based suggestions from other SQL buffers must not cross query bindings.
+		this._register(languageFeatures.completionProvider.register(
+			{ scheme: NYALA_QUERY_SCHEME, language: NYALA_QUERY_LANGUAGE_ID, exclusive: true },
+			new NyalaQueryCompletionProvider(documents, connections)
+		));
 		// Monaco features such as word highlighting resolve the live buffer by URI.
 		// Keep a reference while the query document owns the model, so releasing a
 		// temporary editor reference cannot destroy unsaved SQL.
@@ -247,16 +273,21 @@ registerAction2(class extends Action2 {
 			return;
 		}
 
+		const blocked = contextService.transactions.switchBlocked(input.getContext());
+		if (blocked) {
+			notifications.warn(blocked);
+			return;
+		}
 		const profiles = connectionService.connections;
 		if (profiles.length === 0) {
-			notifications.info(localize('nyala.query.noProfiles', 'Add a SQLite connection first.'));
+			notifications.info(localize('nyala.query.noProfiles', 'Add a database connection first.'));
 			return;
 		}
 
 		type ProfilePick = IQuickPickItem & { readonly profileId: string };
 		const picks: ProfilePick[] = profiles.map(state => ({
 			label: state.profile.displayName,
-			description: state.profile.target.path,
+			description: connectionTargetDescription(state.profile.target),
 			profileId: state.profile.profileId,
 		}));
 		const picked = await quickInput.pick(picks, {

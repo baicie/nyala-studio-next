@@ -44,6 +44,11 @@ pub(crate) enum EndOfInput {
 /// channel carries the events of every worker.
 #[derive(Debug)]
 pub(crate) enum Event {
+	/// A bounded connection attempt finishes before a session id exists.
+	NetworkConnected {
+		request: String,
+		result: Result<crate::remote::Remote, RpcError>,
+	},
 	/// The first statement of an execution was prepared, or preparing it failed. This is what
 	/// completes a deferred `query.execute` reply.
 	Prepared {
@@ -66,19 +71,27 @@ pub(crate) enum Event {
 		request: String,
 		result: Result<Value, RpcError>,
 	},
+	/// The sole worker acknowledged an explicit transaction boundary.
+	Transaction {
+		session: String,
+		request: String,
+		result: Result<(), RpcError>,
+	},
 	/// The worker panicked. Whether a running statement committed cannot be proven, so the
 	/// registry reports `unknown` (`nyala/rpc/README.md` section 5).
 	WorkerGone { session: String },
 }
 
 impl Event {
-	pub(crate) fn session(&self) -> &str {
+	pub(crate) fn session(&self) -> Option<&str> {
 		match self {
+			Event::NetworkConnected { .. } => None,
 			Event::Prepared { session, .. }
 			| Event::Started { session, .. }
 			| Event::Finished { session, .. }
 			| Event::Response { session, .. }
-			| Event::WorkerGone { session } => session,
+			| Event::Transaction { session, .. }
+			| Event::WorkerGone { session } => Some(session),
 		}
 	}
 }

@@ -106,6 +106,10 @@ export class NyalaQueryDocumentService extends Disposable implements INyalaQuery
 			}
 		}));
 		// Query text is intentionally outside the Workbench hot-exit backup store.
+		this._register(contextService.transactions.onDidNotify(message => notifications.warn(message)));
+		this._register(lifecycle.onWillShutdown(event => event.join(contextService.transactions.shutdown(), {
+			id: 'nyala.query.transactions', label: localize('nyala.tx.shutdown', "Closing read-only transactions")
+		})));
 		this._register(lifecycle.onBeforeShutdown(event => event.veto(this.confirmShutdown(), 'veto.nyalaQuery')));
 		this._register(lifecycle.onShutdownVeto(() => this.discardOnShutdown = []));
 		this._register(lifecycle.onWillShutdown(event => event.join(this.drafts.shutdown(this.discardOnShutdown), {
@@ -115,6 +119,10 @@ export class NyalaQueryDocumentService extends Disposable implements INyalaQuery
 
 	private async confirmShutdown(): Promise<boolean> {
 		this.discardOnShutdown = [];
+		if (this.contextService.transactions.controlPending) {
+			this.notifications.warn(localize('nyala.tx.controlPending', "Wait for the transaction request to finish before closing this window."));
+			return true;
+		}
 		await this.drafts.flush();
 		const needsSave = (document: NyalaQueryDocument) => document.isDirty && !this.drafts.isBackedUp(document);
 		const dirty = Array.from(this.documents.values()).filter(needsSave);

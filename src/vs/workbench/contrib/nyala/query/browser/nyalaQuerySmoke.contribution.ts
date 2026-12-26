@@ -40,6 +40,8 @@ interface INyalaSmokeContext {
 	readonly profileId: string | undefined;
 	readonly connectionName: string | undefined;
 	readonly canExecute: boolean;
+	readonly transactionState: string;
+	readonly transactionId?: string;
 }
 
 interface INyalaSmokeConnection {
@@ -86,7 +88,7 @@ class NyalaQuerySmokeContribution extends Disposable implements IWorkbenchContri
 			connections: () => connectionService.connections.map(state => ({
 				profileId: state.profile.profileId,
 				displayName: state.profile.displayName,
-				path: state.profile.target.path,
+				path: state.profile.target.driver === 'sqlite' ? state.profile.target.path : '',
 				status: state.status,
 				tables: connectionService.catalog(state.profile.profileId)?.tables ?? [],
 			})),
@@ -100,6 +102,8 @@ class NyalaQuerySmokeContribution extends Disposable implements IWorkbenchContri
 						profileId: context.binding?.profileId,
 						connectionName: context.binding?.profileName,
 						canExecute: context.canExecute(contextService.runtimeState),
+						transactionState: context.transactionState,
+						transactionId: context.transaction?.ownerId === context.ownerId ? context.transaction.transactionId : undefined,
 					};
 				}),
 		};

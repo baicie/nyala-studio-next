@@ -10,7 +10,7 @@
 // runtime generation changes, or the window goes away.
 
 import { Emitter, Event } from '../../../../../base/common/event.js';
-import { Disposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { localize } from '../../../../../nls.js';
 import { NyalaCell } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeContract.generated.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -41,6 +41,8 @@ export interface INyalaResultColumn {
 }
 
 export interface INyalaQueryResultsState {
+	readonly isExplain?: boolean;
+	readonly exportExecutionId?: string;
 	readonly queryId: string | undefined;
 	readonly resultId: string | undefined;
 	readonly elapsedMs: number | undefined;
@@ -93,6 +95,9 @@ function rowBytes(row: readonly NyalaCell[]): number {
 }
 
 interface IQueryEntry {
+	isExplain: boolean;
+	exportable: boolean;
+	bindingListener?: IDisposable;
 	readonly queryId: string;
 	elapsedMs: number | undefined;
 	connectionName: string | undefined;
@@ -155,12 +160,12 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 		if (!entry) {
 			return emptyState(queryId, this.activeConnectionName);
 		}
-		return stateOf(entry);
+		return stateOf(entry, this.executionService);
 	}
 
 	get(queryId: string): INyalaQueryResultsState | undefined {
 		const entry = this.entries.get(queryId);
-		return entry ? stateOf(entry) : undefined;
+		return entry ? stateOf(entry, this.executionService) : undefined;
 	}
 
 	private syncActiveEditor(): void {
@@ -197,6 +202,8 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 		if (!entry) {
 			this.makeRoom();
 			entry = {
+				isExplain: record.snapshot.mode === 'explain',
+				exportable: !!record.snapshot.exportable,
 				queryId,
 				elapsedMs: record.elapsedMs,
 				connectionName: record.snapshot.profileName,
@@ -235,12 +242,15 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 				this.acquire(entry, record.executionId, firstResult);
 			}
 		}
+		this.checkExportBinding(entry);
 		this._onDidChange.fire();
 	}
 
 	private resetEntry(entry: IQueryEntry, record: INyalaExecutionRecord): void {
 		this.disposeLease(entry);
 		entry.requestId = record.requestId;
+		entry.isExplain = record.snapshot.mode === 'explain';
+		entry.exportable = !!record.snapshot.exportable;
 		entry.executionId = record.executionId;
 		entry.state = record.state;
 		entry.resultId = undefined;
@@ -321,6 +331,12 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 			return;
 		}
 		entry.lease = lease;
+		if (entry.exportable) {
+			entry.bindingListener = this.contextService.get(entry.queryId)?.onDidChangeBinding(() => {
+				this.checkExportBinding(entry);
+				this._onDidChange.fire();
+			});
+		}
 		entry.phase = 'loading';
 		entry.message = undefined;
 		void this.loadPage(entry, lease, version, null);
@@ -361,7 +377,8 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 			entry.rowCountEstimate = page.hasMore ? page.rowCountEstimate : entry.rowOffset + entry.rows.length;
 			entry.phase = 'ready';
 			entry.message = undefined;
-			if (!page.hasMore) {
+			// An export reuses the complete retained result even after the last grid page.
+			if (!page.hasMore && !entry.exportable) {
 				this.endRead(entry);
 			}
 		} catch (error) {
@@ -436,7 +453,17 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 		this.entries.delete(candidate);
 	}
 
+	private checkExportBinding(entry: IQueryEntry): void {
+		if (entry.exportable && entry.lease && !this.executionService.hasExportBinding(entry.lease)) {
+			this.endRead(entry);
+			entry.phase = entry.columns.length ? 'ready' : 'unavailable';
+			entry.message = localize('nyala.results.noExport', 'The original connection or result is no longer available. Run the query again to export.');
+		}
+	}
+
 	private endRead(entry: IQueryEntry): void {
+		entry.bindingListener?.dispose();
+		entry.bindingListener = undefined;
 		entry.version++;
 		const lease = entry.lease;
 		entry.lease = undefined;
@@ -461,7 +488,7 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 	}
 }
 
-function stateOf(entry: IQueryEntry): INyalaQueryResultsState {
+function stateOf(entry: IQueryEntry, execution: INyalaQueryExecutionService): INyalaQueryResultsState {
 	return {
 		queryId: entry.queryId,
 		resultId: entry.resultId,
@@ -472,7 +499,10 @@ function stateOf(entry: IQueryEntry): INyalaQueryResultsState {
 		rows: entry.rows,
 		hasMore: entry.nextCursor !== null,
 		rowOffset: entry.rowOffset,
-		canCancel: (entry.phase === 'running' && !!entry.executionId) || !!entry.lease,
+		isExplain: entry.isExplain,
+		exportExecutionId: entry.exportable && entry.lease && execution.canExport(entry.lease)
+			&& (entry.phase === 'ready' || (entry.phase === 'loading' && entry.rows.length > 0)) ? entry.executionId : undefined,
+		canCancel: (entry.phase === 'running' && !!entry.executionId) || (!!entry.lease && (entry.phase === 'loading' || entry.nextCursor !== null)),
 		rowCountEstimate: entry.rowCountEstimate,
 		message: entry.message,
 		resultIndex: entry.resultCount > 0 ? entry.resultIndex + 1 : undefined,

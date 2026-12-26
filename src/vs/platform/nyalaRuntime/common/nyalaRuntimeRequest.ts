@@ -8,7 +8,8 @@
 // schemas before it becomes a runtime request, and results the renderer receives are checked
 // against the same generated contract. Nothing here reads a database or a file.
 
-import { INyalaRuntimeErrorObject } from './nyalaRuntimeProtocol.js';
+import { INyalaConnectionTestParams, INyalaConnectionTestParamsMysql, INyalaConnectionTestParamsPostgresql, INyalaConnectionTestParamsSqlite, INyalaQueryExecuteParams, INyalaResultExportParams, INyalaTransactionBeginParams, INyalaTransactionCommitParams } from './nyalaRuntimeContract.generated.js';
+import { INyalaRuntimeErrorObject, isNyalaRequestId } from './nyalaRuntimeProtocol.js';
 
 /** A request the runtime would refuse, raised before it is sent. */
 export class NyalaRequestError extends Error {
@@ -22,11 +23,11 @@ export class NyalaRequestError extends Error {
 /** A v1 id (`README.md` section 2): the generated id pattern, applied to session ids. */
 const ID_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
 
-export interface INyalaConnectionTarget {
-	readonly driver: 'sqlite';
-	readonly path: string;
-	readonly readOnly: boolean;
-}
+export type INyalaSqliteTarget = INyalaConnectionTestParamsSqlite;
+export type INyalaPostgresTarget = Omit<INyalaConnectionTestParamsPostgresql, 'password'>;
+export type INyalaMysqlTarget = Omit<INyalaConnectionTestParamsMysql, 'password'>;
+export type INyalaNetworkTarget = INyalaPostgresTarget | INyalaMysqlTarget;
+export type INyalaConnectionTarget = INyalaSqliteTarget | INyalaNetworkTarget;
 
 export interface INyalaSessionRef {
 	readonly sessionId: string;
@@ -69,17 +70,52 @@ function boundedInteger(value: unknown, field: string, minimum: number, maximum:
 	return value;
 }
 
-/**
- * `connection.test` / `connection.open` parameters. The path must be absolute: it names an
- * existing database file and never a `file:` URI, an in-memory database or a relative path
- * (`sqlite::resolve` enforces the rest before SQLite sees it).
- */
+function validNetworkHost(host: unknown): host is string {
+	if (typeof host !== 'string' || !host || host.length > 253) {
+		return false;
+	}
+	if (host.includes(':')) {
+		return /^[a-fA-F0-9:.]+$/.test(host) && URL.canParse(`https://[${host}]/`);
+	}
+	return host.split('.').every(part => /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/.test(part));
+}
+
+function postgresName(name: unknown): name is string {
+	return typeof name === 'string' && name.length > 0 && name.length <= 63 && !/\p{Cc}/u.test(name) && new TextEncoder().encode(name).length <= 63;
+}
+
+function mysqlName(name: unknown, limit: number): name is string {
+	return typeof name === 'string' && name.length > 0 && name.length <= limit && !/[\p{Cc}\p{Cs}\u{10000}-\u{10ffff}]/u.test(name);
+}
+
+/** Build a fresh, non-secret profile. Only the IPC boundary adds a transient password. */
 export function connectionTarget(params: unknown): INyalaConnectionTarget {
 	if (!isRecord(params)) {
 		fail('parameters must be an object');
 	}
+	if (params.driver === 'postgresql' || params.driver === 'mysql') {
+		const { driver, host, user, database, sslMode } = params;
+		if (!validNetworkHost(host)) {
+			fail('invalid database host');
+		}
+		if (driver === 'mysql') {
+			if (!mysqlName(database, 64) || /[.\\/]/.test(database) || database.endsWith(' ') || !mysqlName(user, 32)) {
+				fail('invalid MySQL database or user');
+			}
+		} else if (!postgresName(database) || !postgresName(user)) {
+			fail('invalid PostgreSQL database or user');
+		}
+		const port = boundedInteger(params.port, 'port', 1, 65535);
+		if (sslMode !== 'verify-full' && !(sslMode === 'disable' && (host === '127.0.0.1' || host === '::1'))) {
+			fail('Network connections require verify-full outside the local loopback interface');
+		}
+		if (params.readOnly !== true) {
+			fail('Database connections must be read-only');
+		}
+		return { driver, host, port, database, user, sslMode, readOnly: true };
+	}
 	if (params.driver !== 'sqlite') {
-		fail('driver must be sqlite');
+		fail('unsupported database driver');
 	}
 	const path = params.path;
 	if (typeof path !== 'string' || path.length === 0) {
@@ -94,6 +130,18 @@ export function connectionTarget(params: unknown): INyalaConnectionTarget {
 	// Only the fields the v1 schema of these methods declares are forwarded; anything else the
 	// renderer sent is dropped rather than reaching the runtime.
 	return { driver: 'sqlite', path, readOnly: params.readOnly };
+}
+
+export function connectionParams(params: unknown): INyalaConnectionTestParams {
+	const target = connectionTarget(params);
+	if (target.driver === 'sqlite' || !isRecord(params) || params.password === undefined) {
+		return target;
+	}
+	const password = params.password;
+	if (typeof password !== 'string' || password.includes('\0') || password.length > 4096 || new TextEncoder().encode(password).length > 4096) {
+		fail('invalid database password field');
+	}
+	return { ...target, password };
 }
 
 /** Windows drive paths and POSIX absolute paths, without a `file:` URI. */
@@ -132,9 +180,12 @@ export function listObjectsParams(params: unknown): { sessionId: string; session
 		if (!Array.isArray(params.kinds) || params.kinds.length === 0) {
 			fail('kinds must be a non-empty array');
 		}
+		if (new Set(params.kinds).size !== params.kinds.length || (params.kinds.includes('schema') && (params.kinds.length !== 1 || params.schema !== undefined))) {
+			fail('schema must be requested separately and object kinds must be unique');
+		}
 		for (const kind of params.kinds) {
-			if (kind !== 'table' && kind !== 'view' && kind !== 'index') {
-				fail('kinds may only name table, view or index');
+			if (kind !== 'table' && kind !== 'view' && kind !== 'index' && kind !== 'schema') {
+				fail('unsupported metadata kind');
 			}
 		}
 		result.kinds = [...params.kinds];
@@ -167,27 +218,46 @@ export function describeParams(params: unknown): { sessionId: string; sessionGen
 	};
 }
 
-/** The declared v1 modes of `query.execute`; `statement` and `selection` run one statement each. */
-export type NyalaExecuteMode = 'statement' | 'selection' | 'script';
-
-export interface INyalaExecuteRequest {
-	readonly sessionId: string;
-	readonly sessionGeneration: number;
-	readonly sql: string;
-	readonly mode: NyalaExecuteMode;
-	readonly timeoutMs: number;
-	readonly maxInitialRows: number;
+function transactionOwner(params: Record<string, unknown>): INyalaTransactionBeginParams {
+	if (!isNyalaRequestId(params.ownerId) || !isNyalaRequestId(params.sessionId)) {
+		fail('invalid transaction owner or session');
+	}
+	return { ...sessionRef(params), ownerId: params.ownerId };
 }
+
+function transactionRef(params: Record<string, unknown>): INyalaTransactionCommitParams {
+	if (!isNyalaRequestId(params.transactionId)) {
+		fail('a valid transaction id is required');
+	}
+	return { ...transactionOwner(params), transactionId: params.transactionId };
+}
+
+/** Commit and rollback have identical ownership requirements. Never accept SQL or control options. */
+export function transactionParams(params: unknown, action: 'begin' | 'finish'): INyalaTransactionBeginParams | INyalaTransactionCommitParams {
+	if (!isRecord(params) || Object.keys(params).some(key => !['sessionId', 'sessionGeneration', 'ownerId'].includes(key) && !(action === 'finish' && key === 'transactionId'))) {
+		fail('invalid transaction parameters');
+	}
+	return action === 'begin' ? transactionOwner(params) : transactionRef(params);
+}
+
+/** The declared v1 modes of `query.execute`; `statement` and `selection` run one statement each. */
+export type NyalaExecuteMode = INyalaQueryExecuteParams['mode'];
+
+export type INyalaExecuteRequest = Omit<INyalaQueryExecuteParams, 'cancelTokenId'>;
 
 /** Largest SQL text the bridge forwards: the frame limit is 8 MiB, this leaves room for the envelope. */
 export const MAX_SQL_BYTES = 1024 * 1024;
 
-/** `query.execute` parameters. Every field is required by the v1 schema; the bridge adds none. */
+/** Never drop a partial transaction reference and accidentally dispatch a standalone query. */
 export function executeParams(params: unknown): INyalaExecuteRequest {
 	if (!isRecord(params)) {
 		fail('parameters must be an object');
 	}
-	const session = sessionRef(params);
+	const transactional = Object.hasOwn(params, 'ownerId') || Object.hasOwn(params, 'transactionId');
+	const session = transactional ? transactionRef(params) : sessionRef(params);
+	if (transactional && params.mode !== 'statement' && params.mode !== 'selection') {
+		fail('manual transactions accept only single queries');
+	}
 	const sql = params.sql;
 	if (typeof sql !== 'string' || sql.trim().length === 0) {
 		fail('sql must be a non-empty string');
@@ -195,8 +265,8 @@ export function executeParams(params: unknown): INyalaExecuteRequest {
 	if (sql.length > MAX_SQL_BYTES) {
 		fail(`sql must be at most ${MAX_SQL_BYTES} characters`);
 	}
-	if (params.mode !== 'statement' && params.mode !== 'selection' && params.mode !== 'script') {
-		fail('mode must be statement, selection or script');
+	if (params.mode !== 'statement' && params.mode !== 'selection' && params.mode !== 'script' && params.mode !== 'explain') {
+		fail('mode must be statement, selection, script or explain');
 	}
 	return {
 		...session,
@@ -249,6 +319,19 @@ export function fetchPageParams(params: unknown): { resultId: string; limit: num
 		}
 	}
 	return result;
+}
+
+export function exportParams(params: unknown): INyalaResultExportParams {
+	if (!isRecord(params) || Object.keys(params).some(key => !['sessionId', 'sessionGeneration', 'executionId', 'resultId', 'format', 'cursor'].includes(key))) {
+		fail('invalid export parameters');
+	}
+	if (params.format !== 'csv' && params.format !== 'json') {
+		fail('format must be csv or json');
+	}
+	if (params.cursor !== null && (typeof params.cursor !== 'string' || !params.cursor.length || params.cursor.length > 512)) {
+		fail('invalid export cursor');
+	}
+	return { ...sessionRef(params), ...executionRef(params), ...resultRef(params), format: params.format, cursor: params.cursor };
 }
 
 /** `result.release` parameters. */

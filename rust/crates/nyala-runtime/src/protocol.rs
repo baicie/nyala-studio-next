@@ -16,7 +16,7 @@ use crate::error::{ErrorKind, RpcError};
 
 pub const JSONRPC_VERSION: &str = "2.0";
 pub const PROTOCOL_MAJOR: i64 = 1;
-pub const PROTOCOL_MINOR: i64 = 0;
+pub const PROTOCOL_MINOR: i64 = 5;
 
 /// Reported as `runtimeBuild` in the `runtime.hello` result.
 pub const RUNTIME_BUILD: &str = env!("CARGO_PKG_VERSION");
@@ -25,19 +25,21 @@ pub const RUNTIME_BUILD: &str = env!("CARGO_PKG_VERSION");
 /// Anything else is `METHOD_NOT_FOUND`.
 pub const V1_REQUEST_METHODS: &[&str] = &contract::REQUEST_METHODS;
 
-/// v1 features this build implements (`README.md` §3). The runtime must not advertise a capability
-/// it cannot serve: `sqlite` unlocks `connection.*` (N-104), `metadata.listObjects` unlocks
-/// `metadata.*` (N-105), and `query.execute`, `query.cancel`, `result.fetchPage` and
-/// `result.release` unlock the execution and result methods (N-106). `query.cancel` is implemented
-/// only insomuch as it reports a finished execution; interrupting a running one needs the async
-/// split of N-108.
+/// Handshake capabilities. The client must negotiate each driver it intends to open.
+/// Metadata, execution and result methods then share the same driver-neutral contract.
 pub const RUNTIME_FEATURES: &[&str] = &[
 	"sqlite",
+	"postgresql",
+	"mysql",
+	"mysql.tools",
+	"transaction",
 	"metadata.listObjects",
 	"query.execute",
+	"query.explain",
 	"query.cancel",
 	"result.fetchPage",
 	"result.release",
+	"result.export",
 ];
 
 /// Resource limits advertised in the `runtime.hello` result (README §7 defaults).
@@ -57,11 +59,21 @@ pub fn is_valid_id(id: &str) -> bool {
 		&& rest.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Request {
 	pub id: String,
 	pub method: String,
 	pub params: Map<String, Value>,
+}
+
+// Request parameters can carry SQL, paths and transient credentials.
+impl std::fmt::Debug for Request {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.debug_struct("Request")
+			.field("id", &self.id)
+			.field("method", &self.method)
+			.finish_non_exhaustive()
+	}
 }
 
 #[derive(Debug, Clone, PartialEq)]

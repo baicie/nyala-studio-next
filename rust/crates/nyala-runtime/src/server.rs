@@ -36,6 +36,7 @@ use crate::protocol::{
 	MAX_PAGE_ROWS, MAX_RESULT_TTL_SECS, PROTOCOL_MAJOR, PROTOCOL_MINOR, RUNTIME_BUILD,
 	RUNTIME_FEATURES, V1_REQUEST_METHODS,
 };
+use crate::transaction::Action;
 use crate::worker::MetadataCall;
 
 /// Process exit status. Only [`ExitStatus::ProtocolMismatch`] (2) is fixed by the contract
@@ -129,6 +130,15 @@ struct Pending {
 	execution: String,
 }
 
+/// Network handshakes have a deadline in the driver. Bound their thread and socket usage
+/// separately from open sessions, including tests that never allocate a session.
+const MAX_CONNECTING: usize = 4;
+
+struct Connecting {
+	open: bool,
+	thread: thread::JoinHandle<()>,
+}
+
 /// Connection state for one client. Dropping it closes every open session.
 pub struct Server {
 	started: Instant,
@@ -136,6 +146,7 @@ pub struct Server {
 	/// Features both sides support, fixed by `runtime.hello`.
 	features: HashSet<&'static str>,
 	sessions: Sessions,
+	connecting: HashMap<String, Connecting>,
 	/// `query.execute` requests whose worker has not reported the first statement yet.
 	pending: Vec<Pending>,
 	/// Request ids whose reply is still owed by a session worker, with the session that owes it:
@@ -156,6 +167,14 @@ pub struct Server {
 	frames: VecDeque<Vec<u8>>,
 	/// Log lines go here (stderr in production) and never include payload content.
 	diagnostics: Box<dyn Write + Send>,
+}
+
+impl Drop for Server {
+	fn drop(&mut self) {
+		for (_, attempt) in self.connecting.drain() {
+			let _ = attempt.thread.join();
+		}
+	}
 }
 
 impl Default for Server {
@@ -188,6 +207,7 @@ impl Server {
 			hello_completed: false,
 			features: HashSet::new(),
 			sessions: Sessions::new(sender.clone()),
+			connecting: HashMap::new(),
 			pending: Vec::new(),
 			owed: HashMap::new(),
 			input,
@@ -321,7 +341,7 @@ impl Server {
 	/// Dispatches one frame payload.
 	pub fn handle_payload(&mut self, payload: &[u8]) -> Reply {
 		match parse_message(payload) {
-			Ok(Incoming::Request(request)) => self.dispatch(&request),
+			Ok(Incoming::Request(request)) => self.dispatch(request),
 			// v1 defines no client-to-runtime notifications, and notifications get no response.
 			Ok(Incoming::Notification) => Reply::none(),
 			Err(rejected) => Reply::send(failure(rejected.id.as_deref(), &rejected.error)),
@@ -346,7 +366,7 @@ impl Server {
 			reply.exit = produced.exit;
 		}
 		self.drain(&mut reply);
-		while !self.owed.is_empty() {
+		while !self.owed.is_empty() || !self.connecting.is_empty() {
 			match self.input.recv() {
 				Ok(Input::Event(event)) => {
 					let produced = self.handle_event(event);
@@ -422,7 +442,7 @@ impl Server {
 		self.drain(&mut reply);
 		loop {
 			let (active, _) = self.sessions.counters();
-			if active == 0 && self.owed.is_empty() {
+			if active == 0 && self.owed.is_empty() && self.connecting.is_empty() {
 				return reply;
 			}
 			match self.input.recv() {
@@ -454,6 +474,24 @@ impl Server {
 	/// a `query.execute` it prepared.
 	fn handle_event(&mut self, event: Event) -> Reply {
 		match event {
+			Event::NetworkConnected { request, result } => {
+				let Some(attempt) = self.connecting.remove(&request) else {
+					return Reply::none();
+				};
+				let _ = attempt.thread.join();
+				let result = result.and_then(|database| {
+					if attempt.open {
+						self.sessions
+							.open_remote(database, self.features.contains("mysql.tools"))
+					} else {
+						Ok(database.test_result())
+					}
+				});
+				Reply::send(match result {
+					Ok(value) => success(&request, value),
+					Err(error) => failure(Some(&request), &error),
+				})
+			}
 			Event::Prepared {
 				session,
 				execution,
@@ -484,9 +522,12 @@ impl Server {
 				Reply::send_all(messages)
 			}
 			Event::Response {
-				request, result, ..
+				session,
+				request,
+				result,
 			} => {
 				self.owed.remove(&request);
+				self.sessions.complete_transaction_close(&session, &request);
 				// The request id is echoed back as the worker received it, so a metadata call
 				// queued behind a running statement is answered when it finally runs.
 				Reply::send(match result {
@@ -494,8 +535,28 @@ impl Server {
 					Err(error) => failure(Some(&request), &error),
 				})
 			}
+			Event::Transaction {
+				session,
+				request,
+				result,
+			} => {
+				self.owed.remove(&request);
+				Reply::send(
+					match self
+						.sessions
+						.complete_transaction(&session, &request, result)
+					{
+						Ok(value) => success(&request, value),
+						Err(error) => failure(Some(&request), &error),
+					},
+				)
+			}
 			Event::WorkerGone { session } => {
 				let mut messages = self.sessions.worker_gone(&session);
+				if let Some((request, error)) = self.sessions.lost_transaction(&session) {
+					self.owed.remove(&request);
+					messages.push(failure(Some(&request), &error));
+				}
 				// A request whose worker died before preparing is still owed an answer.
 				let mut index = 0;
 				while index < self.pending.len() {
@@ -504,6 +565,7 @@ impl Server {
 						continue;
 					}
 					let pending = self.pending.remove(index);
+					self.owed.remove(&pending.request);
 					let error = RpcError::with_detail(
 						ErrorKind::Internal,
 						"the session worker stopped before the statement ran",
@@ -542,7 +604,113 @@ impl Server {
 		Some(self.pending.remove(index))
 	}
 
-	fn dispatch(&mut self, request: &Request) -> Reply {
+	fn start_remote(&mut self, request: Request, driver: &str) -> Reply {
+		let fail = |kind, detail| {
+			Reply::send(failure(
+				Some(&request.id),
+				&RpcError::with_detail(kind, detail),
+			))
+		};
+		if !self.features.contains(driver) {
+			return Reply::send(failure(
+				Some(&request.id),
+				&RpcError::new(ErrorKind::ProtocolMismatch),
+			));
+		}
+		let open = request.method == "connection.open";
+		if self.connecting.len() >= MAX_CONNECTING
+			|| (open && self.sessions.open_count() >= connection::MAX_OPEN_SESSIONS)
+		{
+			return fail(
+				ErrorKind::ResourceLimit,
+				"too many connection attempts or sessions",
+			);
+		}
+		let sender = self.sender.clone();
+		let id = request.id.clone();
+		// DNS, TCP, TLS and authentication must not delay cancellation on other sessions.
+		let thread = thread::Builder::new()
+			.name("nyala-network-connect".into())
+			.spawn(move || {
+				let result = std::panic::catch_unwind(|| {
+					crate::remote::Remote::connect(&request.params, open)
+				})
+				.unwrap_or_else(|_| {
+					Err(RpcError::with_detail(
+						ErrorKind::Internal,
+						"network connector stopped",
+					))
+				});
+				events::report(
+					&sender,
+					Event::NetworkConnected {
+						request: id,
+						result,
+					},
+				);
+			});
+		let Ok(thread) = thread else {
+			return fail(
+				ErrorKind::ResourceLimit,
+				"could not start a connection worker",
+			);
+		};
+		self.connecting
+			.insert(request.id, Connecting { open, thread });
+		Reply::none()
+	}
+
+	fn dispatch(&mut self, request: Request) -> Reply {
+		if self.connecting.contains_key(&request.id) || self.owed.contains_key(&request.id) {
+			return Reply::send(failure(
+				Some(&request.id),
+				&RpcError::with_detail(ErrorKind::InvalidRequest, "request id is already pending"),
+			));
+		}
+		if matches!(
+			request.method.as_str(),
+			"connection.test" | "connection.open"
+		) {
+			match request.params.get("driver").and_then(Value::as_str) {
+				Some(crate::postgres::DRIVER) => {
+					return self.start_remote(request, crate::postgres::DRIVER)
+				}
+				Some(crate::mysql::DRIVER) => {
+					return self.start_remote(request, crate::mysql::DRIVER)
+				}
+				_ => {}
+			}
+		}
+		if let Some(action) =
+			Action::from_method(&request.method).filter(|_| self.ready_for(&request.method))
+		{
+			// A queued cursor page, metadata read or control operation cannot
+			// straddle a transaction boundary on this physical connection.
+			if request
+				.params
+				.get("sessionId")
+				.and_then(Value::as_str)
+				.is_some_and(|id| self.owed.values().any(|session| session == id))
+			{
+				return Reply::send(failure(
+					Some(&request.id),
+					&RpcError::with_detail(
+						ErrorKind::InvalidParams,
+						"the session has a pending request",
+					),
+				));
+			}
+			return match self
+				.sessions
+				.transaction(action, &request.params, &request.id)
+			{
+				Ok(session) => {
+					self.owed.insert(request.id.clone(), session);
+					Reply::none()
+				}
+				Err(error) => Reply::send(failure(Some(&request.id), &error)),
+			};
+		}
 		// `query.cancel` answers with its reply first, then with the notification it produced.
 		if request.method == "query.cancel" && self.ready_for("query.cancel") {
 			return match self.sessions.cancel(&request.params) {
@@ -558,6 +726,29 @@ impl Server {
 		// `query.execute` answers once its worker has prepared the statement; see the module
 		// comment.
 		if request.method == "query.execute" && self.ready_for("query.execute") {
+			if !self.features.contains("transaction")
+				&& (request.params.contains_key("ownerId")
+					|| request.params.contains_key("transactionId"))
+			{
+				return Reply::send(failure(
+					Some(&request.id),
+					&RpcError::with_detail(
+						ErrorKind::ProtocolMismatch,
+						"transaction was not negotiated",
+					),
+				));
+			}
+			if request.params.get("mode").and_then(Value::as_str) == Some("explain")
+				&& !self.features.contains("query.explain")
+			{
+				return Reply::send(failure(
+					Some(&request.id),
+					&RpcError::with_detail(
+						ErrorKind::ProtocolMismatch,
+						"query.explain was not negotiated",
+					),
+				));
+			}
 			return match self.sessions.begin_execution(&request.params) {
 				Ok(started) => {
 					self.owed
@@ -595,7 +786,7 @@ impl Server {
 		}
 
 		let result = match request.method.as_str() {
-			"runtime.hello" => return self.hello(request),
+			"runtime.hello" => return self.hello(&request),
 			"runtime.health" => self.health(&request.params),
 			method if !V1_REQUEST_METHODS.contains(&method) => Err(RpcError::with_detail(
 				ErrorKind::MethodNotFound,
@@ -605,18 +796,24 @@ impl Server {
 				ErrorKind::ProtocolMismatch,
 				"runtime.hello must complete before this method",
 			)),
-			method
-				if !required_feature(method)
-					.is_some_and(|feature| self.features.contains(&feature)) =>
-			{
-				Err(RpcError::with_detail(
-					ErrorKind::ProtocolMismatch,
-					"method needs a feature this runtime did not negotiate",
-				))
-			}
+			method if !self.ready_for(method) => Err(RpcError::with_detail(
+				ErrorKind::ProtocolMismatch,
+				"method needs a feature this runtime did not negotiate",
+			)),
 			"connection.test" => connection::test(&request.params),
 			"connection.open" => self.sessions.open(&request.params),
 			"connection.close" => {
+				match self
+					.sessions
+					.start_transaction_close(&request.params, &request.id)
+				{
+					Ok(Some((session, notifications))) => {
+						self.owed.insert(request.id.clone(), session);
+						return Reply::send_all(notifications);
+					}
+					Ok(None) => {}
+					Err(error) => return Reply::send(failure(Some(&request.id), &error)),
+				}
 				// A close that stopped an execution owes its `cancel_requested` notification too, and
 				// sends the reply first.
 				return match self.sessions.close(&request.params) {
@@ -644,6 +841,7 @@ impl Server {
 				Err(error) => Err(error),
 			},
 			"result.release" => self.sessions.release(&request.params),
+			"result.export" => self.sessions.export(&request.params),
 			// `query.cancel` and `query.execute` were answered above; `required_feature` names only
 			// methods with a handler, and this arm keeps a future mismatch from panicking.
 			_ => Err(RpcError::with_detail(
@@ -662,7 +860,9 @@ impl Server {
 	fn ready_for(&self, method: &str) -> bool {
 		V1_REQUEST_METHODS.contains(&method)
 			&& self.hello_completed
-			&& required_feature(method).is_some_and(|feature| self.features.contains(&feature))
+			&& (required_feature(method).is_some_and(|feature| self.features.contains(&feature))
+				|| (matches!(method, "connection.close" | "connection.listSessions")
+					&& (self.features.contains("postgresql") || self.features.contains("mysql"))))
 	}
 
 	fn hello(&mut self, request: &Request) -> Reply {
@@ -701,6 +901,7 @@ impl Server {
 
 		self.hello_completed = true;
 		self.features = features.iter().copied().collect();
+		self.sessions.transactions_enabled = self.features.contains("transaction");
 		Reply::send(success(
 			&request.id,
 			json!({
@@ -748,10 +949,12 @@ fn required_feature(method: &str) -> Option<&'static str> {
 			Some("sqlite")
 		}
 		"metadata.listObjects" | "metadata.describe" => Some("metadata.listObjects"),
+		"transaction.begin" | "transaction.commit" | "transaction.rollback" => Some("transaction"),
 		"query.execute" | "query.getState" => Some("query.execute"),
 		"query.cancel" => Some("query.cancel"),
 		"result.fetchPage" => Some("result.fetchPage"),
 		"result.release" => Some("result.release"),
+		"result.export" => Some("result.export"),
 		_ => None,
 	}
 }
@@ -847,6 +1050,7 @@ fn write_message(output: &mut impl Write, message: &Value) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+	mod transactions;
 	use super::*;
 	use crate::sqlite::test_files::{text, TempDir};
 
@@ -910,7 +1114,7 @@ mod tests {
 		assert_eq!(reply.exit, None);
 		let result = &reply_to(&reply, "rq_1")["result"];
 		assert_eq!(result["protocolMajor"], 1);
-		assert_eq!(result["protocolMinor"], 0);
+		assert_eq!(result["protocolMinor"], PROTOCOL_MINOR);
 		assert_eq!(result["runtimeBuild"], RUNTIME_BUILD);
 		assert_eq!(
 			result["limits"],
@@ -1044,7 +1248,12 @@ mod tests {
 	fn unknown_methods_are_method_not_found_before_and_after_hello() {
 		let mut server = Server::new();
 		for _ in 0..2 {
-			for method in ["runtime.shutdown", "transaction.begin", "query.Execute", ""] {
+			for method in [
+				"runtime.shutdown",
+				"transaction.savepoint",
+				"query.Execute",
+				"",
+			] {
 				let reply = call(&mut server, method, json!({}));
 				assert_eq!(error_kind(&reply), "METHOD_NOT_FOUND", "{method:?}");
 				assert_eq!(reply.exit, None);
@@ -1083,13 +1292,16 @@ mod tests {
 
 	/// The feature a method needs, as `required_feature` maps it. The contract's §3 list is what a
 	/// client reads, so this is the list the test unlocks method by method.
-	const FEATURES: [&str; 6] = [
+	const FEATURES: [&str; 9] = [
 		"sqlite",
+		"transaction",
 		"metadata.listObjects",
 		"query.execute",
+		"query.explain",
 		"query.cancel",
 		"result.fetchPage",
 		"result.release",
+		"result.export",
 	];
 
 	fn hello_with(features: &[&str]) -> Value {
@@ -1135,6 +1347,129 @@ mod tests {
 	/// A statement that steps until something stops it.
 	const FOREVER: &str =
 		"WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT count(*) FROM n";
+
+	#[test]
+	fn network_tools_need_their_own_features_and_reject_sqlite_sessions() {
+		let mut server = Server::new();
+		call(
+			&mut server,
+			"runtime.hello",
+			hello_with(&["postgresql", "query.execute", "result.fetchPage"]),
+		);
+		let explain = json!({"mode":"explain"});
+		assert_eq!(
+			error_kind(&call(&mut server, "query.execute", explain)),
+			"PROTOCOL_MISMATCH"
+		);
+		assert_eq!(
+			error_kind(&call(&mut server, "result.export", json!({}))),
+			"PROTOCOL_MISMATCH"
+		);
+
+		let dir = TempDir::new("postgres-tools");
+		let mut server = negotiated();
+		let session = open(&mut server, &dir.database("sqlite.db"));
+		let mut query = execute_request("rq_1", &session, "SELECT 1", 1000);
+		query["params"]["mode"] = json!("explain");
+		assert_eq!(error_kind(&answered(&mut server, query)), "INVALID_PARAMS");
+		let export = json!({
+			"sessionId":session["sessionId"], "sessionGeneration":session["sessionGeneration"],
+			"executionId":"ex_1", "resultId":"rs_1", "format":"csv","cursor":null
+		});
+		assert_eq!(
+			error_kind(&call(&mut server, "result.export", export)),
+			"INVALID_PARAMS"
+		);
+	}
+
+	#[test]
+	fn mysql_tools_alone_never_enable_mysql_connections() {
+		let mut server = Server::new();
+		let hello = call(&mut server, "runtime.hello", hello_with(&["mysql.tools"]));
+		assert_eq!(
+			reply_to(&hello, "rq_1")["result"]["features"],
+			json!(["mysql.tools"])
+		);
+		for method in ["connection.test", "connection.open"] {
+			assert_eq!(
+				error_kind(&call(&mut server, method, json!({"driver":"mysql"}))),
+				"PROTOCOL_MISMATCH"
+			);
+		}
+	}
+
+	#[test]
+	fn postgres_is_negotiated_independently_and_never_opens_a_writable_session() {
+		let forbidden = json!({"driver":"postgresql","readOnly":false,"password":"not-for-logs"});
+		let mut legacy = Server::new();
+		call(&mut legacy, "runtime.hello", hello_with(&["sqlite"]));
+		assert_eq!(
+			error_kind(&call(&mut legacy, "connection.open", forbidden.clone())),
+			"PROTOCOL_MISMATCH"
+		);
+		let mut server = Server::new();
+		let hello = call(&mut server, "runtime.hello", hello_with(&["postgresql"]));
+		assert_eq!(
+			reply_to(&hello, "rq_1")["result"]["features"],
+			json!(["postgresql"])
+		);
+		assert_eq!(
+			error_kind(&call(
+				&mut server,
+				"connection.test",
+				json!({"driver":"sqlite"})
+			)),
+			"PROTOCOL_MISMATCH"
+		);
+		assert_eq!(
+			reply_to(
+				&call(&mut server, "connection.listSessions", json!({})),
+				"rq_1"
+			)["result"]["sessions"],
+			json!([])
+		);
+		let req =
+			json!({"jsonrpc":"2.0","id":"pg_1","method":"connection.open","params":forbidden});
+		let bytes = req.to_string();
+		assert!(!format!("{:?}", parse_message(bytes.as_bytes())).contains("not-for-logs"));
+		let reply = server.round_trip(bytes.as_bytes());
+		assert_eq!(
+			reply_to(&reply, "pg_1")["error"]["data"]["kind"],
+			"INVALID_PARAMS"
+		);
+		assert!(!format!("{:?}", reply.messages).contains("not-for-logs"));
+	}
+
+	#[test]
+	fn postgres_connect_does_not_block_health_or_start_unbounded_workers() {
+		// Leave handshakes in the listener backlog while dispatching other frames.
+		let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+		let port = listener.local_addr().unwrap().port();
+		let mut server = Server::new();
+		call(&mut server, "runtime.hello", hello_with(&["postgresql"]));
+		let params = json!({
+			"driver":"postgresql", "host":"127.0.0.1", "port":port, "user":"reader",
+			"database":"test", "sslMode":"disable", "readOnly":true
+		});
+		for i in 0..MAX_CONNECTING {
+			let req = json!({"jsonrpc":"2.0","id":format!("pg_{i}"),"method":"connection.test","params":params});
+			assert!(server
+				.handle_payload(req.to_string().as_bytes())
+				.messages
+				.is_empty());
+		}
+		assert_eq!(
+			error_kind(&call(&mut server, "connection.open", params)),
+			"RESOURCE_LIMIT"
+		);
+		let health = call(&mut server, "runtime.health", json!({}));
+		assert!(reply_to(&health, "rq_1")["result"].is_object());
+		drop(listener);
+		let replies = server.settle();
+		assert_eq!(replies.messages.len(), MAX_CONNECTING);
+		assert!(server.connecting.is_empty());
+		assert_eq!(server.sessions.open_count(), 0);
+	}
 
 	#[test]
 	fn sqlite_alone_unlocks_only_the_connection_methods() {

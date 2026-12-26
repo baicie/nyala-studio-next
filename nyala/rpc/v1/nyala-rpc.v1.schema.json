@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nyala.studio/rpc/v1/nyala-rpc.v1.schema.json",
-  "title": "Nyala RPC envelope v1.0",
-  "description": "Nyala Studio stdio RPC v1.0 的可执行合同。成功响应的 result 由校验脚本按配对请求的方法做方法级校验。",
+  "title": "Nyala RPC envelope v1.5",
+  "description": "Nyala Studio stdio RPC v1.5 的可执行合同。成功响应的 result 由校验脚本按配对请求的方法做方法级校验。",
   "oneOf": [
     {
       "$ref": "#/$defs/request"
@@ -549,10 +549,106 @@
               "$ref": "#/$defs/id"
             },
             "method": {
+              "const": "result.export"
+            },
+            "params": {
+              "$ref": "#/$defs/method.result.export.params"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "properties": {
+            "jsonrpc": {
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "method": {
               "const": "result.release"
             },
             "params": {
               "$ref": "#/$defs/method.result.release.params"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "properties": {
+            "jsonrpc": {
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "method": {
+              "const": "transaction.begin"
+            },
+            "params": {
+              "$ref": "#/$defs/method.transaction.begin.params"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "properties": {
+            "jsonrpc": {
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "method": {
+              "const": "transaction.commit"
+            },
+            "params": {
+              "$ref": "#/$defs/method.transaction.commit.params"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "properties": {
+            "jsonrpc": {
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "method": {
+              "const": "transaction.rollback"
+            },
+            "params": {
+              "$ref": "#/$defs/method.transaction.rollback.params"
             }
           },
           "additionalProperties": false
@@ -785,25 +881,129 @@
       "additionalProperties": false
     },
     "method.connection.test.params": {
-      "type": "object",
-      "required": [
-        "driver",
-        "path",
-        "readOnly"
-      ],
-      "properties": {
-        "driver": {
-          "const": "sqlite"
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "driver",
+            "path",
+            "readOnly"
+          ],
+          "properties": {
+            "driver": {
+              "const": "sqlite"
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "readOnly": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
         },
-        "path": {
-          "type": "string",
-          "minLength": 1
+        {
+          "type": "object",
+          "required": [
+            "driver",
+            "host",
+            "port",
+            "database",
+            "user",
+            "sslMode",
+            "readOnly"
+          ],
+          "properties": {
+            "driver": {
+              "const": "postgresql"
+            },
+            "host": {
+              "type": "string",
+              "minLength": 1
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "database": {
+              "type": "string",
+              "minLength": 1
+            },
+            "user": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sslMode": {
+              "type": "string",
+              "enum": [
+                "verify-full",
+                "disable"
+              ]
+            },
+            "readOnly": {
+              "const": true
+            },
+            "password": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
         },
-        "readOnly": {
-          "type": "boolean"
+        {
+          "type": "object",
+          "required": [
+            "driver",
+            "host",
+            "port",
+            "database",
+            "user",
+            "sslMode",
+            "readOnly"
+          ],
+          "properties": {
+            "driver": {
+              "const": "mysql"
+            },
+            "host": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 253
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "database": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "user": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32
+            },
+            "sslMode": {
+              "type": "string",
+              "enum": [
+                "verify-full",
+                "disable"
+              ]
+            },
+            "readOnly": {
+              "const": true
+            },
+            "password": {
+              "type": "string",
+              "maxLength": 4096
+            }
+          },
+          "additionalProperties": false
         }
-      },
-      "additionalProperties": false
+      ]
     },
     "method.connection.test.result": {
       "type": "object",
@@ -827,29 +1027,141 @@
       "additionalProperties": false
     },
     "method.connection.open.params": {
-      "type": "object",
-      "required": [
-        "driver",
-        "path",
-        "readOnly"
-      ],
-      "properties": {
-        "driver": {
-          "const": "sqlite"
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "driver",
+            "path",
+            "readOnly"
+          ],
+          "properties": {
+            "driver": {
+              "const": "sqlite"
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "readOnly": {
+              "type": "boolean"
+            },
+            "profileId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false
         },
-        "path": {
-          "type": "string",
-          "minLength": 1
+        {
+          "type": "object",
+          "required": [
+            "driver",
+            "host",
+            "port",
+            "database",
+            "user",
+            "sslMode",
+            "readOnly"
+          ],
+          "properties": {
+            "driver": {
+              "const": "postgresql"
+            },
+            "host": {
+              "type": "string",
+              "minLength": 1
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "database": {
+              "type": "string",
+              "minLength": 1
+            },
+            "user": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sslMode": {
+              "type": "string",
+              "enum": [
+                "verify-full",
+                "disable"
+              ]
+            },
+            "readOnly": {
+              "const": true
+            },
+            "password": {
+              "type": "string"
+            },
+            "profileId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false
         },
-        "readOnly": {
-          "type": "boolean"
-        },
-        "profileId": {
-          "type": "string",
-          "minLength": 1
+        {
+          "type": "object",
+          "required": [
+            "driver",
+            "host",
+            "port",
+            "database",
+            "user",
+            "sslMode",
+            "readOnly"
+          ],
+          "properties": {
+            "driver": {
+              "const": "mysql"
+            },
+            "host": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 253
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "database": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "user": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32
+            },
+            "sslMode": {
+              "type": "string",
+              "enum": [
+                "verify-full",
+                "disable"
+              ]
+            },
+            "readOnly": {
+              "const": true
+            },
+            "password": {
+              "type": "string",
+              "maxLength": 4096
+            },
+            "profileId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false
         }
-      },
-      "additionalProperties": false
+      ]
     },
     "method.connection.open.result": {
       "type": "object",
@@ -877,7 +1189,12 @@
           ],
           "properties": {
             "driver": {
-              "const": "sqlite"
+              "type": "string",
+              "enum": [
+                "sqlite",
+                "postgresql",
+                "mysql"
+              ]
             },
             "readOnly": {
               "type": "boolean"
@@ -960,7 +1277,12 @@
                 "minimum": 1
               },
               "driver": {
-                "const": "sqlite"
+                "type": "string",
+                "enum": [
+                  "sqlite",
+                  "postgresql",
+                  "mysql"
+                ]
               },
               "state": {
                 "type": "string",
@@ -1003,7 +1325,8 @@
             "enum": [
               "table",
               "view",
-              "index"
+              "index",
+              "schema"
             ]
           },
           "uniqueItems": true
@@ -1048,7 +1371,8 @@
                 "enum": [
                   "table",
                   "view",
-                  "index"
+                  "index",
+                  "schema"
                 ]
               },
               "schema": {
@@ -1175,7 +1499,8 @@
           "enum": [
             "statement",
             "selection",
-            "script"
+            "script",
+            "explain"
           ]
         },
         "timeoutMs": {
@@ -1191,9 +1516,23 @@
         "cancelTokenId": {
           "type": "string",
           "minLength": 1
+        },
+        "ownerId": {
+          "$ref": "#/$defs/id"
+        },
+        "transactionId": {
+          "$ref": "#/$defs/id"
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "dependentRequired": {
+        "ownerId": [
+          "transactionId"
+        ],
+        "transactionId": [
+          "ownerId"
+        ]
+      }
     },
     "method.query.execute.result": {
       "type": "object",
@@ -1420,6 +1759,78 @@
       },
       "additionalProperties": false
     },
+    "method.result.export.params": {
+      "type": "object",
+      "required": [
+        "sessionId",
+        "sessionGeneration",
+        "executionId",
+        "resultId",
+        "format",
+        "cursor"
+      ],
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/id"
+        },
+        "sessionGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "executionId": {
+          "$ref": "#/$defs/id"
+        },
+        "resultId": {
+          "$ref": "#/$defs/id"
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "csv",
+            "json"
+          ]
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "method.result.export.result": {
+      "type": "object",
+      "required": [
+        "text",
+        "rowCount",
+        "hasMore",
+        "nextCursor"
+      ],
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rowCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "hasMore": {
+          "type": "boolean"
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
     "method.result.release.params": {
       "type": "object",
       "required": [
@@ -1510,6 +1921,125 @@
         "previousBuild": {
           "type": "string",
           "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "method.transaction.begin.params": {
+      "type": "object",
+      "required": [
+        "sessionId",
+        "sessionGeneration",
+        "ownerId"
+      ],
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/id"
+        },
+        "sessionGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "ownerId": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "additionalProperties": false
+    },
+    "method.transaction.begin.result": {
+      "type": "object",
+      "required": [
+        "transactionId",
+        "state"
+      ],
+      "properties": {
+        "transactionId": {
+          "$ref": "#/$defs/id"
+        },
+        "state": {
+          "const": "active"
+        }
+      },
+      "additionalProperties": false
+    },
+    "method.transaction.commit.params": {
+      "type": "object",
+      "required": [
+        "sessionId",
+        "sessionGeneration",
+        "ownerId",
+        "transactionId"
+      ],
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/id"
+        },
+        "sessionGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "ownerId": {
+          "$ref": "#/$defs/id"
+        },
+        "transactionId": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "additionalProperties": false
+    },
+    "method.transaction.commit.result": {
+      "type": "object",
+      "required": [
+        "transactionId",
+        "state"
+      ],
+      "properties": {
+        "transactionId": {
+          "$ref": "#/$defs/id"
+        },
+        "state": {
+          "const": "committed"
+        }
+      },
+      "additionalProperties": false
+    },
+    "method.transaction.rollback.params": {
+      "type": "object",
+      "required": [
+        "sessionId",
+        "sessionGeneration",
+        "ownerId",
+        "transactionId"
+      ],
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/id"
+        },
+        "sessionGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "ownerId": {
+          "$ref": "#/$defs/id"
+        },
+        "transactionId": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "additionalProperties": false
+    },
+    "method.transaction.rollback.result": {
+      "type": "object",
+      "required": [
+        "transactionId",
+        "state"
+      ],
+      "properties": {
+        "transactionId": {
+          "$ref": "#/$defs/id"
+        },
+        "state": {
+          "const": "rolledBack"
         }
       },
       "additionalProperties": false

@@ -186,6 +186,7 @@ const KEYWORDS: &[&str] = &[
 	"const",
 	"enum",
 	"minLength",
+	"maxLength",
 	"pattern",
 	"minimum",
 	"maximum",
@@ -196,6 +197,7 @@ const KEYWORDS: &[&str] = &[
 	"minProperties",
 	"maxProperties",
 	"required",
+	"dependentRequired",
 	"properties",
 	"additionalProperties",
 ];
@@ -299,6 +301,11 @@ impl Schema {
 						errors.push(format!("{path}: string shorter than {min}"));
 					}
 				}
+				if let Some(max) = schema.get("maxLength").and_then(Value::as_u64) {
+					if (text.chars().count() as u64) > max {
+						errors.push(format!("{path}: string longer than {max}"));
+					}
+				}
 				if let Some(pattern) = schema.get("pattern").and_then(Value::as_str) {
 					let regex = Regex::new(pattern)
 						.unwrap_or_else(|error| panic!("bad pattern {pattern}: {error}"));
@@ -367,6 +374,20 @@ impl Schema {
 					let required = required.as_str().expect("required names are strings");
 					if !object.contains_key(required) {
 						errors.push(format!("{path}: missing required property \"{required}\""));
+					}
+				}
+				if let Some(dependencies) = schema.get("dependentRequired") {
+					for (name, required) in
+						dependencies.as_object().expect("property dependency map")
+					{
+						if object.contains_key(name) {
+							for other in required.as_array().expect("dependent property names") {
+								let other = other.as_str().expect("dependent property name");
+								if !object.contains_key(other) {
+									errors.push(format!("{path}: {name} requires {other}"));
+								}
+							}
+						}
 					}
 				}
 				let properties = schema.get("properties");

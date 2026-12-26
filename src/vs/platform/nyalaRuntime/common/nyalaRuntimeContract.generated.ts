@@ -22,7 +22,11 @@ export const NYALA_RPC_REQUEST_METHODS = [
 	'query.cancel',
 	'query.getState',
 	'result.fetchPage',
+	'result.export',
 	'result.release',
+	'transaction.begin',
+	'transaction.commit',
+	'transaction.rollback',
 ] as const;
 
 export const NYALA_RPC_NOTIFICATION_METHODS = [
@@ -94,10 +98,34 @@ export interface INyalaRuntimeHealthResult {
 	readonly pendingResults: number;
 }
 
-export interface INyalaConnectionTestParams {
+export type INyalaConnectionTestParams = INyalaConnectionTestParamsSqlite | INyalaConnectionTestParamsPostgresql | INyalaConnectionTestParamsMysql;
+
+export interface INyalaConnectionTestParamsSqlite {
 	readonly driver: 'sqlite';
 	readonly path: string;
 	readonly readOnly: boolean;
+}
+
+export interface INyalaConnectionTestParamsPostgresql {
+	readonly driver: 'postgresql';
+	readonly host: string;
+	readonly port: number;
+	readonly database: string;
+	readonly user: string;
+	readonly sslMode: 'verify-full' | 'disable';
+	readonly readOnly: true;
+	readonly password?: string;
+}
+
+export interface INyalaConnectionTestParamsMysql {
+	readonly driver: 'mysql';
+	readonly host: string;
+	readonly port: number;
+	readonly database: string;
+	readonly user: string;
+	readonly sslMode: 'verify-full' | 'disable';
+	readonly readOnly: true;
+	readonly password?: string;
 }
 
 export interface INyalaConnectionTestResult {
@@ -106,10 +134,36 @@ export interface INyalaConnectionTestResult {
 	readonly elapsedMs: number;
 }
 
-export interface INyalaConnectionOpenParams {
+export type INyalaConnectionOpenParams = INyalaConnectionOpenParamsSqlite | INyalaConnectionOpenParamsPostgresql | INyalaConnectionOpenParamsMysql;
+
+export interface INyalaConnectionOpenParamsSqlite {
 	readonly driver: 'sqlite';
 	readonly path: string;
 	readonly readOnly: boolean;
+	readonly profileId?: string;
+}
+
+export interface INyalaConnectionOpenParamsPostgresql {
+	readonly driver: 'postgresql';
+	readonly host: string;
+	readonly port: number;
+	readonly database: string;
+	readonly user: string;
+	readonly sslMode: 'verify-full' | 'disable';
+	readonly readOnly: true;
+	readonly password?: string;
+	readonly profileId?: string;
+}
+
+export interface INyalaConnectionOpenParamsMysql {
+	readonly driver: 'mysql';
+	readonly host: string;
+	readonly port: number;
+	readonly database: string;
+	readonly user: string;
+	readonly sslMode: 'verify-full' | 'disable';
+	readonly readOnly: true;
+	readonly password?: string;
 	readonly profileId?: string;
 }
 
@@ -120,7 +174,7 @@ export interface INyalaConnectionOpenResult {
 }
 
 export interface INyalaConnectionOpenResultCapabilities {
-	readonly driver: 'sqlite';
+	readonly driver: 'sqlite' | 'postgresql' | 'mysql';
 	readonly readOnly: boolean;
 	readonly cancel: 'none' | 'cooperative';
 	readonly supportsTransactions: boolean;
@@ -146,7 +200,7 @@ export interface INyalaConnectionListSessionsResult {
 export interface INyalaConnectionListSessionsResultSessionsItem {
 	readonly sessionId: NyalaId;
 	readonly sessionGeneration: number;
-	readonly driver: 'sqlite';
+	readonly driver: 'sqlite' | 'postgresql' | 'mysql';
 	readonly state: 'open' | 'closed' | 'lost';
 }
 
@@ -154,7 +208,7 @@ export interface INyalaMetadataListObjectsParams {
 	readonly sessionId: NyalaId;
 	readonly sessionGeneration: number;
 	readonly schema?: string;
-	readonly kinds?: readonly ('table' | 'view' | 'index')[];
+	readonly kinds?: readonly ('table' | 'view' | 'index' | 'schema')[];
 	readonly cursor?: string | null;
 	readonly limit: number;
 }
@@ -167,7 +221,7 @@ export interface INyalaMetadataListObjectsResult {
 
 export interface INyalaMetadataListObjectsResultObjectsItem {
 	readonly name: string;
-	readonly kind: 'table' | 'view' | 'index';
+	readonly kind: 'table' | 'view' | 'index' | 'schema';
 	readonly schema?: string;
 }
 
@@ -198,10 +252,12 @@ export interface INyalaQueryExecuteParams {
 	readonly sessionId: NyalaId;
 	readonly sessionGeneration: number;
 	readonly sql: string;
-	readonly mode: 'statement' | 'selection' | 'script';
+	readonly mode: 'statement' | 'selection' | 'script' | 'explain';
 	readonly timeoutMs: number;
 	readonly maxInitialRows: number;
 	readonly cancelTokenId?: string;
+	readonly ownerId?: NyalaId;
+	readonly transactionId?: NyalaId;
 }
 
 export interface INyalaQueryExecuteResult {
@@ -253,12 +309,63 @@ export interface INyalaResultFetchPageResultColumnsItem {
 	readonly nativeType: string;
 }
 
+export interface INyalaResultExportParams {
+	readonly sessionId: NyalaId;
+	readonly sessionGeneration: number;
+	readonly executionId: NyalaId;
+	readonly resultId: NyalaId;
+	readonly format: 'csv' | 'json';
+	readonly cursor: string | null;
+}
+
+export interface INyalaResultExportResult {
+	readonly text: string;
+	readonly rowCount: number;
+	readonly hasMore: boolean;
+	readonly nextCursor: string | null;
+}
+
 export interface INyalaResultReleaseParams {
 	readonly resultId: NyalaId;
 }
 
 export interface INyalaResultReleaseResult {
 	readonly released: boolean;
+}
+
+export interface INyalaTransactionBeginParams {
+	readonly sessionId: NyalaId;
+	readonly sessionGeneration: number;
+	readonly ownerId: NyalaId;
+}
+
+export interface INyalaTransactionBeginResult {
+	readonly transactionId: NyalaId;
+	readonly state: 'active';
+}
+
+export interface INyalaTransactionCommitParams {
+	readonly sessionId: NyalaId;
+	readonly sessionGeneration: number;
+	readonly ownerId: NyalaId;
+	readonly transactionId: NyalaId;
+}
+
+export interface INyalaTransactionCommitResult {
+	readonly transactionId: NyalaId;
+	readonly state: 'committed';
+}
+
+export interface INyalaTransactionRollbackParams {
+	readonly sessionId: NyalaId;
+	readonly sessionGeneration: number;
+	readonly ownerId: NyalaId;
+	readonly transactionId: NyalaId;
+}
+
+export interface INyalaTransactionRollbackResult {
+	readonly transactionId: NyalaId;
+	readonly state: 'rolledBack';
 }
 
 export interface INyalaQueryStateChangedParams {
@@ -290,7 +397,11 @@ export interface INyalaRuntimeRequestParams {
 	readonly 'query.cancel': INyalaQueryCancelParams;
 	readonly 'query.getState': INyalaQueryGetStateParams;
 	readonly 'result.fetchPage': INyalaResultFetchPageParams;
+	readonly 'result.export': INyalaResultExportParams;
 	readonly 'result.release': INyalaResultReleaseParams;
+	readonly 'transaction.begin': INyalaTransactionBeginParams;
+	readonly 'transaction.commit': INyalaTransactionCommitParams;
+	readonly 'transaction.rollback': INyalaTransactionRollbackParams;
 }
 
 /** Every request method of the v1 catalog, keyed by its name. */
@@ -307,7 +418,11 @@ export interface INyalaRuntimeRequestResults {
 	readonly 'query.cancel': INyalaQueryCancelResult;
 	readonly 'query.getState': INyalaQueryGetStateResult;
 	readonly 'result.fetchPage': INyalaResultFetchPageResult;
+	readonly 'result.export': INyalaResultExportResult;
 	readonly 'result.release': INyalaResultReleaseResult;
+	readonly 'transaction.begin': INyalaTransactionBeginResult;
+	readonly 'transaction.commit': INyalaTransactionCommitResult;
+	readonly 'transaction.rollback': INyalaTransactionRollbackResult;
 }
 
 export type NyalaRequestMethod = keyof INyalaRuntimeRequestParams;

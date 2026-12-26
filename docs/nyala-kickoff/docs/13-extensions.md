@@ -30,6 +30,8 @@ Code OSS 的 MIT 源码与微软 Visual Studio Marketplace 服务不是一回事
 
 ## 内置扩展清单（MVP）
 
+- [`nyala.postgresql`](../../../extensions/nyala-postgresql/README.md) 随桌面版内置，扩展侧栏控制启停。声明式清单不执行脚本。Workbench 必须同时确认内置扩展已启用且 Rust 协商了相应能力。无需访问扩展市场。
+
 - `nyala-sql-language`：Sql Language features（高亮、Formatting、LSP）。
 - `nyala-runtime-client`：尽量不暴露为随意的网络 RPC，而是经 Workbench Service 使用。
 - Code OSS 内置 JS Debug/Notebook/Copilot 等组件：逐项标记 `keep/disable/remove-at-package`，首版优先禁用入口，不大规模删源码。

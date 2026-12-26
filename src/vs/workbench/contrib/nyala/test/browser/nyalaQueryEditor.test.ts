@@ -36,7 +36,7 @@ import { NyalaQueryEditorInput } from '../../query/common/nyalaQueryEditorInput.
 import { INyalaQueryDocumentService, NyalaQueryDocumentService } from '../../query/common/nyalaQueryDocumentService.js';
 import { NyalaQueryDrafts } from '../../query/common/nyalaQueryDrafts.js';
 import { NYALA_QUERY_SCHEME, nyalaQueryResource, queryIdOf } from '../../query/common/nyalaQueryResource.js';
-import { INyalaCatalog, INyalaConnectionHandle, INyalaConnectionService, INyalaConnectionState } from '../../connections/common/nyalaConnectionService.js';
+import { INyalaCatalog, INyalaConnectionHandle, INyalaConnectionService, INyalaConnectionState, INyalaRuntimeBridge } from '../../connections/common/nyalaConnectionService.js';
 import { IEditorGroup } from '../../../../services/editor/common/editorGroupsService.js';
 import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { NyalaWorkspaceConnections } from '../../query/browser/nyalaWorkspaceConnections.js';
@@ -161,7 +161,7 @@ suite('Nyala query editor', () => {
 
 	setup(() => {
 		connections = store.add(new FakeConnectionService());
-		contextService = store.add(new NyalaQueryContextService(connections, new NullLogService()));
+		contextService = store.add(new NyalaQueryContextService(connections, new NullLogService(), new class extends mock<INyalaRuntimeBridge>() { }()));
 		instantiationService = workbenchInstantiationService(undefined, store);
 		instantiationService.stub(INyalaConnectionService, connections);
 		instantiationService.stub(INyalaQueryContextService, contextService);

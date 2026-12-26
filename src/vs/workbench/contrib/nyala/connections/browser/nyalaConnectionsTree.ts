@@ -15,7 +15,8 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { hasKey } from '../../../../../base/common/types.js';
 import { localize } from '../../../../../nls.js';
-import { INyalaCatalog, INyalaConnectionHandle, INyalaConnectionService, INyalaConnectionState } from '../common/nyalaConnectionService.js';
+import { asRuntimeError } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeRequest.js';
+import { connectionTargetDescription, connectionTargetLabel, INyalaCatalog, INyalaConnectionHandle, INyalaConnectionService, INyalaConnectionState } from '../common/nyalaConnectionService.js';
 
 export const enum NyalaConnectionNodeKind {
 	Profile,
@@ -23,9 +24,21 @@ export const enum NyalaConnectionNodeKind {
 	Group,
 	Object,
 	Column,
+	LoadMore,
+	Schema,
 }
 
 export type NyalaConnectionGroup = 'tables' | 'views' | 'indexes';
+
+const objectKinds = { tables: 'table', views: 'view', indexes: 'index' } as const;
+
+interface IGroupPages {
+	readonly parent: INyalaConnectionNode;
+	readonly objects: Map<string, INyalaConnectionNode>;
+	cursor?: string;
+	more?: INyalaConnectionNode;
+	pending?: Promise<void>;
+}
 
 export interface INyalaConnectionNode {
 	readonly kind: NyalaConnectionNodeKind;
@@ -35,6 +48,7 @@ export interface INyalaConnectionNode {
 	readonly description?: string;
 	readonly profileId?: string;
 	readonly group?: NyalaConnectionGroup;
+	readonly schema?: string;
 	readonly objectName?: string;
 	readonly icon?: ThemeIcon;
 }
@@ -48,18 +62,19 @@ const GROUPS: readonly { readonly group: NyalaConnectionGroup; readonly label: (
 /** The one row a profile has while it is not connected: what happened and what to do next. */
 function statusRow(state: INyalaConnectionState): INyalaConnectionNode {
 	const id = `${state.profile.profileId}:status`;
+	const description = connectionTargetDescription(state.profile.target);
 	const detail = state.error ? (hasKey(state.error, { data: true }) ? state.error.data.safeDetail ?? state.error.message : state.error.message) : '';
 	switch (state.status) {
 		case 'testing':
-			return { kind: NyalaConnectionNodeKind.Status, id, label: localize('nyala.connections.testing', 'Testing connection...'), description: state.profile.target.path, profileId: state.profile.profileId, icon: Codicon.loading };
+			return { kind: NyalaConnectionNodeKind.Status, id, label: localize('nyala.connections.testing', 'Testing connection...'), description, profileId: state.profile.profileId, icon: Codicon.loading };
 		case 'connecting':
-			return { kind: NyalaConnectionNodeKind.Status, id, label: localize('nyala.connections.connecting', 'Connecting...'), description: state.profile.target.path, profileId: state.profile.profileId, icon: Codicon.loading };
+			return { kind: NyalaConnectionNodeKind.Status, id, label: localize('nyala.connections.connecting', 'Connecting...'), description, profileId: state.profile.profileId, icon: Codicon.loading };
 		case 'lost':
 			return { kind: NyalaConnectionNodeKind.Status, id, label: localize('nyala.connections.lost', 'Connection lost'), description: detail || localize('nyala.connections.lost.hint', 'The runtime restarted; connect again.'), profileId: state.profile.profileId, icon: Codicon.warning };
 		case 'error':
 			return { kind: NyalaConnectionNodeKind.Status, id, label: localize('nyala.connections.failed', 'Connection failed'), description: detail, profileId: state.profile.profileId, icon: Codicon.error };
 		default:
-			return { kind: NyalaConnectionNodeKind.Status, id, label: localize('nyala.connections.disconnected', 'Not connected'), description: state.profile.target.path, profileId: state.profile.profileId, icon: Codicon.plug };
+			return { kind: NyalaConnectionNodeKind.Status, id, label: localize('nyala.connections.disconnected', 'Not connected'), description, profileId: state.profile.profileId, icon: Codicon.plug };
 	}
 }
 
@@ -92,6 +107,7 @@ export class NyalaConnectionsDataSource implements IAsyncDataSource<INyalaConnec
 	/** Refresh and reconnect replace only that profile's catalog. Never reuse a previous
 	 * session's columns or re-describe a different profile just because this tree changed. */
 	private readonly columns = new WeakMap<INyalaCatalog, Map<string, INyalaConnectionNode[]>>();
+	private readonly pages = new WeakMap<INyalaCatalog, Map<string, IGroupPages>>();
 
 	hasChildren(element: INyalaConnectionService | INyalaConnectionNode): boolean {
 		if (!isNode(element)) {
@@ -99,6 +115,7 @@ export class NyalaConnectionsDataSource implements IAsyncDataSource<INyalaConnec
 		}
 		switch (element.kind) {
 			case NyalaConnectionNodeKind.Profile:
+			case NyalaConnectionNodeKind.Schema:
 			case NyalaConnectionNodeKind.Group:
 				return true;
 			case NyalaConnectionNodeKind.Object:
@@ -113,8 +130,8 @@ export class NyalaConnectionsDataSource implements IAsyncDataSource<INyalaConnec
 			return element.connections.map(state => ({
 				kind: NyalaConnectionNodeKind.Profile,
 				id: state.profile.profileId,
-				label: state.profile.displayName || state.profile.target.path.split(/[\\/]/).pop() || state.profile.target.path,
-				description: state.profile.target.path,
+				label: state.profile.displayName || connectionTargetLabel(state.profile.target),
+				description: connectionTargetDescription(state.profile.target),
 				profileId: state.profile.profileId,
 				icon: Codicon.database,
 			}));
@@ -125,32 +142,162 @@ export class NyalaConnectionsDataSource implements IAsyncDataSource<INyalaConnec
 				if (!state || state.status !== 'connected' || !state.handle) {
 					return [statusRow(state ?? detachedState(element))];
 				}
-				return GROUPS.map(({ group, label, icon }) => ({
-					kind: NyalaConnectionNodeKind.Group,
-					id: `${element.id}:${group}`,
-					label: label(),
-					profileId: element.profileId,
-					group,
-					icon,
-				}));
+				return state.profile.target.driver === 'sqlite' ? this.groups(element) : this.objectsOf(element);
 			}
-			case NyalaConnectionNodeKind.Group: {
-				const names = this.service?.catalog(element.profileId ?? '')?.[element.group ?? 'tables'] ?? [];
-				return names.map(name => ({
-					kind: NyalaConnectionNodeKind.Object,
-					id: `${element.id}:${encodeURIComponent(name)}`,
-					label: name,
-					profileId: element.profileId,
-					group: element.group,
-					objectName: name,
-					icon: element.group === 'indexes' ? Codicon.listSelection : Codicon.symbolField,
-				}));
-			}
+			case NyalaConnectionNodeKind.Schema:
+				return this.groups(element);
+			case NyalaConnectionNodeKind.Group:
+				return this.objectsOf(element);
 			case NyalaConnectionNodeKind.Object:
 				return this.columnsOf(element);
 			default:
 				return [];
 		}
+	}
+
+	private groups(element: INyalaConnectionNode): INyalaConnectionNode[] {
+		return GROUPS.map(({ group, label, icon }) => ({
+			kind: NyalaConnectionNodeKind.Group,
+			id: `${element.id}:${group}`,
+			label: label(),
+			profileId: element.profileId,
+			schema: element.schema,
+			group,
+			icon,
+		}));
+	}
+
+	private objectRow(parent: INyalaConnectionNode, name: string): INyalaConnectionNode {
+		const { group, profileId, schema } = parent;
+		if (!group) {
+			return {
+				kind: NyalaConnectionNodeKind.Schema,
+				id: `${parent.id}:@schema-${encodeURIComponent(name)}`,
+				label: name, profileId, schema: name, icon: Codicon.symbolNamespace,
+				description: localize('nyala.connections.permissions', "Filtered by permissions"),
+			};
+		}
+		return {
+			kind: NyalaConnectionNodeKind.Object,
+			id: `${parent.id}:${encodeURIComponent(name)}`,
+			label: name, profileId, group, schema, objectName: name,
+			icon: group === 'indexes' ? Codicon.listSelection : Codicon.symbolField,
+		};
+	}
+
+	private async objectsOf(parent: INyalaConnectionNode): Promise<INyalaConnectionNode[]> {
+		const { profileId, group, schema } = parent;
+		if (!profileId) {
+			return [];
+		}
+		const catalog = this.service.catalog(profileId);
+		if (!catalog) {
+			return [];
+		}
+		if (group && !schema && !catalog.partial) {
+			return catalog[group].map(name => this.objectRow(parent, name));
+		}
+		const handle = handleOf(this.service, profileId);
+		if (!handle) {
+			return [];
+		}
+		let groups = this.pages.get(catalog);
+		if (!groups) {
+			groups = new Map();
+			this.pages.set(catalog, groups);
+		}
+		const key = `${parent.id}:@more`;
+		let pages = groups.get(key);
+		if (!pages) {
+			pages = { parent, objects: new Map() };
+			groups.set(key, pages);
+			if (group) {
+				pages.pending = this.readPage(handle, catalog, pages);
+			} else {
+				// The initial catalog is already the first schema page.
+				for (const name of catalog.schemas ?? []) {
+					pages.objects.set(name, this.objectRow(parent, name));
+				}
+				pages.cursor = catalog.schemaCursor;
+				this.updateMoreRow(pages, false);
+			}
+		}
+		await pages.pending;
+		if (this.service.catalog(profileId) !== catalog) {
+			return [];
+		}
+		const rows = [...pages.objects.values()];
+		if (pages.more) {
+			rows.push(pages.more);
+		}
+		if (!rows.length && catalog.schemas) {
+			const mysql = this.stateOf(parent)?.profile.target.driver === 'mysql';
+			rows.push({
+				kind: NyalaConnectionNodeKind.Status, id: parent.id + ':@empty', profileId,
+				label: group ? localize('nyala.connections.noVisibleObjects', "No objects visible to this role")
+					: mysql ? localize('nyala.connections.noVisibleDatabases', "No databases visible to this account")
+						: localize('nyala.connections.noVisibleSchemas', "No schemas visible to this role"),
+				icon: Codicon.info,
+			});
+		}
+		return rows;
+	}
+
+	async loadMore(row: INyalaConnectionNode): Promise<void> {
+		const { profileId } = row;
+		const catalog = profileId && this.service.catalog(profileId);
+		const handle = handleOf(this.service, profileId);
+		if (!catalog || !handle) {
+			return;
+		}
+		const pages = this.pages.get(catalog)?.get(row.id);
+		if (pages?.more === row) {
+			pages.pending ??= this.readPage(handle, catalog, pages);
+			await pages.pending;
+		}
+	}
+
+	private async readPage(handle: INyalaConnectionHandle, catalog: INyalaCatalog, pages: IGroupPages): Promise<void> {
+		const { profileId } = handle;
+		const { group, schema } = pages.parent;
+		const kind = group ? objectKinds[group] : 'schema';
+		let failed = false;
+		try {
+			const page = await this.service.listObjects(handle, [kind], pages.cursor, schema);
+			if (this.service.catalog(profileId) !== catalog || handleOf(this.service, profileId) !== handle) {
+				return;
+			}
+			if (page.objects.some(object => object.kind !== kind || (schema !== undefined && object.schema !== schema)) || (page.hasMore && (!page.nextCursor || page.nextCursor === pages.cursor || !page.objects.length))) {
+				throw new Error('Invalid metadata page');
+			}
+			for (const { name } of page.objects) {
+				if (!pages.objects.has(name)) {
+					pages.objects.set(name, this.objectRow(pages.parent, name));
+				}
+			}
+			pages.cursor = page.hasMore ? page.nextCursor ?? undefined : undefined;
+		} catch {
+			failed = true;
+		} finally {
+			pages.pending = undefined;
+		}
+		this.updateMoreRow(pages, failed);
+	}
+
+	private updateMoreRow(pages: IGroupPages, failed: boolean): void {
+		const { id, profileId, group, schema } = pages.parent;
+		pages.more = failed || pages.cursor ? {
+			kind: NyalaConnectionNodeKind.LoadMore,
+			id: `${id}:@more`,
+			profileId, group, schema,
+			get label() {
+				if (pages.pending) {
+					return localize('nyala.connections.loadingMore', "Loading…");
+				}
+				return failed ? localize('nyala.connections.retryPage', "Retry Loading Objects") : localize('nyala.connections.more', "Load More…");
+			},
+			icon: failed ? Codicon.refresh : Codicon.ellipsis,
+		} : undefined;
 	}
 
 	private async columnsOf(element: INyalaConnectionNode): Promise<INyalaConnectionNode[]> {
@@ -172,10 +319,11 @@ export class NyalaConnectionsDataSource implements IAsyncDataSource<INyalaConnec
 
 		let rows: INyalaConnectionNode[];
 		try {
-			const described = await this.service.describe(handle, { name: element.objectName });
+			const described = await this.service.describe(handle, { name: element.objectName, ...(element.schema !== undefined ? { schema: element.schema } : {}) });
 			rows = columnRows(handle.profileId, element.id, described.columns);
 		} catch (error) {
-			rows = [this.errorRow(element, error instanceof Error ? error.message : String(error))];
+			const structured = asRuntimeError(error);
+			rows = [this.errorRow(element, structured?.data.safeDetail ?? structured?.message ?? (error instanceof Error ? error.message : String(error)))];
 		}
 		if (this.service.catalog(handle.profileId) !== catalog) {
 			return [];

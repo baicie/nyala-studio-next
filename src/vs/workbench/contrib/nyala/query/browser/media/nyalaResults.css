@@ -16,6 +16,7 @@
 
 .nyala-results-toolbar {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
 	gap: 8px;
 	min-height: 24px;
@@ -59,8 +60,8 @@
 	flex: 1;
 	overflow-anchor: none;
 	overscroll-behavior: contain;
-	user-select: text;
-	-webkit-user-select: text;
+	user-select: none;
+	-webkit-user-select: none;
 	overflow: auto;
 	outline: none;
 	border: 1px solid var(--vscode-editorWidget-border);
@@ -121,11 +122,68 @@
 	user-select: none;
 }
 
-.nyala-results-row:hover .nyala-results-cell {
+.nyala-results-cell {
+	cursor: cell;
+}
+
+.nyala-results-row:hover .nyala-results-cell:not([aria-selected="true"]) {
 	background: var(--vscode-list-hoverBackground);
 }
 
 .nyala-results-null {
 	color: var(--vscode-descriptionForeground);
 	font-style: italic;
+}
+
+.nyala-results-cell[aria-selected="true"] {
+	background: var(--vscode-list-inactiveSelectionBackground);
+	color: var(--vscode-list-inactiveSelectionForeground, inherit);
+	outline: 1px solid var(--vscode-contrastActiveBorder, transparent);
+	outline-offset: -1px;
+}
+
+.nyala-results-table-container:focus .nyala-results-cell[aria-selected="true"] {
+	background: var(--vscode-list-activeSelectionBackground);
+	color: var(--vscode-list-activeSelectionForeground);
+}
+
+.nyala-results-table-container:focus .nyala-results-cell[id] {
+	outline: 2px solid var(--vscode-list-focusAndSelectionOutline, var(--vscode-focusBorder));
+	outline-offset: -2px;
+}
+
+.nyala-explain-plan {
+	overflow: auto;
+	flex: 1;
+	padding: 4px;
+	user-select: text;
+	-webkit-user-select: text;
+	font-variant-numeric: tabular-nums;
+}
+
+.nyala-plan-node .nyala-plan-node {
+	margin-inline-start: 9px;
+	padding-inline-start: 12px;
+	border-inline-start: 1px solid var(--vscode-tree-indentGuidesStroke);
+}
+
+.nyala-plan-node > summary {
+	cursor: pointer;
+	padding: 4px 0;
+	overflow-wrap: anywhere;
+}
+
+.nyala-plan-node > summary:hover {
+	background: var(--vscode-list-hoverBackground);
+}
+
+.nyala-plan-estimate {
+	margin-inline-start: 12px;
+	color: var(--vscode-descriptionForeground);
+}
+
+.nyala-plan-property {
+	margin: 2px 0 4px 20px;
+	font-family: var(--monaco-monospace-font);
+	overflow-wrap: anywhere;
 }

@@ -27,6 +27,10 @@ export const enum NyalaRuntimeCommand {
 	DescribeObject = 'metadata.describe',
 	/** Starts one execution against an already opened session (`query.execute`). */
 	QueryExecute = 'query.execute',
+	/** Manual read-only transaction controls on the original physical connection. */
+	TransactionBegin = 'transaction.begin',
+	TransactionCommit = 'transaction.commit',
+	TransactionRollback = 'transaction.rollback',
 	/** Asks a running execution to stop; the reply is a request outcome, not the final state. */
 	QueryCancel = 'query.cancel',
 	/** Reads the authoritative state of one execution, used to calibrate a sequence gap. */
@@ -35,7 +39,17 @@ export const enum NyalaRuntimeCommand {
 	ResultFetchPage = 'result.fetchPage',
 	/** Releases a result handle. Idempotent at the runtime; the service sends it at most once. */
 	ResultRelease = 'result.release',
+	/** Streams a fragment of a retained result. No file names cross this channel. */
+	ResultExport = 'result.export',
 }
+
+export const NYALA_QUERY_FEATURES: readonly string[] = [
+	'metadata.listObjects',
+	'query.execute',
+	'query.cancel',
+	'result.fetchPage',
+	'result.release',
+];
 
 /**
  * `supportedFeatures` the supervisor negotiates in `runtime.hello`. It is every v1 feature the
@@ -45,11 +59,13 @@ export const enum NyalaRuntimeCommand {
  */
 export const NYALA_RUNTIME_FEATURES: readonly string[] = [
 	'sqlite',
-	'metadata.listObjects',
-	'query.execute',
-	'query.cancel',
-	'result.fetchPage',
-	'result.release',
+	'postgresql',
+	'mysql',
+	'mysql.tools',
+	'transaction',
+	...NYALA_QUERY_FEATURES,
+	'query.explain',
+	'result.export',
 ];
 
 /** Events the renderer may listen to. */
@@ -82,6 +98,14 @@ export interface INyalaQueryStateChangedEvent {
  * process never heard of it.
  */
 export interface INyalaRuntimeState {
+	/** Only advertised after the driver and all required query features are negotiated. */
+	readonly supportsPostgreSQL?: boolean;
+	readonly supportsMySQL?: boolean;
+	/** Before RPC 1.4, query.explain and result.export applied only to PostgreSQL. */
+	readonly supportsMySQLTools?: boolean;
+	readonly supportsExplain?: boolean;
+	readonly supportsResultExport?: boolean;
+	readonly supportsTransactions?: boolean;
 	readonly generation: number;
 	readonly status: 'idle' | 'starting' | 'ready' | 'restarting' | 'failed' | 'stopped';
 	/** Present when `status` is `failed`; already sanitized by the supervisor. */

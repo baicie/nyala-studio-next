@@ -2,9 +2,15 @@
 
 ## TODO
 
-2026-12-17 · [开发路线图](19-roadmap.md) · [本机试用进度](../PROGRESS.md) · [试用和安装方法](../../adr/0009-sqlite-preview.md)
+2026-12-26 · [开发路线图](19-roadmap.md) · [本机试用进度](../PROGRESS.md) · [试用和安装方法](../../adr/0009-sqlite-preview.md)
 
-### 当前轮 · SQLite 只读试用
+### 当前轮 · PostgreSQL 只读预览
+
+- [x] **N-301 首轮。** 内置扩展、Rust PostgreSQL 连接、TLS 主机名与证书校验、凭据隔离、按权限浏览模式和对象。见 [ADR 0010](../../adr/0010-postgresql-readonly.md)。
+- [x] **N-302 只读部分、N-305 首轮。** 只读单语句查询、结果分页、取消、断线处理与双库隔离。[可复现测试](15-testing-performance.md#postgresql-只读预览验收)。
+- [ ] 扩展真实环境覆盖，验证系统凭据服务跨重启、远端受信任 TLS 和其他平台，继续 N-302 执行计划、N-303 补全、N-304 导出及完整 N-305。
+
+### 上一轮 · SQLite 只读试用
 
 - [x] **N-203 / N-204 查询隔离。** [合并前回归](15-testing-performance.md)已覆盖同库跨标签取消、重跑脚本释放旧结果、主进程拒绝可写连接。
 - [x] 在 macOS arm64 安装 `73f1f0ccd0a`。双库查询、翻页、取消、标签命名和重载已通过[本地验证](15-testing-performance.md)。
@@ -46,8 +52,12 @@
 
 ### 后续阶段 · 分轮验收
 
-- [ ] **P3** 在扩展侧栏管理 PostgreSQL 连接器。先验证认证、元数据和跨库隔离，再交付 SQL 补全、执行计划和流式导出。
-- [ ] **P4** 接入 MySQL 预览，演练事务提交时断线，验证查询历史隐私选项和单平台升级回滚。
+- [ ] **P3** 完成 PostgreSQL 预览剩余验收、SQL 补全、执行计划和流式导出。
+- [x] **P4.1** 接入 MySQL 8.4 只读预览，在本机验证连接、元数据、执行和取消。
+- [x] **P4.1 扩展** 在 MySQL 真库验证[表名与字段补全、静态计划、完整 CSV 和 JSON 导出](../../adr/0013-mysql-query-tools.md)。
+- [x] **N-402 只读事务。** 绑定原查询标签与会话，验证提交、回滚、读取断线及提交回执丢失后无重放。
+- [x] **N-403 本地查询历史。** 验证检索、收藏、删除、隐私设置、关闭与清空。
+- [ ] **P4 后续** 验证单平台安装升级和失败回滚。
 - [ ] **P5 可选** 用真实慢 SQL 复查索引建议的依据。由 Codex 调用 Nyala 的本地 MCP 工具，验证越权请求被拒绝，生成草稿不执行。
 - [ ] **P6** 完成 macOS、Windows 安装升级回滚、上游同步回归、安全与许可审查、签名和发行文档。此项不依赖 P5。
 
@@ -99,11 +109,11 @@
 
 | ID | Priority | Depends | 任务 | 验收/证据 |
 |---|---|---|---|---|
-| N-201 | P0 | N-105,N-005 | Connections Tree | [自动重连后恢复树位置](../../adr/0006-p2-workbench-runtime-bridge.md)。[树节点右键菜单](../../adr/0007-n202-query-editor-context.md)支持连接操作、新建绑定查询和生成 SELECT。 [试用版活动栏](06-ui-ux.md)默认固定数据库、资源管理器、扩展，底部保留管理齿轮并默认隐藏账户入口。升级保留手动布局和账户显示偏好。 加载/错误/Refresh/离线 · **首轮交付**（`feat/p2-connections-foundation`，PR B）：受控 IPC 桥（六命令白名单、Main 侧参数校验、按窗口绑定）、Profile/Session/Generation 身份、`WorkbenchAsyncDataTree` 的 Connections 视图（连接/断开/刷新/展开表列/`lost` 状态）。未做：profile 删除与编辑、catalog 分页加载更多、桌面原生 E2E；见 [ADR 0006](../../adr/0006-p2-workbench-runtime-bridge.md)。**合并后加固**（`fix/post-merge-safety-closure`）：Profile 身份改为 `p_<uuid>` 并与路径去重分离、连接尝试计数器（重叠 connect / connect 期间 disconnect / catalog 失败不再泄漏 session）、`executionRollback` 不再被只读失败覆盖；浏览器套件从占位断言改为真实 Connections 树（18 passing） |
+| N-201 | P0 | N-105,N-005 | Connections Tree | [自动重连后恢复树位置](../../adr/0006-p2-workbench-runtime-bridge.md)。[树节点右键菜单](../../adr/0007-n202-query-editor-context.md)支持连接操作、新建绑定查询和生成 SELECT。 [试用版活动栏](06-ui-ux.md)默认固定数据库、资源管理器、扩展，底部保留管理齿轮并默认隐藏账户入口。升级保留手动布局和账户显示偏好。 加载/错误/Refresh/离线 · **首轮交付**（`feat/p2-connections-foundation`，PR B）：受控 IPC 桥（六命令白名单、Main 侧参数校验、按窗口绑定）、Profile/Session/Generation 身份、`WorkbenchAsyncDataTree` 的 Connections 视图（连接/断开/刷新/展开表列/`lost` 状态）。大目录按分组分页，超过 1,000 个对象可继续加载，失败可重试。待做 profile 删除与编辑；见 [ADR 0006](../../adr/0006-p2-workbench-runtime-bridge.md)。**合并后加固**（`fix/post-merge-safety-closure`）：Profile 身份改为 `p_<uuid>` 并与路径去重分离、连接尝试计数器（重叠 connect / connect 期间 disconnect / catalog 失败不再泄漏 session）、`executionRollback` 不再被只读失败覆盖；浏览器套件从占位断言改为真实 Connections 树（18 passing） |
 | N-202 | P0 | N-106,N-005 | Query EditorInput + Context | [工作区自动恢复连接绑定](../../adr/0007-n202-query-editor-context.md)。[查询标签](06-ui-ux.md)按窗口编号，生成 SELECT 时显示表名或视图名。两 Tab 不串 profile/session · **首轮交付**（`feat/n202-query-editor-context`，Draft PR）：原生 `EditorInput`/`EditorPane`（`AbstractTextCodeEditor` + Monaco）、每个查询一个 `NyalaQueryContext`（`queryId`/`profileId`/`sessionId`/`sessionGeneration`/`runtimeGeneration`/`readOnly`/`defaultDatabase`/`defaultSchema`）、`nyala-query://local/<queryId>`（不含路径/连接串/凭据）、`Nyala: New Query` 与显式 `Nyala: Change Query Connection`；运行时换代、Profile 断开或被重连都会解除绑定且不自动改绑。切换连接期间（`switching`）没有执行目标，切换失败不回退旧连接，只有最新一次选择能生效。同一 `queryId` 的多个 Input 通过 `NyalaQueryDocument` 共享文本与上下文（引用计数，最后一个关闭才销毁）；本地试用分支已接入手动保存和重开文件。未关联文件的标签仅序列化 `queryId`。可选本地草稿待交付。见 [ADR 0007](../../adr/0007-n202-query-editor-context.md) |
 | N-203 | P0 | N-202 | Commands & Keybindings | **实现完成（Draft PR #51）**：选区/当前语句/全文三种模式；`Ctrl/Cmd+Enter` 选区优先否则当前语句，`Shift+Ctrl/Cmd+Enter` 全文；多语句选区明确拒绝并指向 Execute Script；SQL-aware 分割含 SQLite Trigger；执行快照在第一个 `await` 前冻结；`canExecute()` 门禁；按 `ExecutionId` 取消/校准，取消回复不覆盖权威状态；结果租约与每窗口上限；Main 进程白名单、参数与回复校验，`sent`/`answered` 区分未执行与未知；见 [ADR 0008](../../adr/0008-n203-query-execution.md) 与 [实施拆分](32-n203-execution-plan.md) |
 | N-204 | P0 | N-107 | Basic Result Panel | [SQLite 只读试用](../../adr/0009-sqlite-preview.md)默认固定 SQL Results 和 Output。结果标题已显示连接名、行数或分页范围、运行时耗时。Output 默认显示 Nyala Runtime，可通过 Show All Logs... 选择其他通道。大结果浏览见 N-205 |
-| N-205 | P0 | N-204 | Virtualized Grid + Byte Cache | [本机试用](11-result-grid.md)，10 万行 × 20 / 100 列的按需加载、虚拟行列和有界缓存 |
+| N-205 | P0 | N-204 | Virtualized Grid + Byte Cache | [本机试用](11-result-grid.md)，10 万行 × 20 / 100 列的按需加载、虚拟行列和有界缓存。支持单格和矩形选区，按原值或带列名复制 TSV，缓存淘汰后提示 |
 | N-206 | P0 | N-202 | SQL 文件保存与可选草稿 | [分两轮验收](#todo)。手动保存失败保留修改，重开后手动选库。草稿默认关闭，可恢复和清空，无自动重放 |
 | N-207 | P0 | N-201..206 | SQLite Desktop E2E | 连接→编辑→执行→结果→重启 |
 | N-208 | P1 | N-203 | Connection UI accessibility | [Light 2026 默认主题](06-ui-ux.md)已验证。键盘、屏读、缩放与其他主题仍待全面验证 |
@@ -113,18 +123,18 @@
 | ID | Priority | Depends | 任务 | 验收/证据 |
 |---|---|---|---|---|
 | N-301 | P0 | N-104 | PG Driver TLS/Auth/Metadata | 真 PG 集成测试 |
-| N-302 | P0 | N-301 | PG Execute/Cancel/Explain | 长查询 Cancel + Plan 树 |
-| N-303 | P0 | N-202 | SQL Extension + LSP | PG Schema/列补全/降级 |
-| N-304 | P1 | N-205 | Streamed export | CSV/JSON、权限、内存 |
-| N-305 | P1 | N-301..304 | PG Real Workflow E2E | 双 Tab 跨库、错误/断线/只读 |
+| N-302 | P0 | N-301 | PG Execute/Cancel/Explain | 本机预览，取消与静态计划树 |
+| N-303 | P0 | N-202 | SQL Extension + LSP | [本机预览](../../adr/0011-postgresql-tools.md)，使用 Monaco 提供器补全模式、表、字段和离线关键词，独立 LSP 待评估 |
+| N-304 | P1 | N-205 | Streamed export | 本机预览，PostgreSQL 完整结果分片写入 CSV 或 JSON，限制权限、大小及并发 |
+| N-305 | P1 | N-301..304 | PG Real Workflow E2E | 双标签隔离、错误、断线、只读、计划及导出，见[真库测试矩阵](15-testing-performance.md#postgresql-只读预览验收) |
 
 ## P4 · Reliability & Distribution
 
 | ID | Priority | Depends | 任务 | 验收/证据 |
 |---|---|---|---|---|
-| N-401 | P0 | N-301 | MySQL Preview Driver | 核心类型/元数据/查询/取消能力表 |
-| N-402 | P0 | N-108 | Transaction ownership & uncertain state | COMMIT 断线测试 |
-| N-403 | P0 | N-206 | Query History/privacy settings | 删除与不保存模式测试 |
+| N-401 | P0 | N-301 | MySQL Preview Driver | 本机只读预览及查询工具，见[驱动能力](09-drivers-metadata.md#mysql)及[测试矩阵](15-testing-performance.md#mysql-只读预览验收) |
+| N-402 | P0 | N-108 | Transaction ownership & uncertain state | [本机只读预览](../../adr/0014-transaction-ownership.md)已验证三驱动事务归属，MySQL 和 PostgreSQL 丢失 COMMIT 回执后显示未知并阻止重放 |
+| N-403 | P0 | N-206 | Query History/privacy settings | [本地预览](../../adr/0015-query-history.md)覆盖历史检索、脱敏、收藏、删除、不保存与清空 |
 | N-404 | P0 | N-004,N-207 | Installer/Update/signing audit | 单平台完整 Install/Uninstall |
 | N-405 | P1 | N-404 | Windows/macOS native packaging | [macOS arm64 本地试用](../../adr/0009-sqlite-preview.md)包含 Rust release 引擎、签名检查和安装后查询冒烟。Windows、双平台 CI 产物与正式签名仍待交付 |
 | N-406 | P1 | N-405 | Upstream bump rehearsal | 冲突/工时/回归报告 |

@@ -1,5 +1,7 @@
 {"jsonrpc":"2.0","id":"rq_001","method":"runtime.hello","params":{"protocolMajor":1,"protocolMinor":0,"clientBuild":"0.0.1-dev.0","supportedFeatures":["sqlite","metadata.listObjects","query.execute","query.cancel","result.fetchPage","result.release"]}}
-{"jsonrpc":"2.0","id":"rq_001","result":{"protocolMajor":1,"protocolMinor":0,"runtimeBuild":"0.1.0-dev.0","features":["sqlite","metadata.listObjects","query.execute","query.cancel","result.fetchPage","result.release"],"limits":{"frameMaxBytes":8388608,"maxInitialRows":200,"maxPageRows":1000,"maxResultTtlSecs":300,"maxConcurrentExecutions":4}}}
+{"jsonrpc":"2.0","id":"rq_001","result":{"protocolMajor":1,"protocolMinor":5,"runtimeBuild":"0.1.0-dev.0","features":["sqlite","metadata.listObjects","query.execute","query.cancel","result.fetchPage","result.release"],"limits":{"frameMaxBytes":8388608,"maxInitialRows":200,"maxPageRows":1000,"maxResultTtlSecs":300,"maxConcurrentExecutions":4}}}
+{"jsonrpc":"2.0","id":"rq_001a","method":"connection.test","params":{"driver":"mysql","host":"db.example","port":3306,"database":"shop","user":"reader","sslMode":"verify-full","readOnly":true}}
+{"jsonrpc":"2.0","id":"rq_001a","error":{"code":-32011,"message":"Protocol mismatch","data":{"kind":"PROTOCOL_MISMATCH","retryable":false}}}
 {"jsonrpc":"2.0","id":"rq_002","method":"runtime.health","params":{}}
 {"jsonrpc":"2.0","id":"rq_002","result":{"status":"ok","uptimeMs":1240,"activeSessions":1,"activeExecutions":0,"pendingResults":1}}
 {"jsonrpc":"2.0","id":"rq_003","method":"connection.test","params":{"driver":"sqlite","path":"/tmp/nyala-demo.sqlite","readOnly":true}}
@@ -14,6 +16,8 @@
 {"jsonrpc":"2.0","method":"query.stateChanged","params":{"executionId":"ex_001","sequence":3,"state":"completed","resultIds":["rs_001"],"elapsedMs":11}}
 {"jsonrpc":"2.0","id":"rq_007","method":"result.fetchPage","params":{"resultId":"rs_001","cursor":null,"limit":200}}
 {"jsonrpc":"2.0","id":"rq_007","result":{"columns":[{"ordinal":0,"name":"answer","nativeType":"INTEGER"}],"rows":[[{"type":"int64","text":"1"}]],"hasMore":false,"nextCursor":null,"rowCountEstimate":1}}
+{"jsonrpc":"2.0","id":"rq_007a","method":"result.export","params":{"sessionId":"s_001","sessionGeneration":1,"executionId":"ex_001","resultId":"rs_001","format":"csv","cursor":null}}
+{"jsonrpc":"2.0","id":"rq_007a","error":{"code":-32011,"message":"Protocol mismatch","data":{"kind":"PROTOCOL_MISMATCH","retryable":false,"safeDetail":"method needs a feature this runtime did not negotiate"}}}
 {"jsonrpc":"2.0","id":"rq_008","method":"result.release","params":{"resultId":"rs_001"}}
 {"jsonrpc":"2.0","id":"rq_008","result":{"released":true}}
 {"jsonrpc":"2.0","id":"rq_009","method":"query.execute","params":{"sessionId":"s_001","sessionGeneration":1,"sql":"SELECT FROM WHERE","mode":"statement","timeoutMs":30000,"maxInitialRows":200}}
@@ -28,6 +32,12 @@
 {"jsonrpc":"2.0","id":"rq_012","result":{"executionId":"ex_002","state":"cancelled","sequence":3,"elapsedMs":5}}
 {"jsonrpc":"2.0","id":"rq_013","method":"result.fetchPage","params":{"resultId":"rs_001","cursor":null,"limit":200}}
 {"jsonrpc":"2.0","id":"rq_013","error":{"code":-32009,"message":"Result handle expired","data":{"kind":"RESULT_EXPIRED","retryable":false,"safeDetail":"result released or ttl exceeded"}}}
+{"jsonrpc":"2.0","id":"rq_tx1","method":"transaction.begin","params":{"sessionId":"s_001","sessionGeneration":1,"ownerId":"tab_001"}}
+{"jsonrpc":"2.0","id":"rq_tx1","error":{"code":-32011,"message":"Protocol mismatch","data":{"kind":"PROTOCOL_MISMATCH","retryable":false,"safeDetail":"method needs a feature this runtime did not negotiate"}}}
+{"jsonrpc":"2.0","id":"rq_tx2","method":"transaction.commit","params":{"sessionId":"s_001","sessionGeneration":1,"ownerId":"tab_001","transactionId":"tx_001"}}
+{"jsonrpc":"2.0","id":"rq_tx2","error":{"code":-32011,"message":"Protocol mismatch","data":{"kind":"PROTOCOL_MISMATCH","retryable":false,"safeDetail":"method needs a feature this runtime did not negotiate"}}}
+{"jsonrpc":"2.0","id":"rq_tx3","method":"transaction.rollback","params":{"sessionId":"s_001","sessionGeneration":1,"ownerId":"tab_001","transactionId":"tx_001"}}
+{"jsonrpc":"2.0","id":"rq_tx3","error":{"code":-32011,"message":"Protocol mismatch","data":{"kind":"PROTOCOL_MISMATCH","retryable":false,"safeDetail":"method needs a feature this runtime did not negotiate"}}}
 {"jsonrpc":"2.0","id":"rq_014","method":"connection.close","params":{"sessionId":"s_001","sessionGeneration":1}}
 {"jsonrpc":"2.0","id":"rq_014","result":{"closed":true}}
 {"jsonrpc":"2.0","method":"runtime.restarted","params":{"reason":"unexpected-exit","pendingExecutions":"unknown","previousBuild":"0.1.0-dev.0"}}

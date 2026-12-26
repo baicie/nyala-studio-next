@@ -370,7 +370,7 @@ fn order(kind: &str) -> usize {
 }
 
 /// `limit` as the method schema requires it: required, an integer in `1..=1000`.
-fn limit(params: &Map<String, Value>, method: &str) -> Result<usize, RpcError> {
+pub(crate) fn limit(params: &Map<String, Value>, method: &str) -> Result<usize, RpcError> {
 	let limit = params
 		.get("limit")
 		.and_then(Value::as_u64)
@@ -385,7 +385,7 @@ fn limit(params: &Map<String, Value>, method: &str) -> Result<usize, RpcError> {
 
 /// `kinds`, defaulting to all three when absent. A repeated kind is rejected, as the schema's
 /// `uniqueItems` requires.
-fn kinds(params: &Map<String, Value>) -> Result<Vec<&'static str>, RpcError> {
+pub(crate) fn kinds(params: &Map<String, Value>) -> Result<Vec<&'static str>, RpcError> {
 	let Some(value) = params.get("kinds") else {
 		return Ok(KINDS.to_vec());
 	};
@@ -409,7 +409,10 @@ fn kinds(params: &Map<String, Value>) -> Result<Vec<&'static str>, RpcError> {
 	Ok(kinds)
 }
 
-fn schema(params: &Map<String, Value>, method: &str) -> Result<Option<String>, RpcError> {
+pub(crate) fn schema(
+	params: &Map<String, Value>,
+	method: &str,
+) -> Result<Option<String>, RpcError> {
 	match params.get("schema") {
 		None => Ok(None),
 		Some(value) => value

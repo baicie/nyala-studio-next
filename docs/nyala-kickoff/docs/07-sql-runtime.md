@@ -4,6 +4,18 @@
 
 **目标**：提供类型正确、状态可追踪、可取消/超时、结果分页/流式、凭证安全、数据库差异显式的单机 SQL Runtime。**非目标**：自造数据库服务器、ORM、云端多租户查询网关。
 
+## PostgreSQL 首轮实现
+
+[ADR 0010](../../adr/0010-postgresql-readonly.md) 对应 `nyala-runtime/src/postgres`。建连在独立线程执行，每个进程最多四个并发尝试，单次网络握手限时 5 秒。成功后将客户端交给会话工作线程。非手动模式下用户查询使用单独的只读事务，扩展协议绑定无参数语句，分批读取 portal，结束后回滚。取消请求送达后等待服务端确认和回滚。网络中断按 `unknown` 终止，旧句柄不可重用。
+
+启用 [PostgreSQL 查询工具](../../adr/0011-postgresql-tools.md) 后，计划与查询共用只读校验及会话工作线程。导出在完成态结果上独立编码，按句柄校验会话与游标，无文件系统访问，也不会重跑查询。
+
+## MySQL 只读驱动
+
+[ADR 0012](../../adr/0012-mysql-readonly.md) 对应 `nyala-runtime/src/mysql`。两种网络驱动共用异步准入、会话工作线程、带作用域的目录游标及只读语法检查框架。驱动分别处理认证、方言、元数据、取消和类型解码。MySQL 使用只读事务与二进制预处理协议，取消控制连接不得执行用户 SQL。
+
+[MySQL 查询工具](../../adr/0013-mysql-query-tools.md)在同一工作线程检查原始只读 SQL 并请求静态 JSON 计划。预处理阶段没有计划列描述，执行后校验单行单列文本及 1 MiB 预算。普通结果沿用留存数据和独立游标导出，计划不可导出。
+
 ## Rust crate 规划（按垂直切片逐渐拆）
 
 - `nyala-protocol`：RPC envelope/version/error/serializable domain DTO。
@@ -78,8 +90,8 @@ pub trait DatabaseDriver: Send + Sync {
 
 ## 事务处理
 
-- `AutoCommit` 为 MVP 默认模式；`Manual` 后续以固定 connection handle 实现。
-- Transaction 的 begin/commit/rollback 需要 requestId+幂等语义说明；网络中断时不能简单自动重试 COMMIT。
+- 默认执行方式不变。[N-402 手动只读事务](../../adr/0014-transaction-ownership.md)在原会话的工作线程上串行执行。运行时独立检查会话代际、标签和事务身份。提交、回滚只接受原事务，拒绝重复结束。
+- SQLite 首次读取固定快照，手动事务内单结果上限为 10,000 行和 16 MiB。PostgreSQL、MySQL 使用只读可重复读。已执行语句失败后只能回滚，控制回执失联时丢弃旧会话，禁止自动重放。
 - Sidecar 崩溃/关闭/窗口退出时主动释放连接；无法证明的事务最终状态展示 Unknown。
 - Script 执行是否启用隐式事务必须按 Driver/模式清晰约定。
 

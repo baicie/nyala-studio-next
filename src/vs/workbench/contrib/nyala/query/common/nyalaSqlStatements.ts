@@ -3,10 +3,13 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-// Splits a SQLite script into statements for the query editor (N-203). The runtime has its own
+// Splits a SQL script into statements for the query editor (N-203). The runtime has its own
 // parser, but the workbench has to know *which* statement the cursor is in before it can send one,
 // and it must never guess: a wrong split either runs half a trigger or refuses to run anything.
 //
+// PostgreSQL uses dollar-quoted and escape strings and nested comments.
+// MySQL uses backslash escapes, backtick identifiers and hash comments. Executable comments
+// and nested block comments are ambiguous in this dialect and cannot be split safely.
 // The scanner is deliberately conservative. It understands the lexical layer SQLite accepts --
 // single-quoted strings with '' escapes, double-quoted and bracketed and backtick identifiers,
 // `--` and block comments -- and the one structural rule that matters for splitting: the body of a
@@ -15,6 +18,8 @@
 // Anything it cannot prove it ended (an unterminated string, comment or trigger body) is reported
 // as a failure instead of a list of statements, so the caller can refuse rather than execute a
 // fragment of the user's SQL.
+
+export type NyalaSqlDialect = 'sqlite' | 'postgresql' | 'mysql';
 
 export interface INyalaSqlStatement {
 	/** Offset of the first character of the statement, including leading whitespace and comments. */
@@ -33,7 +38,7 @@ export type NyalaSqlSplitResult =
  * Splits `sql` on top-level semicolons. Empty fragments (whitespace, comments, consecutive `;`)
  * are dropped: they are not statements, and the runtime refuses a text with no statement anyway.
  */
-export function splitSqlStatements(sql: string): NyalaSqlSplitResult {
+export function splitSqlStatements(sql: string, dialect: NyalaSqlDialect = 'sqlite'): NyalaSqlSplitResult {
 	const statements: INyalaSqlStatement[] = [];
 	const length = sql.length;
 	let start = 0;
@@ -43,15 +48,18 @@ export function splitSqlStatements(sql: string): NyalaSqlSplitResult {
 	/** Nesting of `CASE ... END`, which uses the same word but does not open a statement body. */
 	let caseDepth = 0;
 	let triggerSeen = false;
+	let hasCode = false;
+	const postgres = dialect === 'postgresql';
+	const mysql = dialect === 'mysql';
+	const dollarQuote = /\$(?:[A-Za-z_\u0080-\uFFFF][A-Za-z0-9_\u0080-\uFFFF]*)?\$/y;
 
 	const push = (from: number, to: number): void => {
-		const raw = sql.slice(from, to);
-		const trimmed = raw.trim();
-		// A fragment with nothing but a terminator (or only comments) is not a statement: the
-		// runtime refuses a text with no statement, and a lone `;` is what `;;` leaves behind.
-		if (trimmed.length === 0 || trimmed === ';' || isOnlyComments(trimmed.replace(/;$/, ''))) {
+		if (!hasCode) {
 			return;
 		}
+		hasCode = false;
+		const raw = sql.slice(from, to);
+		const trimmed = raw.trim();
 		const leading = raw.length - raw.trimStart().length;
 		const trailing = raw.length - raw.trimEnd().length;
 		statements.push({ start: from + leading, end: to - trailing, text: trimmed });
@@ -60,9 +68,61 @@ export function splitSqlStatements(sql: string): NyalaSqlSplitResult {
 	while (index < length) {
 		const char = sql[index];
 
-		// Quoted regions: skip the whole literal/identifier so its semicolons are not separators.
-		if (char === '\'') {
-			const end = skipQuoted(sql, index, '\'');
+		if (/\s/.test(char)) {
+			index++;
+			continue;
+		}
+		const dashComment = char === '-' && sql[index + 1] === '-' && (!mysql || index + 2 === length || sql.charCodeAt(index + 2) <= 32);
+		if (dashComment || (mysql && char === '#')) {
+			index += dashComment ? 2 : 1;
+			while (index < length && sql[index] !== '\n' && (dialect === 'sqlite' || sql[index] !== '\r')) {
+				index++;
+			}
+			continue;
+		}
+		if (char === '/' && sql[index + 1] === '*') {
+			index += 2;
+			if (mysql && (sql[index] === '!' || sql[index] === '+' || (sql[index]?.toUpperCase() === 'M' && sql[index + 1] === '!'))) {
+				return { ok: false, reason: 'an executable comment or hint was found' };
+			}
+			let depth = 1;
+			while (index < length && depth > 0) {
+				if (dialect !== 'sqlite' && sql[index] === '/' && sql[index + 1] === '*') {
+					if (mysql) {
+						return { ok: false, reason: 'a nested block comment was found' };
+					}
+					depth++;
+					index += 2;
+				} else if (sql[index] === '*' && sql[index + 1] === '/') {
+					depth--;
+					index += 2;
+				} else {
+					index++;
+				}
+			}
+			if (depth > 0) {
+				return { ok: false, reason: 'an unterminated block comment was found' };
+			}
+			continue;
+		}
+
+		hasCode ||= char !== ';';
+		// Identifiers are consumed in full below, including embedded dollar signs.
+		if (postgres && char === '$') {
+			dollarQuote.lastIndex = index;
+			const tag = dollarQuote.exec(sql)?.[0];
+			if (tag) {
+				const close = sql.indexOf(tag, index + tag.length);
+				if (close === -1) {
+					return { ok: false, reason: 'an unterminated dollar quote was found' };
+				}
+				index = close + tag.length;
+				continue;
+			}
+		}
+		const escapeString = postgres && (char === 'E' || char === 'e') && sql[index + 1] === '\'';
+		if (char === '\'' || escapeString) {
+			const end = skipQuoted(sql, escapeString ? index + 1 : index, '\'', escapeString || mysql);
 			if (end === -1) {
 				return { ok: false, reason: 'an unterminated string literal was found' };
 			}
@@ -70,14 +130,14 @@ export function splitSqlStatements(sql: string): NyalaSqlSplitResult {
 			continue;
 		}
 		if (char === '"') {
-			const end = skipQuoted(sql, index, '"');
+			const end = skipQuoted(sql, index, '"', mysql);
 			if (end === -1) {
 				return { ok: false, reason: 'an unterminated quoted identifier was found' };
 			}
 			index = end;
 			continue;
 		}
-		if (char === '`') {
+		if (!postgres && char === '`') {
 			const end = skipQuoted(sql, index, '`');
 			if (end === -1) {
 				return { ok: false, reason: 'an unterminated quoted identifier was found' };
@@ -85,7 +145,7 @@ export function splitSqlStatements(sql: string): NyalaSqlSplitResult {
 			index = end;
 			continue;
 		}
-		if (char === '[') {
+		if (dialect === 'sqlite' && char === '[') {
 			const close = sql.indexOf(']', index + 1);
 			if (close === -1) {
 				return { ok: false, reason: 'an unterminated bracketed identifier was found' };
@@ -94,25 +154,16 @@ export function splitSqlStatements(sql: string): NyalaSqlSplitResult {
 			continue;
 		}
 
-		// Comments: `--` to end of line, `/* ... */` possibly spanning lines. SQLite does not nest
-		// block comments, so the first `*/` closes it.
-		if (char === '-' && sql[index + 1] === '-') {
-			const newline = sql.indexOf('\n', index + 2);
-			index = newline === -1 ? length : newline + 1;
-			continue;
-		}
-		if (char === '/' && sql[index + 1] === '*') {
-			const close = sql.indexOf('*/', index + 2);
-			if (close === -1) {
-				return { ok: false, reason: 'an unterminated block comment was found' };
-			}
-			index = close + 2;
-			continue;
-		}
-
 		// Words that change the nesting: CREATE TRIGGER opens a body at its BEGIN, CASE opens a
 		// block that also ends in END, and END closes whichever is innermost.
-		if (isWordStart(char)) {
+		if (postgres && /[A-Za-z_\u0080-\uFFFF]/.test(char)) {
+			index++;
+			while (index < length && /[A-Za-z0-9_$\u0080-\uFFFF]/.test(sql[index])) {
+				index++;
+			}
+			continue;
+		}
+		if (dialect === 'sqlite' && isWordStart(char)) {
 			const wordEnd = readWord(sql, index);
 			const word = sql.slice(index, wordEnd).toUpperCase();
 			if (word === 'TRIGGER') {
@@ -157,8 +208,8 @@ export function splitSqlStatements(sql: string): NyalaSqlSplitResult {
  * The statement the cursor is in, or the one just before it when the cursor sits between
  * statements. `undefined` means there is nothing reliable to run there.
  */
-export function statementAt(sql: string, offset: number): { readonly ok: true; readonly statement: INyalaSqlStatement | undefined } | { readonly ok: false; readonly reason: string } {
-	const split = splitSqlStatements(sql);
+export function statementAt(sql: string, offset: number, dialect: NyalaSqlDialect = 'sqlite'): { readonly ok: true; readonly statement: INyalaSqlStatement | undefined } | { readonly ok: false; readonly reason: string } {
+	const split = splitSqlStatements(sql, dialect);
 	if (!split.ok) {
 		return split;
 	}
@@ -187,8 +238,8 @@ export function statementAt(sql: string, offset: number): { readonly ok: true; r
 }
 
 /** How many statements a text holds; `undefined` when it cannot be split reliably. */
-export function countStatements(sql: string): number | undefined {
-	const split = splitSqlStatements(sql);
+export function countStatements(sql: string, dialect: NyalaSqlDialect = 'sqlite'): number | undefined {
+	const split = splitSqlStatements(sql, dialect);
 	return split.ok ? split.statements.length : undefined;
 }
 
@@ -197,9 +248,13 @@ export function countStatements(sql: string): number | undefined {
  * a doubled `quote` stands for itself. Returns the offset past the closing character, or -1 when
  * the region never closes.
  */
-function skipQuoted(sql: string, open: number, quote: string): number {
+function skipQuoted(sql: string, open: number, quote: string, escapeBackslash = false): number {
 	let index = open + 1;
 	while (index < sql.length) {
+		if (escapeBackslash && sql[index] === '\\') {
+			index += 2;
+			continue;
+		}
 		if (sql[index] === quote) {
 			if (sql[index + 1] === quote) {
 				index += 2;
@@ -222,31 +277,4 @@ function readWord(sql: string, start: number): number {
 		index++;
 	}
 	return index;
-}
-
-/** Whether a fragment holds only comments, which is not something the runtime can execute. */
-function isOnlyComments(text: string): boolean {
-	let index = 0;
-	while (index < text.length) {
-		const char = text[index];
-		if (/\s/.test(char)) {
-			index++;
-			continue;
-		}
-		if (char === '-' && text[index + 1] === '-') {
-			const newline = text.indexOf('\n', index + 2);
-			index = newline === -1 ? text.length : newline + 1;
-			continue;
-		}
-		if (char === '/' && text[index + 1] === '*') {
-			const close = text.indexOf('*/', index + 2);
-			if (close === -1) {
-				return true;
-			}
-			index = close + 2;
-			continue;
-		}
-		return false;
-	}
-	return true;
 }

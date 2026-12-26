@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { $, append, sharedMutationObserver } from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
-import { installFakeRunWhenIdle } from '../../../../../base/common/async.js';
+import { DeferredPromise, installFakeRunWhenIdle } from '../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -15,8 +15,10 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { Action2, isIMenuItem, MenuId, MenuRegistry, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
+import { getSelectionKeyboardEvent, IListService, ListService, WorkbenchAsyncDataTree } from '../../../../../platform/list/browser/listService.js';
 import { INotificationService, NotificationMessage } from '../../../../../platform/notification/common/notification.js';
 import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
+import { IInputOptions, IPickOptions, IQuickInputService, IQuickPickItem, QuickInputType } from '../../../../../platform/quickinput/common/quickInput.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { ActivitybarPart } from '../../../../browser/parts/activitybar/activitybarPart.js';
@@ -29,7 +31,7 @@ import { IStatusbarEntry, IStatusbarEntryAccessor, IStatusbarService, StatusbarA
 import { ITestInstantiationService, TestLifecycleService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { NYALA_ADD_SQLITE_CONNECTION_COMMAND_ID, NYALA_HELLO_COMMAND_ID, NyalaStatusContribution, addProfileForUri } from '../../bootstrap/browser/nyala.contribution.js';
 import { applyNyalaActivityBarDefaults, NYALA_CONNECTIONS_CONTAINER_ID } from '../../bootstrap/browser/nyalaActivityBar.js';
-import { connectionMenuActions } from '../../bootstrap/browser/nyalaConnectionMenu.js';
+import { connectionMenuActions, generateSelect, NYALA_ADD_MYSQL_CONNECTION_COMMAND_ID, NYALA_ADD_POSTGRESQL_CONNECTION_COMMAND_ID } from '../../bootstrap/browser/nyalaConnectionMenu.js';
 import { NYALA_CONNECTIONS_VIEW_ID, NyalaConnectionsView } from '../../bootstrap/browser/nyalaConnectionsView.js';
 import { INyalaCatalog, INyalaConnectionHandle, INyalaConnectionService, INyalaConnectionState, NyalaConnectionStatus } from '../../connections/common/nyalaConnectionService.js';
 import { INyalaConnectionNode, NyalaConnectionNodeKind, NyalaConnectionsDataSource } from '../../connections/browser/nyalaConnectionsTree.js';
@@ -43,7 +45,7 @@ function registerContribution(registry: WorkbenchContributionsRegistry): void {
 	register(NyalaStatusContribution.ID, NyalaStatusContribution, WorkbenchPhase.AfterRestored);
 }
 const READY_MESSAGE = 'Nyala Studio Workbench is ready.';
-const EMPTY_VIEW_MESSAGE = 'No connections yet. Run "Nyala: Add SQLite Connection" to open an existing database file.';
+const EMPTY_VIEW_MESSAGE = 'No connections yet. Right-click here to add a database connection.';
 
 /**
  * Models a window reload: the renderer fires `onWillShutdown` with
@@ -123,8 +125,11 @@ class FakeConnectionService implements INyalaConnectionService {
 	readonly runtimeChanges = new Emitter<INyalaRuntimeState>();
 	readonly onDidChangeRuntime = this.runtimeChanges.event;
 	readonly catalogs = new Map<string, INyalaCatalog>();
+	readonly pages: (INyalaMetadataListObjectsResult | Promise<INyalaMetadataListObjectsResult> | Error)[] = [];
 	rows: INyalaConnectionState[] = [];
 	runtimeState: INyalaRuntimeState = { generation: 1, status: 'ready' };
+	canUsePostgreSQL = false;
+	canUseMySQL = false;
 	/** Everything the view or the tree asked this service to do, in order. */
 	readonly calls: string[] = [];
 	describeFailure: string | undefined;
@@ -171,12 +176,17 @@ class FakeConnectionService implements INyalaConnectionService {
 		return this.catalogs.get(profileId);
 	}
 
-	async listObjects(): Promise<INyalaMetadataListObjectsResult> {
-		throw new Error('this suite does not list objects');
+	async listObjects(handle: INyalaConnectionHandle, kinds: readonly ('schema' | 'table' | 'view' | 'index')[], cursor?: string, schema?: string): Promise<INyalaMetadataListObjectsResult> {
+		this.calls.push(`list:${handle.sessionId}:${kinds.join(',')}:${cursor ?? 'first'}${schema ? ':' + schema : ''}`);
+		const page = this.pages.shift();
+		if (!page || page instanceof Error) {
+			throw page ?? new Error('Unexpected metadata request');
+		}
+		return page;
 	}
 
-	async describe(_handle: INyalaConnectionHandle, object: { name: string }): Promise<INyalaMetadataDescribeResult> {
-		this.calls.push(`describe:${object.name}`);
+	async describe(_handle: INyalaConnectionHandle, object: { name: string; schema?: string }): Promise<INyalaMetadataDescribeResult> {
+		this.calls.push(`describe:${object.schema ? object.schema + '.' : ''}${object.name}`);
 		if (this.describeFailure) {
 			throw new Error(this.describeFailure);
 		}
@@ -190,6 +200,14 @@ class FakeConnectionService implements INyalaConnectionService {
 }
 
 const HANDLE: INyalaConnectionHandle = { profileId: 'p_1', sessionId: 's_1', sessionGeneration: 1, runtimeGeneration: 1 };
+const POSTGRES_PROFILE = {
+	profileId: 'p_1', displayName: 'inventory @ pg.example.test:5432 (reader)',
+	target: { driver: 'postgresql', host: 'pg.example.test', port: 5432, database: 'inventory', user: 'reader', sslMode: 'verify-full', readOnly: true }
+} as const;
+const MYSQL_PROFILE = {
+	profileId: 'p_1', displayName: 'inventory @ db.example.test:3306 (reader)',
+	target: { ...POSTGRES_PROFILE.target, driver: 'mysql', host: 'db.example.test', port: 3306 }
+} as const;
 
 function profileState(status: NyalaConnectionStatus, extra: Partial<INyalaConnectionState> = {}): INyalaConnectionState {
 	return {
@@ -497,6 +515,83 @@ suite('Nyala bootstrap contribution', () => {
 		assert.deepStrictEqual(connections.calls, ['addProfile', 'connect:p_1'], 'a local file becomes one profile and one connect');
 	});
 
+	test('MySQL has its own availability gate, defaults to verified TLS and keeps the password separate', async () => {
+		const connections = store.add(new FakeConnectionService());
+		const services = createWindowServices(connections);
+		const canAdd = () => services.invokeFunction(connectionMenuActions, null).find(action => action.id === NYALA_ADD_MYSQL_CONNECTION_COMMAND_ID)?.enabled;
+		connections.canUsePostgreSQL = true;
+		assert.strictEqual(canAdd(), false);
+		connections.canUsePostgreSQL = false;
+		connections.canUseMySQL = true;
+		assert.strictEqual(canAdd(), true);
+		const inputs: IInputOptions[] = [];
+		const values = ['db.example.test', '3306', 'inventory', 'reader', 'test-input'];
+		const labels: string[] = [];
+		services.stub(IQuickInputService, {
+			async input(options: IInputOptions) {
+				inputs.push(options);
+				return values.shift();
+			},
+			async pick(options: IQuickPickItem[], pick: IPickOptions<IQuickPickItem>) {
+				labels.push(...options.map(option => option.label));
+				return pick.activeItem;
+			}
+		});
+		let added: unknown[] = [];
+		connections.addProfile = async (...args: unknown[]) => { added = args; return 'p_1'; };
+		const handler = CommandsRegistry.getCommand(NYALA_ADD_MYSQL_CONNECTION_COMMAND_ID)!.handler;
+		await services.invokeFunction(accessor => handler(accessor));
+		assert.deepStrictEqual(inputs.map(option => option.title), ['MySQL: Host', 'MySQL: Port', 'MySQL: Database', 'MySQL: User', 'MySQL: Password']);
+		assert.deepStrictEqual(inputs.map(option => option.value), ['127.0.0.1', '3306', '', '', undefined]);
+		assert.ok(await inputs[2].validateInput?.('db.invalid'));
+		assert.ok(await inputs[3].validateInput?.('a'.repeat(33)));
+		assert.strictEqual(inputs[4].password, true);
+		assert.deepStrictEqual(labels, ['verify-full']);
+		assert.deepStrictEqual(added, [{ displayName: MYSQL_PROFILE.displayName, target: MYSQL_PROFILE.target }, 'test-input']);
+		assert.deepStrictEqual(connections.calls, ['connect:p_1']);
+	});
+
+	test('PostgreSQL prompts for a masked password after selecting TLS and cancellation leaves no profile', async () => {
+		const connections = store.add(new FakeConnectionService());
+		connections.canUsePostgreSQL = true;
+		const services = createWindowServices(connections);
+		const handler = CommandsRegistry.getCommand(NYALA_ADD_POSTGRESQL_CONNECTION_COMMAND_ID)!.handler;
+		const inputs: IInputOptions[] = [];
+		const modes: string[][] = [];
+		const hiding = store.add(new Emitter<void>());
+		const box = { type: QuickInputType.InputBox, value: '', onWillHide: hiding.event };
+		let values: (string | undefined)[] = ['pg.example.test', '5432', 'inventory', 'reader', undefined];
+		services.stub(IQuickInputService, {
+			currentQuickInput: box,
+			async input(options: IInputOptions) {
+				inputs.push(options);
+				const value = values.shift();
+				if (options.password) {
+					box.value = value ?? 'cancelled-input';
+					await Promise.resolve();
+					hiding.fire();
+				}
+				return value;
+			},
+			async pick(options: IQuickPickItem[], pick: IPickOptions<IQuickPickItem>) {
+				modes.push(options.map(option => option.label));
+				return pick.activeItem;
+			}
+		});
+		await services.invokeFunction(accessor => handler(accessor));
+		assert.deepStrictEqual(connections.calls, []);
+		assert.strictEqual(box.value, '');
+		assert.deepStrictEqual(inputs.map(input => input.value), ['127.0.0.1', '5432', 'postgres', '', undefined]);
+		assert.strictEqual(inputs[4].password, true);
+		assert.ok(await inputs[0].validateInput?.('user@host'));
+		assert.ok(await inputs[1].validateInput?.('65536'));
+		values = ['::1', '5432', 'inventory', 'reader', 'accepted-input'];
+		await services.invokeFunction(accessor => handler(accessor));
+		assert.strictEqual(box.value, '');
+		assert.deepStrictEqual(modes, [['verify-full'], ['verify-full', 'disable']]);
+		assert.deepStrictEqual(connections.calls, ['addProfile', 'connect:p_1']);
+	});
+
 	//#endregion
 
 	//#region Connections tree rows
@@ -510,6 +605,21 @@ suite('Nyala bootstrap contribution', () => {
 
 	function labels(rows: readonly INyalaConnectionNode[]): { label: string; description?: string }[] {
 		return rows.map(({ label, description }) => ({ label, description }));
+	}
+
+	function partialCatalog(): INyalaCatalog {
+		return { tables: ['mixed_page'], views: [], indexes: [], partial: true };
+	}
+
+	function createPagedConnections(): FakeConnectionService {
+		const connections = store.add(new FakeConnectionService());
+		connections.rows = [profileState('connected', { handle: HANDLE })];
+		connections.catalogs.set(HANDLE.profileId, partialCatalog());
+		return connections;
+	}
+
+	function tablePage(names: string[], nextCursor: string | null = null): INyalaMetadataListObjectsResult {
+		return { objects: names.map(name => ({ kind: 'table', name })), hasMore: nextCursor !== null, nextCursor };
 	}
 
 	test('one Profile row per connection, and a profile without a session shows what to do next', async () => {
@@ -535,12 +645,179 @@ suite('Nyala bootstrap contribution', () => {
 			{ label: 'Indexes', description: undefined },
 		]);
 
-		const [tables] = await dataSource.getChildren(profile);
+		const [tables, views, indexes] = await dataSource.getChildren(profile);
+		assert.deepStrictEqual((await dataSource.getChildren(views)).map(row => row.objectName), ['recent_orders']);
+		assert.deepStrictEqual((await dataSource.getChildren(indexes)).map(row => row.objectName), ['customers_by_name']);
 		const [customers] = await dataSource.getChildren(tables);
 		assert.deepStrictEqual(labels([customers]), [{ label: 'customers', description: undefined }]);
+		assert.deepStrictEqual(connections.calls, [], 'a complete catalog needs no more metadata requests');
 		assert.deepStrictEqual(labels(await dataSource.getChildren(customers)), [{ label: 'id', description: 'INTEGER, primary key' }]);
 		assert.deepStrictEqual(connections.calls, ['describe:customers'], 'columns are fetched through the service, once');
 	});
+
+	test('a partial catalog pages each group independently and exposes the 1001st table on demand', async () => {
+		const connections = createPagedConnections();
+		const names = Array.from({ length: 1000 }, (_, i) => 'table_' + (i + 1));
+		connections.pages.push(
+			tablePage(names, 'tables_next'),
+			{ objects: [{ kind: 'view', name: 'totals' }], hasMore: false, nextCursor: null },
+			{ objects: [{ kind: 'index', name: 'by_name' }], hasMore: false, nextCursor: null },
+			tablePage(['table_1001']),
+		);
+		const source = createDataSource(connections);
+		const [profile] = await source.getChildren(connections);
+		const [tables, views, indexes] = await source.getChildren(profile);
+		assert.deepStrictEqual(connections.calls, [], 'opening the profile should not fetch any groups');
+
+		const first = await source.getChildren(tables);
+		const more = first[first.length - 1];
+		assert.deepStrictEqual([first.length, more.kind, source.hasChildren(more)], [1001, NyalaConnectionNodeKind.LoadMore, false]);
+		assert.deepStrictEqual(connections.calls, ['list:s_1:table:first']);
+		assert.deepStrictEqual((await source.getChildren(views)).map(row => row.objectName), ['totals']);
+		assert.deepStrictEqual((await source.getChildren(indexes)).map(row => row.objectName), ['by_name']);
+		await source.loadMore(more);
+		assert.deepStrictEqual((await source.getChildren(tables)).map(row => row.objectName), [...names, 'table_1001']);
+		assert.deepStrictEqual(connections.calls, ['list:s_1:table:first', 'list:s_1:view:first', 'list:s_1:index:first', 'list:s_1:table:tables_next']);
+	});
+
+	test('PostgreSQL pages schemas and scopes same-named tables, cursors and column caches to their schema', async () => {
+		const connections = store.add(new FakeConnectionService());
+		connections.rows = [profileState('connected', { handle: HANDLE, profile: POSTGRES_PROFILE })];
+		connections.catalogs.set('p_1', { tables: [], views: [], indexes: [], schemas: ['public'], schemaCursor: 'schemas_next' });
+		connections.pages.push(
+			{ objects: [{ kind: 'schema', name: 'a:b' }], hasMore: false, nextCursor: null },
+			{ objects: [{ kind: 'table', name: 'items', schema: 'public' }], hasMore: true, nextCursor: 'next' },
+			{ objects: [{ kind: 'table', name: 'items', schema: 'a:b' }], hasMore: false, nextCursor: null },
+			{ objects: [{ kind: 'table', name: 'orders', schema: 'public' }], hasMore: false, nextCursor: null },
+		);
+		const source = createDataSource(connections);
+		const [profile] = await source.getChildren(connections);
+		assert.deepStrictEqual(labels([profile]), [{ label: POSTGRES_PROFILE.displayName, description: 'PostgreSQL · verify-full' }]);
+		const [first, moreSchemas] = await source.getChildren(profile);
+		assert.strictEqual(first.description, 'Filtered by permissions');
+		assert.deepStrictEqual([first.label, moreSchemas.kind, connections.calls.length], ['public', NyalaConnectionNodeKind.LoadMore, 0]);
+		await source.loadMore(moreSchemas);
+		const [, second] = await source.getChildren(profile);
+		const [tables] = await source.getChildren(first);
+		const [otherTables] = await source.getChildren(second);
+		const [items, moreTables] = await source.getChildren(tables);
+		const [otherItems] = await source.getChildren(otherTables);
+		assert.notStrictEqual(items.id, otherItems.id);
+		await source.getChildren(items);
+		await source.getChildren(otherItems);
+		await source.loadMore(moreTables);
+		assert.deepStrictEqual((await source.getChildren(tables)).map(row => [row.schema, row.objectName]), [['public', 'items'], ['public', 'orders']]);
+		assert.deepStrictEqual(connections.calls, [
+			'list:s_1:schema:schemas_next', 'list:s_1:table:first:public', 'list:s_1:table:first:a:b',
+			'describe:public.items', 'describe:a:b.items', 'list:s_1:table:next:public'
+		]);
+	});
+
+	test('a PostgreSQL role without visible schemas gets an explicit explanation', async () => {
+		const connections = store.add(new FakeConnectionService());
+		connections.rows = [profileState('connected', { handle: HANDLE, profile: POSTGRES_PROFILE })];
+		connections.catalogs.set('p_1', { tables: [], views: [], indexes: [], schemas: [] });
+		const source = createDataSource(connections);
+		const [profile] = await source.getChildren(connections);
+		const [hint] = await source.getChildren(profile);
+		assert.strictEqual(hint.label, 'No schemas visible to this role');
+		assert.strictEqual(source.hasChildren(hint), false);
+	});
+
+	test('MySQL shows database-scoped tables, views, indexes and columns with backtick-qualified SELECT', async () => {
+		const connections = store.add(new FakeConnectionService());
+		connections.canUseMySQL = true;
+		connections.rows = [profileState('connected', { handle: HANDLE, profile: MYSQL_PROFILE })];
+		connections.catalogs.set('p_1', { tables: [], views: [], indexes: [], schemas: ['inventory'] });
+		connections.pages.push(
+			{ objects: [{ kind: 'table', name: 'things', schema: 'inventory' }], hasMore: false, nextCursor: null },
+			{ objects: [{ kind: 'view', name: 'current', schema: 'inventory' }], hasMore: false, nextCursor: null },
+			{ objects: [{ kind: 'index', name: 'things.PRIMARY', schema: 'inventory' }], hasMore: false, nextCursor: null }
+		);
+		const source = createDataSource(connections);
+		const [profile] = await source.getChildren(connections);
+		assert.strictEqual(profile.description, 'MySQL · verify-full');
+		const [database] = await source.getChildren(profile);
+		assert.strictEqual(database.schema, 'inventory');
+		const [tables, views, indexes] = await source.getChildren(database);
+		const [table] = await source.getChildren(tables);
+		const [view] = await source.getChildren(views);
+		const [index] = await source.getChildren(indexes);
+		assert.deepStrictEqual([table.label, view.label, index.label], ['things', 'current', 'things.PRIMARY']);
+		assert.strictEqual(source.hasChildren(index), false);
+		await source.getChildren(table);
+		await source.getChildren(view);
+		assert.deepStrictEqual(connections.calls, [
+			'list:s_1:table:first:inventory', 'list:s_1:view:first:inventory', 'list:s_1:index:first:inventory',
+			'describe:inventory.things', 'describe:inventory.current'
+		]);
+		assert.strictEqual(generateSelect('a`b', 's`chema', 'mysql'), 'SELECT * FROM `s``chema`.`a``b`;');
+	});
+
+	test('PostgreSQL qualifies generated queries and quotes both identifiers independently', () => {
+		assert.strictEqual(generateSelect('a"b', 's.ch"ema'), 'SELECT * FROM "s.ch""ema"."a""b";');
+		assert.strictEqual(generateSelect('main.a"b'), 'SELECT * FROM "main.a""b";');
+	});
+
+	test('concurrent expansions and repeated open events share each in-flight page', async () => {
+		const connections = createPagedConnections();
+		const first = new DeferredPromise<INyalaMetadataListObjectsResult>();
+		const second = new DeferredPromise<INyalaMetadataListObjectsResult>();
+		connections.pages.push(first.p, second.p);
+		const source = createDataSource(connections);
+		const [profile] = await source.getChildren(connections);
+		const [tables] = await source.getChildren(profile);
+		const expansions = Promise.all([source.getChildren(tables), source.getChildren(tables)]);
+		await first.complete(tablePage(['one'], 'next'));
+		const [[, more]] = await expansions;
+		const opens = Promise.all([source.loadMore(more), source.loadMore(more)]);
+		await second.complete(tablePage(['two']));
+		await opens;
+		assert.deepStrictEqual((await source.getChildren(tables)).map(row => row.objectName), ['one', 'two']);
+		assert.deepStrictEqual(connections.calls, ['list:s_1:table:first', 'list:s_1:table:next']);
+	});
+
+	test('first and later page failures offer an explicit retry without losing loaded objects or advancing the cursor', async () => {
+		const connections = createPagedConnections();
+		connections.pages.push(new Error('offline'), tablePage(['one'], 'next'), new Error('offline'), tablePage(['two']));
+		const source = createDataSource(connections);
+		const [profile] = await source.getChildren(connections);
+		const [tables] = await source.getChildren(profile);
+		const [retryFirst] = await source.getChildren(tables);
+		assert.strictEqual(retryFirst.kind, NyalaConnectionNodeKind.LoadMore);
+		await source.loadMore(retryFirst);
+		const [one, more] = await source.getChildren(tables);
+		await source.loadMore(more);
+		const [retained, retryNext] = await source.getChildren(tables);
+		assert.deepStrictEqual([retained.id, retained.objectName, retryNext.kind], [one.id, 'one', NyalaConnectionNodeKind.LoadMore]);
+		await source.loadMore(retryNext);
+		assert.deepStrictEqual((await source.getChildren(tables)).map(row => row.objectName), ['one', 'two']);
+		assert.deepStrictEqual(connections.calls, ['list:s_1:table:first', 'list:s_1:table:first', 'list:s_1:table:next', 'list:s_1:table:next']);
+	});
+
+	for (const change of ['refresh', 'reconnect']) {
+		test(`a late page from before a ${change} cannot populate the new catalog`, async () => {
+			const connections = createPagedConnections();
+			const pending = new DeferredPromise<INyalaMetadataListObjectsResult>();
+			connections.pages.push(tablePage(['old'], 'next'), pending.p, tablePage(['current']));
+			const source = createDataSource(connections);
+			const [profile] = await source.getChildren(connections);
+			const [tables] = await source.getChildren(profile);
+			const [, more] = await source.getChildren(tables);
+			const loading = source.loadMore(more);
+			assert.deepStrictEqual(connections.calls, ['list:s_1:table:first', 'list:s_1:table:next']);
+
+			const handle = change === 'refresh' ? HANDLE : { ...HANDLE, sessionId: 's_2', sessionGeneration: 2 };
+			connections.catalogs.set(handle.profileId, partialCatalog());
+			connections.setRows([profileState('connected', { handle })]);
+			const [refreshed] = await source.getChildren(profile);
+			assert.deepStrictEqual((await source.getChildren(refreshed)).map(row => row.objectName), ['current']);
+			await pending.complete(tablePage(['stale']));
+			await loading;
+			assert.deepStrictEqual((await source.getChildren(refreshed)).map(row => row.objectName), ['current']);
+			assert.deepStrictEqual(connections.calls, ['list:s_1:table:first', 'list:s_1:table:next', `list:${handle.sessionId}:table:first`]);
+		});
+	}
 
 	test('a connection that is still opening shows its progress instead of a usable session', async () => {
 		const connections = new FakeConnectionService();
@@ -634,6 +911,19 @@ suite('Nyala bootstrap contribution', () => {
 		assert.deepStrictEqual(connections.calls, []);
 	});
 
+	test('adding PostgreSQL requires connector support and PostgreSQL profiles never offer a file path', () => {
+		const connections = store.add(new FakeConnectionService());
+		const services = createWindowServices(connections);
+		const canAdd = () => services.invokeFunction(connectionMenuActions, null).some(action => action.id === NYALA_ADD_POSTGRESQL_CONNECTION_COMMAND_ID && action.enabled);
+		assert.ok(CommandsRegistry.getCommand(NYALA_ADD_POSTGRESQL_CONNECTION_COMMAND_ID));
+		assert.strictEqual(canAdd(), false);
+		connections.canUsePostgreSQL = true;
+		assert.strictEqual(canAdd(), true);
+		connections.rows = [profileState('disconnected', { profile: POSTGRES_PROFILE })];
+		const actions = services.invokeFunction(connectionMenuActions, { kind: NyalaConnectionNodeKind.Profile, id: 'p_1', profileId: 'p_1', label: POSTGRES_PROFILE.displayName });
+		assert.ok(!actions.some(action => action.id === 'nyala.menu.copyPath'));
+	});
+
 	test('only tables and views offer SELECT and name copying preserves the original identifier', async () => {
 		const connections = new FakeConnectionService();
 		connections.rows = [profileState('connected', { handle: HANDLE })];
@@ -667,6 +957,86 @@ suite('Nyala bootstrap contribution', () => {
 		connections.rows = [profileState('connected', { handle: HANDLE })];
 		await view.onDidOpenForTest(profileRow);
 		assert.deepStrictEqual(connections.calls, ['refreshRuntime', 'connect:p_1', 'disconnect:p_1']);
+	});
+
+	test('opening the last row in a partial group appends the next page in the live tree', async () => {
+		const connections = createPagedConnections();
+		connections.pages.push(tablePage(['one'], 'next'), tablePage(['two', 'three']));
+		const { container } = renderConnectionsView(createWindowServices(connections));
+		await whenRows(container, 1);
+		for (const [index, count] of [[0, 4], [1, 6]]) {
+			container.querySelectorAll<HTMLElement>('.monaco-list-row .monaco-tl-twistie')[index].click();
+			await whenRows(container, count);
+		}
+		container.querySelectorAll<HTMLElement>('.monaco-list-row .label-name')[3].click();
+		await whenRows(container, 7);
+		assert.deepStrictEqual(renderedRows(container).map(row => row.name), ['demo.sqlite', 'Tables', 'one', 'two', 'three', 'Views', 'Indexes']);
+		assert.deepStrictEqual(connections.calls, ['refreshRuntime', 'list:s_1:table:first', 'list:s_1:table:next']);
+	});
+
+	async function openPagedTree(connections: FakeConnectionService, selection = 'one') {
+		const storage = store.add(new InMemoryStorageService());
+		storage.store('nyala.connections.tree.v1', {
+			expanded: ['p_1', 'p_1:tables'], selection: 'p_1:tables:' + selection,
+		}, StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		const lists = store.add(new ListService());
+		const { container } = renderConnectionsView(createWindowServices(connections, services => {
+			services.stub(IStorageService, storage);
+			services.stub(IListService, lists);
+		}));
+		await whenRows(container, 6);
+		await afterTreeUpdate();
+		container.querySelector<HTMLElement>('.monaco-list')?.focus();
+		const tree = lists.lastFocusedList;
+		assert.ok(tree instanceof WorkbenchAsyncDataTree);
+		return {
+			tree,
+			focused: () => container.querySelector('.monaco-list-row.focused .label-name')?.textContent,
+			openMore: () => {
+				tree.focusLast();
+				tree.focusPrevious(2); // The action row precedes Views and Indexes.
+				tree.setSelection(tree.getFocus(), getSelectionKeyboardEvent());
+			}
+		};
+	}
+
+	test('keyboard paging focuses the first appended object even when another action row survives', async () => {
+		const connections = createPagedConnections();
+		connections.pages.push(tablePage(['one'], 'second'), tablePage(['two', 'three'], 'third'), tablePage(['four', 'five']));
+		const { openMore, focused } = await openPagedTree(connections);
+		openMore();
+		await afterTreeUpdate();
+		assert.strictEqual(focused(), 'two');
+		openMore();
+		await afterTreeUpdate();
+		assert.strictEqual(focused(), 'four');
+	});
+
+	test('a saved selection on a later page survives retries and intermediate pages', async () => {
+		const connections = createPagedConnections();
+		connections.pages.push(tablePage(['one'], 'second'), new Error('offline'), tablePage(['two'], 'third'), tablePage(['three', 'four']));
+		const { openMore, focused } = await openPagedTree(connections, 'four');
+		openMore();
+		await afterTreeUpdate();
+		assert.strictEqual(focused(), 'Retry Loading Objects');
+		openMore();
+		await afterTreeUpdate();
+		assert.strictEqual(focused(), 'two');
+		openMore();
+		await afterTreeUpdate();
+		assert.strictEqual(focused(), 'four');
+	});
+
+	test('finishing a page does not move focus back from another row', async () => {
+		const connections = createPagedConnections();
+		const page = new DeferredPromise<INyalaMetadataListObjectsResult>();
+		connections.pages.push(tablePage(['one'], 'next'), page.p);
+		const { tree, openMore, focused } = await openPagedTree(connections);
+		openMore();
+		tree.focusLast();
+		await page.complete(tablePage(['two']));
+		await afterTreeUpdate();
+		assert.strictEqual(focused(), 'Indexes');
 	});
 
 	test('disposing the view stops it listening to the connection service', async () => {

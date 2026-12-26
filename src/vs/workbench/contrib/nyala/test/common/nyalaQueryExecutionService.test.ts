@@ -9,7 +9,8 @@
 
 import assert from 'assert';
 import { DeferredPromise } from '../../../../../base/common/async.js';
-import { Emitter } from '../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
+import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import {
@@ -19,9 +20,11 @@ import {
 	NyalaRuntimeCommand,
 } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeIpc.js';
 import { INyalaRuntimeErrorObject } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeContract.generated.js';
+import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { INyalaCatalog, INyalaConnectionHandle, INyalaConnectionService, INyalaConnectionState, INyalaRuntimeBridge } from '../../connections/common/nyalaConnectionService.js';
 import { NyalaQueryContextService } from '../../query/common/nyalaQueryContextService.js';
 import { NyalaQueryExecutionService } from '../../query/common/nyalaQueryExecutionService.js';
+import { NyalaQueryResultsService } from '../../query/common/nyalaQueryResultsService.js';
 
 interface IRequest {
 	readonly command: NyalaRuntimeCommand;
@@ -100,6 +103,15 @@ class FakeConnectionService implements INyalaConnectionService {
 	readonly onDidChangeRuntime = this.runtimeChanges.event;
 
 	rows: INyalaConnectionState[] = [];
+	readonly losses: INyalaConnectionHandle[] = [];
+
+	reportConnectionLoss(handle: INyalaConnectionHandle, reason?: 'transaction'): void {
+		this.losses.push(handle);
+		if (reason === 'transaction') {
+			this.rows = this.rows.map(row => row.handle?.sessionId === handle.sessionId ? { ...row, status: 'lost', handle: undefined } : row);
+			this.changes.fire();
+		}
+	}
 	runtimeState: INyalaRuntimeState = { generation: 1, status: 'ready' };
 
 	get connections(): readonly INyalaConnectionState[] {
@@ -171,7 +183,7 @@ suite('Nyala query execution service', () => {
 	setup(() => {
 		bridge = store.add(new FakeBridge());
 		connections = store.add(new FakeConnectionService());
-		contextService = store.add(new NyalaQueryContextService(connections, new NullLogService()));
+		contextService = store.add(new NyalaQueryContextService(connections, new NullLogService(), bridge));
 		service = store.add(new NyalaQueryExecutionService(bridge, contextService, connections, new NullLogService()));
 	});
 
@@ -183,12 +195,329 @@ suite('Nyala query execution service', () => {
 		return queryId;
 	}
 
-	async function start(queryId: string, sql = 'SELECT 1;', mode: 'statement' | 'selection' | 'script' = 'statement'): Promise<{ promise: Promise<any>; request: IRequest }> {
+	async function start(queryId: string, sql = 'SELECT 1;', mode: 'statement' | 'selection' | 'script' | 'explain' = 'statement'): Promise<{ promise: Promise<any>; request: IRequest }> {
 		const promise = service.execute(queryId, sql, mode);
 		await bridge.flush();
 		const pending = bridge.pending(NyalaRuntimeCommand.QueryExecute);
 		return { promise, request: pending[pending.length - 1] };
 	}
+
+	function transaction(action: 'begin' | 'commit' | 'rollback', queryId = 'q_1') {
+		return contextService.transactions.run(contextService.get(queryId)!, action, 'Tab ' + queryId, service.executions);
+	}
+
+	async function begin() {
+		await boundTab('q_1');
+		connections.setRuntime({ generation: 1, status: 'ready', supportsTransactions: true });
+		const pending = transaction('begin');
+		const request = bridge.requests.at(-1)!;
+		assert.strictEqual(request.command, NyalaRuntimeCommand.TransactionBegin);
+		request.answer.complete({ ok: true, runtimeGeneration: 1, result: { transactionId: 'tx_a', state: 'active' } });
+		assert.strictEqual(await pending, undefined);
+		return contextService.get('q_1')!;
+	}
+
+	test('transactions pin one tab, session and generation, rejecting other tabs and concurrent operations before IPC', async () => {
+		const owner = await begin();
+		const params = bridge.requests[0].params;
+		assert.match(params.ownerId, /^tab_[0-9a-f]{32}$/);
+		assert.deepStrictEqual(params, { ownerId: params.ownerId, runtimeGeneration: 1, sessionId: 's_a', sessionGeneration: 1 });
+		const other = contextService.create('q_2');
+		await contextService.bind(other, 'p_a');
+		connections.rows.push(connected('p_b', 's_b'));
+		assert.deepStrictEqual([owner.transactionState, other.transactionState, other.canExecute(connections.runtimeState)], ['active', 'blocked', false]);
+		assert.strictEqual((await contextService.bind(owner, 'p_b')).ok, false);
+		assert.ok(await transaction('commit', 'q_2'));
+		assert.ok(await transaction('begin'));
+		assert.strictEqual((await service.execute('q_2', 'SELECT 1', 'statement')).ok, false);
+		assert.strictEqual((await service.execute('q_1', 'SELECT 1;', 'script')).ok, false);
+		assert.strictEqual((await service.execute('q_1', 'SELECT 1', 'explain')).ok, false);
+		assert.strictEqual(bridge.requests.length, 1);
+		const { promise, request } = await start('q_1');
+		assert.deepStrictEqual(request.params, { ...params, transactionId: 'tx_a', sql: 'SELECT 1;', mode: 'statement', maxInitialRows: 200, timeoutMs: 30000 });
+		assert.ok(await transaction('commit'));
+		request.answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'queued', sequence: 1 } });
+		await promise;
+		bridge.queryChanges.fire(stateEvent('ex_1', 'completed', 2));
+		const commit = transaction('commit');
+		assert.ok(await transaction('rollback'));
+		assert.strictEqual((await service.execute('q_1', 'SELECT 2', 'statement')).ok, false);
+		const finish = bridge.requests.at(-1)!;
+		assert.strictEqual(finish.command, NyalaRuntimeCommand.TransactionCommit);
+		assert.deepStrictEqual(finish.params, { ...params, transactionId: 'tx_a' });
+		finish.answer.complete({ ok: true, runtimeGeneration: 1, result: { transactionId: 'tx_a', state: 'committed' } });
+		await commit;
+		assert.deepStrictEqual([owner.transactionState, other.transactionState, other.canExecute(connections.runtimeState)], ['idle', 'idle', true]);
+	});
+
+	test('cancelled transactional query requires rollback and cannot commit', async () => {
+		const owner = await begin();
+		const { promise, request } = await start('q_1');
+		request.answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'queued', sequence: 1 } });
+		await promise;
+		bridge.queryChanges.fire(stateEvent('ex_1', 'cancelled', 2));
+		assert.strictEqual(owner.transactionState, 'rollback-only');
+		assert.ok(await transaction('commit'));
+		assert.strictEqual((await service.execute('q_1', 'SELECT 2', 'statement')).ok, false);
+		const rollback = transaction('rollback');
+		const finish = bridge.requests.at(-1)!;
+		assert.strictEqual(finish.command, NyalaRuntimeCommand.TransactionRollback);
+		finish.answer.complete({ ok: true, runtimeGeneration: 1, result: { transactionId: 'tx_a', state: 'rolledBack' } });
+		await rollback;
+		assert.strictEqual(owner.transactionState, 'idle');
+	});
+
+	test('an unknown commit retires the session and requires acknowledgement before a fresh binding', async () => {
+		const owner = await begin();
+		const commit = transaction('commit');
+		bridge.requests.at(-1)!.answer.complete(failure('UNKNOWN_COMMIT_STATUS', { answered: true }));
+		await commit;
+		assert.deepStrictEqual([owner.transactionState, owner.binding, connections.losses.length], ['unknown', undefined, 1]);
+		assert.match(owner.transactionIssue!.message, /Commit outcome unknown/);
+		connections.rows = [connected('p_a', 's_new')];
+		assert.strictEqual((await contextService.bind(owner, 'p_a')).ok, false);
+		assert.ok(await transaction('commit'));
+		owner.acknowledgeTransaction();
+		assert.strictEqual((await contextService.bind(owner, 'p_a')).ok, true);
+		assert.deepStrictEqual([owner.sessionId, owner.transactionState, bridge.requests.length], ['s_new', 'idle', 2]);
+	});
+
+	test('runtime loss while rolling back leaves an unknown outcome despite a late success', async () => {
+		const owner = await begin();
+		const rollback = transaction('rollback');
+		connections.setRuntime({ generation: 2, status: 'ready', supportsTransactions: true });
+		bridge.requests.at(-1)!.answer.complete({ ok: true, runtimeGeneration: 1, result: { transactionId: 'tx_a', state: 'rolledBack' } });
+		await rollback;
+		assert.strictEqual(owner.transactionState, 'unknown');
+		assert.match(owner.transactionIssue!.message, /Rollback outcome unknown/);
+		assert.deepStrictEqual(connections.losses, []);
+	});
+
+	test('a mismatched commit acknowledgement cannot end this transaction successfully', async () => {
+		const owner = await begin();
+		const commit = transaction('commit');
+		bridge.requests.at(-1)!.answer.complete({ ok: true, runtimeGeneration: 1, result: { transactionId: 'tx_other', state: 'committed' } });
+		await commit;
+		assert.deepStrictEqual([owner.transactionState, owner.isBound, connections.losses.length], ['unknown', false, 1]);
+	});
+
+	test('the owner losing its session cannot resume a transaction after manual reconnect', async () => {
+		const owner = await begin();
+		connections.rows = [connected('p_a', 'new_session')];
+		connections.changes.fire();
+		assert.deepStrictEqual([owner.transactionState, owner.isBound, connections.losses.length], ['lost', false, 0]);
+		assert.ok((await contextService.bind(owner, 'p_a')).ok);
+		assert.deepStrictEqual([owner.transactionState, owner.sessionId, owner.transaction], ['idle', 'new_session', undefined]);
+		assert.ok(await transaction('rollback'));
+		assert.strictEqual(bridge.requests.length, 1);
+	});
+
+	test('a streaming SQLite cursor rejection returns the session to idle with a recovery action', async () => {
+		await boundTab('q_1');
+		connections.setRuntime({ generation: 1, status: 'ready', supportsTransactions: true });
+		const pending = transaction('begin');
+		bridge.requests.at(-1)!.answer.complete(failure('INVALID_PARAMS', { answered: true, safeDetail: 'finish reading or release live result cursors before starting a transaction' }));
+		assert.match((await pending)!, /Stop Reading/);
+		assert.strictEqual(contextService.get('q_1')!.transactionState, 'idle');
+	});
+
+	test('shutdown rolls back a live transaction and never commits it', async () => {
+		const owner = await begin();
+		const shutdown = contextService.transactions.shutdown();
+		assert.strictEqual(bridge.requests.at(-1)!.command, NyalaRuntimeCommand.TransactionRollback);
+		bridge.requests.at(-1)!.answer.complete({ ok: true, runtimeGeneration: 1, result: { transactionId: 'tx_a', state: 'rolledBack' } });
+		await shutdown;
+		assert.strictEqual(owner.transactionState, 'idle');
+		assert.ok(await transaction('begin'));
+		assert.strictEqual(bridge.requests.length, 2);
+	});
+
+	test('closing the owner during begin rolls back the late transaction exactly once', async () => {
+		await boundTab('q_1');
+		assert.ok(await transaction('begin'));
+		assert.strictEqual(bridge.requests.length, 0);
+		connections.setRuntime({ generation: 1, status: 'ready', supportsTransactions: true });
+		const pending = transaction('begin');
+		contextService.release('q_1');
+		bridge.requests[0].answer.complete({ ok: true, runtimeGeneration: 1, result: { state: 'active', transactionId: 'tx_a' } });
+		await bridge.flush();
+		assert.deepStrictEqual(bridge.requests.map(r => r.command), [NyalaRuntimeCommand.TransactionBegin, NyalaRuntimeCommand.TransactionRollback]);
+		bridge.requests[1].answer.complete({ ok: true, runtimeGeneration: 1, result: { state: 'rolledBack', transactionId: 'tx_a' } });
+		await pending;
+	});
+
+	test('MySQL binds its database and rejects scripts, multiple statements and tools negotiated only for PostgreSQL', async () => {
+		const row = connected('mysql', 's_mysql');
+		const pg = connected('pg', 's_pg');
+		const displayName = 'inventory @ db.example:3306 (reader)';
+		const target = { host: 'db.example', port: 3306, database: 'inventory', user: 'reader', sslMode: 'verify-full', readOnly: true } as const;
+		connections.rows = [{
+			...row,
+			profile: { ...row.profile, displayName, target: { driver: 'mysql', ...target } },
+		}, {
+			...pg,
+			profile: { ...pg.profile, displayName, target: { driver: 'postgresql', ...target } },
+		}];
+		connections.setRuntime({ generation: 1, status: 'ready', supportsMySQL: true, supportsPostgreSQL: true, supportsExplain: true, supportsResultExport: true });
+		const context = contextService.create('q_1');
+		await contextService.bind(context, 'pg');
+		assert.strictEqual(context.binding?.profileName, displayName);
+		await contextService.bind(context, 'mysql');
+		assert.strictEqual(context.binding?.driver, 'mysql');
+		assert.strictEqual(context.binding?.profileName, 'MySQL · ' + displayName);
+		assert.strictEqual(context.defaultDatabase, 'inventory');
+		assert.strictEqual(context.defaultSchema, 'inventory');
+		assert.strictEqual((await service.execute('q_1', 'SELECT 1', 'explain')).ok, false);
+		assert.strictEqual((await service.execute('q_1', 'SELECT 1', 'script')).ok, false);
+		assert.strictEqual((await service.execute('q_1', 'SELECT 1; SELECT 2', 'selection')).ok, false);
+		assert.strictEqual(bridge.requests.length, 0);
+		const { promise, request } = await start('q_1', 'SELECT * FROM `inventory`.`items`;');
+		request.answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'queued', sequence: 1 } });
+		await promise;
+		assert.strictEqual(service.getExecution('q_1')?.snapshot.sessionId, 's_mysql');
+		assert.ok(!service.getExecution('q_1')?.snapshot.exportable);
+		await contextService.bind(context, 'pg');
+		assert.strictEqual(context.binding?.profileName, displayName);
+		assert.strictEqual(service.getExecution('q_1')?.snapshot.profileName, 'MySQL · ' + displayName);
+		bridge.queryChanges.fire(stateEvent('ex_1', 'unknown', 2, {
+			error: { code: -32002, message: 'Network unreachable', data: { kind: 'NETWORK_UNREACHABLE', retryable: true } },
+		}));
+		assert.deepStrictEqual(connections.losses, [row.handle]);
+		assert.strictEqual(context.binding?.sessionId, 's_pg');
+	});
+
+	test('MySQL explains a single query with its bound session but never exports the plan', async () => {
+		await boundTab('q_1');
+		const context = contextService.get('q_1')!;
+		context.bind({ ...context.binding!, driver: 'mysql' }, { readOnly: true });
+		connections.setRuntime({ generation: 1, status: 'ready', supportsMySQL: true, supportsMySQLTools: true, supportsExplain: true, supportsResultExport: true });
+		assert.strictEqual((await service.execute('q_1', 'SELECT 1; SELECT 2', 'explain')).ok, false);
+		const sql = 'SELECT * FROM `items`';
+		const { request, promise } = await start('q_1', sql, 'explain');
+		assert.ok(request);
+		assert.ok(request.params.mode === 'explain' && request.params.sql === sql && request.params.sessionId === 's_a');
+		request.answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'queued', sequence: 1 } });
+		await promise;
+		assert.ok(!service.getExecution('q_1')?.snapshot.exportable);
+	});
+
+	test('transaction control pauses export without releasing a paged result on the same session', async () => {
+		await boundTab('q_1');
+		const context = contextService.get('q_1')!;
+		context.bind({ ...context.binding!, driver: 'postgresql' }, { readOnly: true });
+		connections.setRuntime({ generation: 1, status: 'ready', supportsPostgreSQL: true, supportsTransactions: true, supportsResultExport: true });
+		const editors = new class extends mock<IEditorService>() {
+			override readonly onDidActiveEditorChange = Event.None;
+		}();
+		const results = store.add(new NyalaQueryResultsService(editors, service, contextService, connections));
+		const pending = transaction('begin');
+		bridge.pending(NyalaRuntimeCommand.TransactionBegin)[0].answer.complete({ ok: true, runtimeGeneration: 1, result: { transactionId: 'tx_a', state: 'active' } });
+		await pending;
+		const { request, promise } = await start('q_1');
+		request.answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'queued', sequence: 1 } });
+		await promise;
+		bridge.queryChanges.fire(stateEvent('ex_1', 'running', 2));
+		bridge.queryChanges.fire(stateEvent('ex_1', 'completed', 3, { resultIds: ['rs_1'] }));
+		bridge.pending(NyalaRuntimeCommand.ResultFetchPage)[0].answer.complete({
+			ok: true, runtimeGeneration: 1, result: {
+				columns: [{ ordinal: 0, name: 'n', nativeType: 'INTEGER' }], rows: [[{ type: 'int64', text: '1' }]], hasMore: true, nextCursor: 'next',
+			}
+		});
+		await bridge.flush();
+		assert.strictEqual(results.get('q_1')?.exportExecutionId, 'ex_1');
+		const commit = transaction('commit');
+		assert.strictEqual(results.get('q_1')?.exportExecutionId, undefined);
+		assert.strictEqual(results.get('q_1')?.hasMore, true);
+		bridge.pending(NyalaRuntimeCommand.TransactionCommit)[0].answer.complete({ ok: true, runtimeGeneration: 1, result: { transactionId: 'tx_a', state: 'committed' } });
+		await commit;
+		assert.strictEqual(results.get('q_1')?.exportExecutionId, 'ex_1');
+		assert.strictEqual(results.get('q_1')?.hasMore, true);
+		assert.strictEqual(bridge.pending(NyalaRuntimeCommand.ResultRelease).length, 0);
+	});
+
+	test('MySQL export uses the retained result and stops when the session changes', async () => {
+		await boundTab('q_1');
+		const context = contextService.get('q_1')!;
+		context.bind({ ...context.binding!, driver: 'mysql' }, { readOnly: true });
+		connections.setRuntime({ generation: 1, status: 'ready', supportsMySQL: true, supportsMySQLTools: true, supportsResultExport: true });
+		assert.strictEqual((await service.execute('q_1', 'SELECT 1', 'explain')).ok, false);
+		const { request, promise } = await start('q_1');
+		request.answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'queued', sequence: 1 } });
+		await promise;
+		bridge.queryChanges.fire(stateEvent('ex_1', 'running', 2));
+		bridge.queryChanges.fire(stateEvent('ex_1', 'completed', 3, { resultIds: ['rs_1'] }));
+		const lease = store.add(service.acquireResult('ex_1', 'rs_1')!);
+		assert.strictEqual(service.canExport(lease), true);
+		const chunk = service.exportChunk(lease, 'json', null);
+		const exportRequest = bridge.pending(NyalaRuntimeCommand.ResultExport)[0];
+		assert.deepStrictEqual(exportRequest.params, { runtimeGeneration: 1, sessionId: 's_a', sessionGeneration: 1, executionId: 'ex_1', resultId: 'rs_1', format: 'json', cursor: null });
+		exportRequest.answer.complete({ ok: true, runtimeGeneration: 1, result: { text: '[', rowCount: 4501, nextCursor: 'next', hasMore: true } });
+		assert.strictEqual((await chunk).rowCount, 4501);
+		context.bind({ ...context.binding!, sessionGeneration: 2 }, { readOnly: true });
+		await assert.rejects(service.exportChunk(lease, 'json', 'next'));
+		assert.strictEqual(bridge.pending(NyalaRuntimeCommand.ResultExport).length, 1);
+	});
+
+	test('explain requires a supported driver and the negotiated capability', async () => {
+		await boundTab('q_1');
+		connections.setRuntime({ generation: 1, status: 'ready', supportsPostgreSQL: true, supportsExplain: true });
+		assert.strictEqual((await service.execute('q_1', 'SELECT 1', 'explain')).ok, false);
+		const context = contextService.get('q_1')!;
+		context.bind({ ...context.binding!, driver: 'postgresql' }, { readOnly: true });
+		connections.setRuntime({ generation: 1, status: 'ready', supportsPostgreSQL: true });
+		assert.strictEqual((await service.execute('q_1', 'SELECT 1', 'explain')).ok, false);
+		assert.strictEqual(bridge.requests.length, 0);
+	});
+
+	test('a connection change discards an in-flight export chunk and prevents continuation', async () => {
+		await boundTab('q_1');
+		connections.setRuntime({ generation: 1, status: 'ready', supportsResultExport: true, supportsPostgreSQL: true });
+		const context = contextService.get('q_1')!;
+		context.bind({ ...context.binding!, driver: 'postgresql' }, { readOnly: true });
+		const { promise, request } = await start('q_1');
+		request.answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'queued', sequence: 1 } });
+		await promise;
+		bridge.queryChanges.fire(stateEvent('ex_1', 'running', 2));
+		bridge.queryChanges.fire(stateEvent('ex_1', 'completed', 3, { resultIds: ['rs_1'] }));
+		const lease = store.add(service.acquireResult('ex_1', 'rs_1')!);
+		const chunk = service.exportChunk(lease, 'csv', null);
+		const exportRequest = bridge.pending(NyalaRuntimeCommand.ResultExport)[0];
+		assert.deepStrictEqual(exportRequest.params, { runtimeGeneration: 1, sessionId: 's_a', sessionGeneration: 1, executionId: 'ex_1', resultId: 'rs_1', format: 'csv', cursor: null });
+		context.bind({ ...context.binding!, sessionId: 's_b' }, { readOnly: true });
+		exportRequest.answer.complete({ ok: true, runtimeGeneration: 1, result: { text: 'a', rowCount: 1, nextCursor: 'next', hasMore: true } });
+		await assert.rejects(chunk);
+		await assert.rejects(service.exportChunk(lease, 'csv', 'next'));
+		assert.strictEqual(bridge.pending(NyalaRuntimeCommand.ResultExport).length, 1);
+	});
+
+	test('switching targets before dispatch invalidates the pending explain request', async () => {
+		await boundTab('q_1');
+		connections.setRuntime({ generation: 1, status: 'ready', supportsPostgreSQL: true, supportsExplain: true });
+		const context = contextService.get('q_1')!;
+		context.bind({ ...context.binding!, driver: 'postgresql' }, { readOnly: true });
+		const pending = service.execute('q_1', 'SELECT 1', 'explain');
+		context.bind({ ...context.binding!, sessionId: 's_b' }, { readOnly: true });
+		assert.strictEqual((await pending).ok, false);
+		assert.strictEqual(bridge.requests.length, 0);
+	});
+
+	test('an expired export loses its lease and is not retried', async () => {
+		await boundTab('q_1');
+		connections.setRuntime({ generation: 1, status: 'ready', supportsPostgreSQL: true, supportsResultExport: true });
+		const context = contextService.get('q_1')!;
+		context.bind({ ...context.binding!, driver: 'postgresql' }, { readOnly: true });
+		const { promise, request } = await start('q_1');
+		request.answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'queued', sequence: 1 } });
+		await promise;
+		bridge.queryChanges.fire(stateEvent('ex_1', 'running', 2));
+		bridge.queryChanges.fire(stateEvent('ex_1', 'completed', 3, { resultIds: ['rs_1'] }));
+		const lease = store.add(service.acquireResult('ex_1', 'rs_1')!);
+		const chunk = service.exportChunk(lease, 'json', null);
+		bridge.pending(NyalaRuntimeCommand.ResultExport)[0].answer.complete(failure('RESULT_EXPIRED'));
+		await assert.rejects(chunk);
+		assert.strictEqual(service.canExport(lease), false);
+		assert.strictEqual(service.acquireResult('ex_1', 'rs_1'), undefined);
+	});
 
 	test('a run snapshots the bound session and sends exactly one execute request', async () => {
 		await boundTab('q_1');
@@ -452,6 +781,29 @@ suite('Nyala query execution service', () => {
 			state: 'unknown',
 			reason: 'reply-lost',
 		});
+	});
+
+	test('a confirmed network loss identifies the original session and never replays a query', async () => {
+		const original = connected('p_a', 's_a');
+		connections.rows = [{
+			...original,
+			profile: { ...original.profile, target: { driver: 'postgresql', host: 'db.example', port: 5432, database: 'reports', user: 'reader', sslMode: 'verify-full', readOnly: true } },
+		}, connected('p_b', 's_b')];
+		const context = contextService.create('q_1');
+		await contextService.bind(context, 'p_a');
+		assert.strictEqual(context.binding?.driver, 'postgresql');
+		assert.strictEqual(context.defaultDatabase, 'reports');
+		const { promise, request } = await start('q_1');
+		request.answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'queued', sequence: 1 } });
+		await promise;
+		await contextService.bind(context, 'p_b');
+		bridge.queryChanges.fire(stateEvent('ex_1', 'unknown', 2, {
+			error: { code: -32002, message: 'Network unreachable', data: { kind: 'NETWORK_UNREACHABLE', retryable: true } },
+		}));
+		assert.deepStrictEqual(connections.losses, [original.handle]);
+		assert.strictEqual(context.binding?.profileId, 'p_b');
+		assert.strictEqual(context.defaultDatabase, undefined);
+		assert.strictEqual(bridge.pending(NyalaRuntimeCommand.QueryExecute).length, 1);
 	});
 
 	test('an UNKNOWN_COMMIT_STATUS failure is preserved verbatim and has no retry path', async () => {

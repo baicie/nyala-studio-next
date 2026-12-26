@@ -6,8 +6,12 @@
 import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
+import { hasKey } from '../../../../../base/common/types.js';
+import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { ExtensionIdentifier, IExtensionDescription } from '../../../../../platform/extensions/common/extensions.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
+import { TestSecretStorageService } from '../../../../../platform/secrets/test/common/testSecretStorageService.js';
 import { StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { INyalaRuntimeCallResult, INyalaRuntimeState, NyalaRuntimeCommand } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeIpc.js';
 import { NyalaRequestError } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeRequest.js';
@@ -96,6 +100,11 @@ class FakeBridge implements INyalaRuntimeBridge {
 }
 
 const PROFILE = { displayName: 'demo.sqlite', target: { driver: 'sqlite' as const, path: '/tmp/demo.sqlite', readOnly: true } };
+const POSTGRES = {
+	displayName: 'inventory @ pg.example.test:5432 (reader)',
+	target: { driver: 'postgresql', host: 'pg.example.test', port: 5432, database: 'inventory', user: 'reader', sslMode: 'verify-full', readOnly: true },
+} as const;
+const MYSQL = { ...POSTGRES, target: { ...POSTGRES.target, driver: 'mysql' } } as const;
 
 /** The profile a stored entry would have, as `restoreProfiles` rebuilds it. */
 function storedProfile(profileId: string, path: string, displayName = 'demo.sqlite') {
@@ -108,11 +117,15 @@ suite('Nyala connection service', () => {
 
 	let bridge: FakeBridge;
 	let storage: TestStorageService;
+	let secrets: TestSecretStorageService;
+	let extensions: IExtensionDescription[];
 	let service: NyalaConnectionService;
 
 	/** The service under test, with a storage the test may seed before construction. */
-	function createService(): NyalaConnectionService {
-		return store.add(new NyalaConnectionService(bridge, new NullLogService(), storage));
+	function createService(registered = Promise.resolve(true)): NyalaConnectionService {
+		return store.add(new NyalaConnectionService(bridge, new NullLogService(), storage, secrets, {
+			extensions, whenInstalledExtensionsRegistered: () => registered
+		}));
 	}
 
 	/** Adds a profile and returns the id the service assigned, which is its identity. */
@@ -123,6 +136,8 @@ suite('Nyala connection service', () => {
 	setup(() => {
 		bridge = store.add(new FakeBridge());
 		storage = store.add(new TestStorageService());
+		secrets = store.add(new TestSecretStorageService());
+		extensions = [];
 		service = createService();
 	});
 
@@ -137,6 +152,256 @@ suite('Nyala connection service', () => {
 	}
 
 	//#region Connect / disconnect
+
+	function enablePostgreSQL(): void {
+		enableDriver('postgresql');
+	}
+
+	function enableDriver(driver: 'postgresql' | 'mysql'): void {
+		extensions.push(new class extends mock<IExtensionDescription>() {
+			override readonly identifier = new ExtensionIdentifier('nyala.' + driver);
+			override readonly isBuiltin = true;
+		}());
+		bridge.state = { ...bridge.state, ...(driver === 'mysql' ? { supportsMySQL: true } : { supportsPostgreSQL: true }) };
+		bridge.states.fire(bridge.state);
+		bridge.answers.set(NyalaRuntimeCommand.ListObjects, {
+			ok: true, runtimeGeneration: 1,
+			result: { objects: [{ kind: 'schema', name: 'public' }], hasMore: true, nextCursor: 'more_schemas' },
+		});
+	}
+
+	test('MySQL and PostgreSQL with identical endpoints keep separate profiles, secrets and live sessions', async () => {
+		enablePostgreSQL();
+		enableDriver('mysql');
+		const pg = await service.addProfile(POSTGRES, 'pg-secret');
+		const mysql = await service.addProfile(MYSQL, 'mysql-secret');
+		assert.notStrictEqual(pg, mysql);
+		assert.strictEqual(await service.addProfile(MYSQL, 'new-secret'), mysql);
+		assert.strictEqual((await secrets.keys()).length, 2);
+		const stored = storage.get(NYALA_PROFILES_STORAGE_KEY, StorageScope.PROFILE, '');
+		assert.ok(!/password|secret/.test(stored + JSON.stringify(service.connections)));
+		service.dispose();
+		service = createService();
+		await service.restoreProfiles();
+		await service.refreshRuntime();
+		await service.connect(pg);
+		await service.connect(mysql);
+		assert.deepStrictEqual(bridge.calls.filter(call => call.command === NyalaRuntimeCommand.OpenConnection).map(call => call.params), [
+			{ ...POSTGRES.target, password: 'pg-secret' }, { ...MYSQL.target, password: 'new-secret' }
+		]);
+		const handle = stateOf(mysql).handle!;
+		assert.deepStrictEqual(service.catalog(mysql)?.schemas, ['public']);
+		assert.deepStrictEqual(bridge.calls.at(-1)?.params, { sessionId: handle.sessionId, sessionGeneration: 1, kinds: ['schema'], limit: 1000 });
+		bridge.answers.set(NyalaRuntimeCommand.DescribeObject, {
+			ok: false, runtimeGeneration: 1,
+			error: { code: -32002, message: 'offline', data: { kind: 'NETWORK_UNREACHABLE', retryable: true } }
+		});
+		await assert.rejects(service.describe(handle, { name: 'items', schema: 'inventory' }));
+		assert.deepStrictEqual([stateOf(mysql).status, service.catalog(mysql), stateOf(pg).status], ['lost', undefined, 'connected']);
+		await service.connect(mysql);
+		service.reportConnectionLoss(handle);
+		assert.strictEqual(stateOf(mysql).status, 'connected');
+		assert.notStrictEqual(stateOf(mysql).handle?.sessionId, handle.sessionId);
+	});
+
+	test('MySQL requires its own built-in extension and capability before any credential can be sent', async () => {
+		enablePostgreSQL();
+		bridge.states.fire({ ...bridge.state, supportsMySQL: true });
+		assert.strictEqual(service.canUseMySQL, false);
+		await assert.rejects(service.addProfile(MYSQL, 'secret'));
+		assert.deepStrictEqual(await secrets.keys(), []);
+		enableDriver('mysql');
+		assert.strictEqual(service.canUseMySQL, true);
+		const id = await service.addProfile(MYSQL, '');
+		bridge.states.fire({ generation: 1, status: 'ready', supportsPostgreSQL: true });
+		await service.connect(id);
+		assert.deepStrictEqual([stateOf(id).status, bridge.calls], ['error', []]);
+		assert.strictEqual(service.canUsePostgreSQL, true);
+		bridge.states.fire({ generation: 1, status: 'ready', supportsMySQL: true });
+		await service.connect(id);
+		assert.deepStrictEqual(bridge.calls[0].params, { ...MYSQL.target, password: '' });
+	});
+
+	test('changing a stored PostgreSQL profile to MySQL never redirects its credential', async () => {
+		enableDriver('mysql');
+		enablePostgreSQL();
+		const id = await service.addProfile(POSTGRES, 'secret');
+		const raw = storage.get(NYALA_PROFILES_STORAGE_KEY, StorageScope.PROFILE, '');
+		storage.store(NYALA_PROFILES_STORAGE_KEY, raw.replace('postgresql', 'mysql'), StorageScope.PROFILE, StorageTarget.MACHINE);
+		service.dispose();
+		service = createService();
+		await service.restoreProfiles();
+		await service.refreshRuntime();
+		await service.connect(id);
+		assert.deepStrictEqual([stateOf(id).status, bridge.calls], ['error', []]);
+	});
+
+	test('PostgreSQL keeps credentials out of profiles and only sends them to test and open after restart', async () => {
+		enablePostgreSQL();
+		const id = await service.addProfile(POSTGRES, 'first-input');
+		const duplicate = await service.addProfile(POSTGRES, 'replacement-input');
+		const raw = storage.get(NYALA_PROFILES_STORAGE_KEY, StorageScope.PROFILE, '');
+		assert.deepStrictEqual([duplicate, service.connections.length, (await secrets.keys()).length], [id, 1, 1]);
+		assert.ok(!/password|first-input|replacement-input/.test(raw + JSON.stringify(service.connections)));
+		service.dispose();
+		service = createService();
+		await service.restoreProfiles();
+		await service.refreshRuntime();
+		await service.connect(id);
+		const handle = stateOf(id).handle;
+		assert.ok(handle);
+		const credentials = { ...POSTGRES.target, password: 'replacement-input' };
+		const session = { sessionId: handle.sessionId, sessionGeneration: handle.sessionGeneration };
+		assert.deepStrictEqual(bridge.calls, [
+			{ command: NyalaRuntimeCommand.TestConnection, params: credentials },
+			{ command: NyalaRuntimeCommand.OpenConnection, params: credentials },
+			{ command: NyalaRuntimeCommand.ListObjects, params: { ...session, limit: 1000, kinds: ['schema'] } },
+		]);
+		assert.deepStrictEqual(service.catalog(id)?.schemas, ['public']);
+		assert.strictEqual(service.catalog(id)?.schemaCursor, 'more_schemas');
+		await service.listObjects(handle, ['table'], 'next', 'sales');
+		await service.describe(handle, { name: 'items', schema: 'sales' });
+		await service.refresh(id);
+		assert.deepStrictEqual(bridge.calls.slice(-3).map(call => call.params), [
+			{ ...session, kinds: ['table'], cursor: 'next', schema: 'sales', limit: 1000 },
+			{ ...session, object: { name: 'items', schema: 'sales' } },
+			{ ...session, kinds: ['schema'], limit: 1000 },
+		]);
+	});
+
+	test('PostgreSQL waits for registration and refuses to send credentials without both connector and runtime support', async () => {
+		const registered = new DeferredPromise<boolean>();
+		service = createService(registered.p);
+		enablePostgreSQL();
+		const id = await service.addProfile(POSTGRES, '');
+		extensions.length = 0;
+		const connecting = service.connect(id);
+		await timeout(0);
+		assert.deepStrictEqual(bridge.commands(), []);
+		enablePostgreSQL();
+		await registered.complete(true);
+		await connecting;
+		assert.deepStrictEqual(bridge.calls[0].params, { ...POSTGRES.target, password: '' });
+		await service.disconnect(id);
+		bridge.calls.length = 0;
+		extensions.length = 0;
+		await service.connect(id);
+		assert.strictEqual(stateOf(id).status, 'error');
+		enablePostgreSQL();
+		bridge.states.fire({ generation: 1, status: 'ready' });
+		await service.connect(id);
+		assert.deepStrictEqual([stateOf(id).status, bridge.commands()], ['error', []]);
+	});
+
+	test('concurrent startup reads share one request and never undo a newer runtime capability event', async () => {
+		const pending = new DeferredPromise<INyalaRuntimeState>();
+		let reads = 0;
+		bridge.getState = () => { reads++; return pending.p; };
+		const startup = service.refreshRuntime();
+		const view = service.refreshRuntime();
+		enablePostgreSQL();
+		await pending.complete({ generation: 1, status: 'starting' });
+		assert.deepStrictEqual(await Promise.all([startup, view]), [bridge.state, bridge.state]);
+		assert.strictEqual(reads, 1);
+		assert.strictEqual(service.canUsePostgreSQL, true);
+	});
+
+	test('a PostgreSQL credential cannot be redirected by changing the host in ordinary profile storage', async () => {
+		enablePostgreSQL();
+		const id = await service.addProfile(POSTGRES, 'private-input');
+		const raw = storage.get(NYALA_PROFILES_STORAGE_KEY, StorageScope.PROFILE, '');
+		storage.store(NYALA_PROFILES_STORAGE_KEY, raw.replaceAll('pg.example.test', 'other.example.test'), StorageScope.PROFILE, StorageTarget.MACHINE);
+		service.dispose();
+		service = createService();
+		await service.restoreProfiles();
+		await service.refreshRuntime();
+		await service.connect(id);
+		assert.deepStrictEqual([stateOf(id).status, bridge.commands()], ['error', []]);
+	});
+
+	test('restoring PostgreSQL sanitizes extra fields and rejects malformed targets without affecting SQLite', async () => {
+		const profile = { profileId: 'p_00000000-0000-4000-8000-000000000001', displayName: POSTGRES.displayName, ...POSTGRES.target };
+		const sqlite = storedProfile('p_00000000-0000-4000-8000-000000000002', '/tmp/demo.sqlite');
+		const raw = JSON.stringify([
+			{ ...profile, password: 'ignored' }, { ...profile, sslMode: 'disable' },
+			{ ...profile, host: 'postgresql://invalid' }, { ...profile, readOnly: false }, sqlite
+		]);
+		storage.store(NYALA_PROFILES_STORAGE_KEY, raw, StorageScope.PROFILE, StorageTarget.MACHINE);
+		assert.deepStrictEqual(parseStoredProfiles(raw), [profile, sqlite]);
+		await service.restoreProfiles();
+		assert.deepStrictEqual(service.connections.map(row => row.profile.target), [POSTGRES.target, PROFILE.target]);
+		assert.ok(!storage.get(NYALA_PROFILES_STORAGE_KEY, StorageScope.PROFILE, '').includes('ignored'));
+		assert.deepStrictEqual(await secrets.keys(), []);
+	});
+
+	test('different PostgreSQL users and database names are independent, and credential errors never enter the profile', async () => {
+		enablePostgreSQL();
+		const id = await service.addProfile(POSTGRES, 'private-input');
+		await service.addProfile({ ...POSTGRES, target: { ...POSTGRES.target, user: 'other' } }, '');
+		await service.addProfile({ ...POSTGRES, target: { ...POSTGRES.target, database: 'other' } }, '');
+		assert.deepStrictEqual([service.connections.length, (await secrets.keys()).length], [3, 3]);
+		bridge.answers.set(NyalaRuntimeCommand.TestConnection, { throws: 'private-input' });
+		await service.connect(id);
+		assert.strictEqual(stateOf(id).status, 'error');
+		assert.ok(!JSON.stringify(stateOf(id)).includes('private-input'));
+		secrets.clear();
+		bridge.calls.length = 0;
+		await service.connect(id);
+		assert.deepStrictEqual(bridge.commands(), []);
+	});
+
+	test('PostgreSQL loss retires only the affected live session before reopening it', async () => {
+		const sqlite = await addProfile();
+		await service.connect(sqlite);
+		enablePostgreSQL();
+		const id = await service.addProfile(POSTGRES, '');
+		await service.connect(id);
+		const handle = stateOf(id).handle!;
+		bridge.calls.length = 0;
+		service.reportConnectionLoss(stateOf(sqlite).handle!);
+		service.reportConnectionLoss({ ...handle, sessionGeneration: handle.sessionGeneration + 1 });
+		service.reportConnectionLoss({ ...handle, runtimeGeneration: handle.runtimeGeneration + 1 });
+		assert.deepStrictEqual([stateOf(sqlite).status, stateOf(id).status, bridge.commands()], ['connected', 'connected', []]);
+
+		const closing = bridge.hold(NyalaRuntimeCommand.CloseConnection);
+		service.reportConnectionLoss({ ...handle });
+		service.reportConnectionLoss(handle);
+		assert.deepStrictEqual([stateOf(id).status, stateOf(id).handle, service.catalog(id)], ['lost', undefined, undefined]);
+		const reconnecting = service.connect(id);
+		await timeout(0);
+		assert.deepStrictEqual(bridge.commands(), [NyalaRuntimeCommand.CloseConnection]);
+		await closing.complete();
+		await reconnecting;
+		const replacement = stateOf(id).handle;
+		assert.ok(replacement && replacement.sessionId !== handle.sessionId);
+		service.reportConnectionLoss(handle);
+		assert.strictEqual(stateOf(id).handle, replacement);
+		assert.ok(service.catalog(id));
+	});
+
+	for (const operation of ['refresh', 'list', 'describe'] as const) {
+		test(`PostgreSQL metadata ${operation} reports network loss and closes the affected session`, async () => {
+			enablePostgreSQL();
+			const id = await service.addProfile(POSTGRES, '');
+			await service.connect(id);
+			const handle = stateOf(id).handle!;
+			const command = operation === 'describe' ? NyalaRuntimeCommand.DescribeObject : NyalaRuntimeCommand.ListObjects;
+			bridge.answers.set(command, {
+				ok: false, runtimeGeneration: 1,
+				error: { code: -32002, message: 'unreachable', data: { kind: 'NETWORK_UNREACHABLE', retryable: true } },
+			});
+			bridge.calls.length = 0;
+			if (operation === 'refresh') {
+				await service.refresh(id);
+			} else {
+				await assert.rejects(operation === 'list'
+					? service.listObjects(handle, ['table'], undefined, 'public')
+					: service.describe(handle, { name: 'items', schema: 'public' }), { code: -32002 });
+			}
+			assert.deepStrictEqual([stateOf(id).status, stateOf(id).handle, service.catalog(id)], ['lost', undefined, undefined]);
+			assert.deepStrictEqual(bridge.commands(), [command, NyalaRuntimeCommand.CloseConnection]);
+		});
+	}
 
 	test('connect tests, opens and loads the catalog in that order', async () => {
 		const profileId = await addProfile();
@@ -162,7 +427,28 @@ suite('Nyala connection service', () => {
 		const state = stateOf(profileId);
 		assert.strictEqual(state.status, 'error');
 		assert.strictEqual(state.handle, undefined);
-		assert.ok(state.error && 'data' in state.error && state.error.data.kind === 'INVALID_PARAMS');
+		assert.ok(state.error && hasKey(state.error, { data: true }) && state.error.data.kind === 'INVALID_PARAMS');
+	});
+
+	test('pinned sessions reject manual disconnect, reconnect and metadata until the transaction releases them', async () => {
+		const profileId = await addProfile();
+		await service.connect(profileId);
+		const handle = stateOf(profileId).handle!;
+		const calls = bridge.calls.length;
+		const listener = store.add(service.onWillAccessSession(event => {
+			if (event.profileId === profileId) {
+				event.veto();
+			}
+		}));
+		await service.disconnect(profileId);
+		await service.connect(profileId);
+		await service.refresh(profileId);
+		await assert.rejects(service.listObjects(handle, ['table']));
+		await assert.rejects(service.describe(handle, { name: 'books' }));
+		assert.deepStrictEqual([stateOf(profileId).handle, bridge.calls.length], [handle, calls]);
+		listener.dispose();
+		service.reportConnectionLoss(handle, 'transaction');
+		assert.deepStrictEqual([stateOf(profileId).status, service.catalog(profileId), bridge.commands(calls)], ['lost', undefined, [NyalaRuntimeCommand.CloseConnection]]);
 	});
 
 	test('disconnect closes the session and clears the catalog', async () => {
@@ -192,6 +478,25 @@ suite('Nyala connection service', () => {
 		bridge.state = { generation: 2, status: 'ready' };
 		bridge.states.fire(bridge.state);
 		await assert.rejects(() => service.listObjects(handle, ['table']), NyalaRequestError);
+	});
+
+	test('metadata pages forward the opaque cursor with the same session and object kind', async () => {
+		const profileId = await addProfile();
+		await service.connect(profileId);
+		const handle = stateOf(profileId).handle;
+		assert.ok(handle);
+		const cursor = 'opaque/+view=';
+		bridge.answers.set(NyalaRuntimeCommand.ListObjects, {
+			ok: true,
+			runtimeGeneration: 1,
+			result: { objects: [{ name: 'orders', kind: 'view' }], hasMore: true, nextCursor: cursor },
+		});
+		const first = await service.listObjects(handle, ['view']);
+		assert.ok(first.nextCursor);
+		await service.listObjects(handle, ['view'], first.nextCursor);
+
+		const params = { sessionId: handle.sessionId, sessionGeneration: handle.sessionGeneration, kinds: ['view'], limit: 1000 };
+		assert.deepStrictEqual(bridge.calls.slice(-2).map(call => call.params), [params, { ...params, cursor }]);
 	});
 
 	test('a runtime restart marks connections lost and forgets their catalog', async () => {
@@ -359,7 +664,7 @@ suite('Nyala connection service', () => {
 		const state = stateOf(profileId);
 		assert.strictEqual(state.status, 'error');
 		assert.deepStrictEqual(state.handle, { profileId, sessionId: 's_1', sessionGeneration: 1, runtimeGeneration: 1 });
-		assert.ok(state.error && 'message' in state.error && state.error.message.includes('could not be closed'));
+		assert.ok(state.error?.message.includes('could not be closed'));
 	});
 
 	test('a bridge that throws after opening releases the session it opened', async () => {
@@ -377,7 +682,7 @@ suite('Nyala connection service', () => {
 		const state = stateOf(profileId);
 		assert.strictEqual(state.status, 'error');
 		assert.strictEqual(state.handle, undefined);
-		assert.ok(state.error && 'message' in state.error && state.error.message === 'the IPC channel closed');
+		assert.ok(state.error?.message === 'the IPC channel closed');
 		assert.ok(
 			bridge.calls.some(call => call.command === NyalaRuntimeCommand.CloseConnection),
 			'the session is not left on the runtime',
@@ -421,7 +726,7 @@ suite('Nyala connection service', () => {
 
 		assert.notStrictEqual(first, second);
 		assert.strictEqual(service.connections.length, 2);
-		assert.deepStrictEqual(service.connections.map(state => state.profile.target.path), ['/data/a-b.sqlite', '/data/a/b.sqlite']);
+		assert.deepStrictEqual(service.connections.map(({ profile }) => profile.target.driver === 'sqlite' && profile.target.path), ['/data/a-b.sqlite', '/data/a/b.sqlite']);
 	});
 
 	test('adding the same path twice returns the existing identity and adds no row', async () => {
@@ -465,7 +770,7 @@ suite('Nyala connection service', () => {
 		assert.ok(restored, 'the id is stable across windows');
 		assert.strictEqual(restored.status, 'disconnected');
 		assert.strictEqual(restored.handle, undefined);
-		assert.strictEqual(restored.profile.target.path, PROFILE.target.path);
+		assert.deepStrictEqual(restored.profile.target, PROFILE.target);
 	});
 
 	test('a second restore does not replace a live row or forget its session', async () => {
@@ -532,6 +837,23 @@ suite('Nyala connection service', () => {
 	//#endregion
 
 	//#region Refresh
+
+	test('a partial mixed catalog is replaced by a complete catalog on refresh', async () => {
+		const profileId = await addProfile();
+		bridge.answers.set(NyalaRuntimeCommand.ListObjects, {
+			ok: true,
+			runtimeGeneration: 1,
+			result: { objects: [{ name: 'customers', kind: 'table' }], hasMore: true, nextCursor: 'mixed' },
+		});
+		await service.connect(profileId);
+		assert.deepStrictEqual(service.catalog(profileId), { tables: ['customers'], views: [], indexes: [], partial: true });
+
+		bridge.answers.delete(NyalaRuntimeCommand.ListObjects);
+		await service.refresh(profileId);
+		assert.deepStrictEqual(service.catalog(profileId), { tables: ['customers'], views: ['recent_orders'], indexes: ['customers_by_name'] });
+		const params = { sessionId: 's_1', sessionGeneration: 1, limit: 1000 };
+		assert.deepStrictEqual(bridge.calls.filter(call => call.command === NyalaRuntimeCommand.ListObjects).map(call => call.params), [params, params]);
+	});
 
 	test('refresh reloads the catalog of connected profiles only', async () => {
 		const profileId = await addProfile();

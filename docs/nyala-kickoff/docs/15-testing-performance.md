@@ -3,11 +3,18 @@
 ## 测试金字塔
 
 1. **Rust 单元**：Driver Capabilities、状态机、SQL Value 类型、错误归类、授权策略。
-2. **Rust 集成**：真实 SQLite Fixture；PostgreSQL/MySQL 临时容器（后续）；Txn/取消/超时/权限。
+2. **Rust 集成**使用真实 SQLite 文件以及隔离的 PostgreSQL、MySQL 临时实例，验证只读、权限、取消与超时。写事务另行验收。
 3. **Protocol Contract**：TS/Rust 版本兼容、Framing、错误/通知序列、半包/长帧/进程退出。
 4. **Workbench 单元**：Editor QueryContext、连接树模型、Commands、ResultPageCache、Grid Selection。
 5. **桌面 E2E**：真实 Electron 窗口启动、操作 UI、SQL 完整闭环、恢复、异常与扩展激活。
 6. **发行测试**：安装卸载、签名、更新、独立用户数据目录、不同 OS/ARCH。
+
+## SQLite 桌面第二阶段验收
+
+| 场景 | 检查方法和判据 |
+|---|---|
+| N-201 大目录 | 连接服务与树测试覆盖完整目录、分组游标、重复请求、失败重试、刷新和断开后的迟到回复。运行 `smoke-sqlite.ts --large-catalog`，核对 1,001 张表、视图、索引、末页展开及刷新后再次加载 |
+| N-205 选区与复制 | Chromium 覆盖反向拖选、键盘扩选、横纵滚动、缓存淘汰、切换结果、空串及缺失单元格。macOS 上显式启用 `smoke-sqlite.ts --grid-copy` 核对单格、区域、带列名快捷键和工具栏复制。该参数会改写系统剪贴板。另用 `--large-grid` 验证两种宽度的十万行连续浏览 |
 
 ## 阶段最小矩阵
 
@@ -21,8 +28,105 @@
 | disconnected in-flight | 必需 | 必需 | 必需 |
 | DECIMAL/BIGINT/NULL/TIME/BLOB | 基础 | 完整 | 完整 |
 | TLS/certs | 不适用 | 必需 | 必需 |
-| EXPLAIN | 后续 | 必需 | 必需 |
+| 补全与静态 EXPLAIN | 后续 | 必需 | 必需 |
+| CSV / JSON 完整结果导出 | 后续 | 必需 | 必需 |
 | 多结果集 | 后续 | 协议明确 | 驱动明确 |
+
+## 查询历史与隐私
+
+对应 [N-403](../../adr/0015-query-history.md)。沿用下方的隔离网络库命令，开启 `--history`。SQLite 使用 `node --experimental-strip-types scripts/nyala/smoke-sqlite.ts --transactions --history --app "/Applications/Nyala Studio.app"`。所有数据均为测试生成。不要把真实凭据作为 SQL 探针。
+
+| 范围 | 验收条件 |
+|---|---|
+| Node | 三方言字符串、数字、绑定变量、注释及模糊输入脱敏。执行去重、迟到通知、Unknown 和 Interrupted、版本校验、外部清除、过期、条数及字节限额 |
+| Chromium | 仅本地用户授权，首次确认可取消。检索日期、指纹、连接，收藏与单条删除，关闭详情时清理。切换到仅执行信息及关闭时不残留原预览 |
+| SQLite 桌面 | 默认关闭，按结构、指纹与日期筛选，验证收藏、删除、取消清空、重载不执行、降级清除文本、清空后仍可记录、关闭后重载不回填 |
+| PostgreSQL 和 MySQL | 每个驱动用 A、B 两个同名表分别执行含测试字面量的查询。验证按连接筛选、结构与详情、清空且保持设置，核对请求身份与日志、配置文件 |
+| 真实进程重启 | 隔离的同一工作区连续启动三次，不使用扩展测试的内存存储。每次退出后只读核对本地历史键，首轮仅见脱敏结构，关闭后键消失，再次开启无旧条目，无自动执行 |
+
+## 只读事务与断线恢复
+
+[N-402](../../adr/0014-transaction-ownership.md) 先运行 Rust 工作区、Nyala Node 与 Chromium 套件。下方两组网络库命令已开启 `--transactions`。SQLite 使用 `node --experimental-strip-types scripts/nyala/smoke-sqlite.ts --transactions --app "/Applications/Nyala Studio.app"`。开发版省略 `--app`，设置 NYALA_RUNTIME_PATH 指向对应的调试引擎。每次使用新证据目录。故障注入仅用于临时回环夹具，不可指向用户连接。
+
+| 场景 | 验收条件 |
+|---|---|
+| 协商与归属 | 旧客户端维持原功能。拒绝缺失或过期身份、其他标签、其他会话、嵌套开启、重复结束。控制未完成时拒绝并发操作 |
+| 只读与资源 | 独立写者改变真库，原事务重复读取保持快照，结束后可见变化。验证 SQLite 流式游标释放及事务内超限。失败或取消后只能回滚，关闭会话释放资源 |
+| 桌面操作 | 会话被原查询标签独占，其他连接可用。两次读取后提交，失败后回滚，关闭所属标签释放。工作区不恢复原事务 |
+| 查询中断 | MySQL 与 PostgreSQL 在事务读取中断开连接，提示丢失，新会话须手动绑定 |
+| 提交回执丢失 | [回环代理](../../../scripts/nyala/commit-fault.ts) 观察到数据库成功响应后截断传输。核对提交结果未知、禁止执行、确认警示、重新绑定后无自动查询，COMMIT 计数仍为 1。另在 Rust 测试中模拟提交或回滚应答前工作线程丢失 |
+
+## MySQL 只读预览验收
+
+使用 [MySQL 8.4 临时夹具](../../../scripts/nyala/mysql-fixture.sh) 与[桌面脚本](../../../scripts/nyala/smoke-mysql.ts)，需 MySQL 8.4 完整二进制目录、OpenSSL 3 和仓库指定的 Node.js、Rust 工具链。仅操作新建的测试实例。使用独立账号和私有测试证书，不改变系统信任设置。
+
+```sh
+(
+  set -eu
+  unset DEBUG PWDEBUG
+  export MYSQL_BINDIR="$(brew --prefix mysql@8.4)/bin"
+  export OPENSSL="$(brew --prefix openssl@3)/bin/openssl"
+  run_dir="$(mktemp -d /private/tmp/nyala-my.XXXXXXXX)"
+  fixture="$run_dir/fixture"
+  echo "$run_dir"
+  scripts/nyala/mysql-fixture.sh start "$fixture"
+  trap 'scripts/nyala/mysql-fixture.sh clean "$fixture"' EXIT
+  NYALA_TEST_MYSQL_FIXTURE="$fixture" cargo test --manifest-path rust/Cargo.toml \
+    --locked -p nyala-runtime --lib live_mysql -- --ignored
+  node --experimental-strip-types scripts/nyala/smoke-mysql.ts \
+    --transactions --history --fixture "$fixture" --app "/Applications/Nyala Studio.app" \
+    --port 9362 --evidence "$run_dir/desktop"
+)
+```
+
+| 套件 | 验收条件 |
+|---|---|
+| RPC 与驱动 | 老客户端未协商驱动时拒绝请求，未认证或未授权时错误脱敏。验证 TLS 校验、原会话取消、超时、只读事务、错误恢复和有界分页 |
+| 真实目录 | 两个独立用户访问同名表。目录包含可见的数据库、表、视图、索引和列，未授权对象不出现。生成 SQL 的数据库和表名分别引用 |
+| 桌面查询 | 选库后手动执行，验证双标签隔离、整数及定点数精度、日期、无时区时间、翻页、取消后重查和断线后手动重新绑定 |
+| 权限与兼容 | 拒绝写入、多句脚本及未授权查询。未协商 `mysql.tools` 时 PostgreSQL 工具不能开启 MySQL 计划和导出。检查日志及隔离配置无测试密码，复跑 PostgreSQL 与 SQLite 兼容套件 |
+| 表名与字段 | 同名表的建议必须来自当前绑定。验证显式库、别名、反引号转义、注释和连接失效，接受后执行 SQL |
+| 静态计划 | 在原会话请求单条查询，检查 query_block、实际表名和无导出按钮。拒绝 ANALYZE，纯文本展示不可信条件。切换目标、取消、超限时无残留句柄 |
+| 完整导出 | CSV 与带类型 JSON 各核对 4,501 行，验证超过网格缓存仍完整。不能导出计划、过期结果、其他会话的结果或覆盖现有文件 |
+
+只归档脱敏结果。夹具、私钥、账号配置、日志与完整用户数据目录均不得上传。失败重试使用新的桌面证据目录。
+
+## PostgreSQL 只读预览验收
+
+范围见 [ADR 0010](../../adr/0010-postgresql-readonly.md)。在 macOS 仓库根目录运行，使用仓库指定的 Node.js、pnpm 依赖和 Rust 工具链。需安装 Homebrew PostgreSQL 17、OpenSSL 3，以及包含 `nyala.postgresql` 和对应 Rust 引擎的 Nyala Studio。桌面调试端口 `9361` 需空闲，可用 `--port` 更换。
+
+```sh
+(
+  set -eu
+  unset DEBUG PWDEBUG
+  export PG_BINDIR="$(brew --prefix postgresql@17)/bin"
+  export OPENSSL="$(brew --prefix openssl@3)/bin/openssl"
+  run_dir="$(mktemp -d /private/tmp/nyala-pg.XXXXXXXX)"
+  fixture="$run_dir/fixture"
+  echo "$run_dir"
+  scripts/nyala/pg-fixture.sh start "$fixture"
+  trap 'scripts/nyala/pg-fixture.sh clean "$fixture"' EXIT
+  NYALA_TEST_PG_FIXTURE="$fixture" cargo test --manifest-path rust/Cargo.toml \
+    --locked -p nyala-runtime --lib live_postgres -- --ignored
+  node --experimental-strip-types scripts/nyala/smoke-postgres.ts \
+    --transactions --history --fixture "$fixture" --app "/Applications/Nyala Studio.app" \
+    --port 9361 --evidence "$run_dir/desktop"
+)
+```
+
+[夹具脚本](../../../scripts/nyala/pg-fixture.sh)在 `127.0.0.1` 的临时端口创建两个测试库和独立只读用户，随机 SCRAM 密码仅存放在权限为 `0600` 的测试文件中。子 Shell 退出时停止并清理集群，保留 `desktop/result.json` 和隔离配置供排查。异常中断后可对本次输出目录下的 `fixture` 再执行 `clean`。勿使用已有集群、真实凭据或上传整个临时目录。
+
+| 套件 | 验收条件 |
+|---|---|
+| [Rust 真库测试](../../../rust/crates/nyala-runtime/src/postgres/tests.rs) | 显式运行 `live_postgres`，普通测试默认跳过。错误密码被拒绝且错误中不含密码。默认信任链拒绝自签证书，仅为测试连接器指定该证书后 `verify-full` 能连通，不修改系统信任 |
+| Rust 数据与资源 | 核对只读事务、可见模式、目录分页、列描述、精确数值、日期、时区、空值和二进制。10,000 行可读，10,001 行及超预算结果明确拒绝。区分权限错误、超时和主动取消，随后可再次查询 |
+| [安装版桌面回归](../../../scripts/nyala/smoke-postgres.ts) | 在隐藏窗口中更正密码并复用原配置。树按权限显示模式、表、视图、索引和列。生成带模式名的查询后等待手动执行。双标签同名表分别返回 A 和 B，105 行翻页不重复执行 |
+| 补全隔离 | 在两个仅有部分字段相同的库间切换，接受表名及别名字段建议，验证生成的 SQL 和 A/B 数据。取消、刷新和迟到响应另有单元测试 |
+| 静态执行计划 | 对含 pg_sleep(20) 的 SELECT 在十秒以内看到 Seq Scan 节点。对 UPDATE 请求计划被拒绝，旧树清空。另测嵌套节点、纯文本渲染及原文回退 |
+| 完整导出 | 只加载 100 行时导出 4,501 行。核对 CSV 每个字节及 JSON 类型和顺序，原时间戳、结果标识及网格游标不变。另测取消、短写、到期、错代和异常游标 |
+| 桌面异常与隐私 | 写入、越权读取和不受信任的 TLS 连接均被拒绝。取消后可重查。仅中断 B 库中 PID 和随机查询标记同时匹配的会话，执行转为 `unknown`，手动重连不重放。检查连接树、冒烟接口、日志和用户目录无明文测试密码 |
+
+桌面脚本仅对本机环回连接显式选择 `disable`，使用内存密钥存储，不保存截图。系统钥匙串跨启动恢复、受信任远端 TLS、Windows 和异常断电后的临时文件处理需另行验收。各次实测结果记录在[项目进度](../PROGRESS.md)。
 
 ## SQLite 本地只读试用
 

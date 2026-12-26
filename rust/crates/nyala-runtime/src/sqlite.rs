@@ -17,6 +17,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::transaction::Action;
+use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::{Connection, ErrorCode, OpenFlags, MAIN_DB};
 
 use crate::error::{ErrorKind, RpcError};
@@ -107,6 +109,86 @@ impl Database {
 	/// The connection, for the metadata and query modules of this crate.
 	pub(crate) fn connection(&self) -> &Connection {
 		&self.connection
+	}
+
+	/// In addition to opening the main file read-only, prevent writes to
+	/// temporary tables on sessions supporting transaction control.
+	pub(crate) fn enable_transactions(&self) -> Result<(), RpcError> {
+		self.connection
+			.pragma_update(None, "query_only", true)
+			.map_err(|_| RpcError::new(ErrorKind::Internal))?;
+		self.protect_transactions(false)
+	}
+
+	/// SQL submitted by the client must never take over transaction control.
+	/// The authorizer also sees nested programs, comments and aliases such as END.
+	fn protect_transactions(&self, active: bool) -> Result<(), RpcError> {
+		self.connection
+			.authorizer(Some(move |ctx: AuthContext<'_>| {
+				use AuthAction::*;
+				match ctx.action {
+					Transaction { .. } | Savepoint { .. } | Attach { .. } | Detach { .. } => {
+						Authorization::Deny
+					}
+					Function { function_name }
+						if function_name.eq_ignore_ascii_case("load_extension") =>
+					{
+						Authorization::Deny
+					}
+					Select | Read { .. } | Function { .. } | Recursive => Authorization::Allow,
+					_ if active => Authorization::Deny,
+					// Outside a transaction metadata uses read-only PRAGMA arguments.
+					Pragma {
+						pragma_name,
+						pragma_value: Some(_),
+					} if ![
+						"index_list",
+						"table_info",
+						"table_xinfo",
+						"index_info",
+						"index_xinfo",
+						"foreign_key_list",
+					]
+					.iter()
+					.any(|name| pragma_name.eq_ignore_ascii_case(name)) =>
+					{
+						Authorization::Deny
+					}
+					_ => Authorization::Allow,
+				}
+			}))
+			.map_err(|_| RpcError::new(ErrorKind::Internal))
+	}
+
+	pub(crate) fn transaction(&self, action: Action) -> Result<(), RpcError> {
+		let begin = action == Action::Begin;
+		if !self.read_only || self.connection.is_autocommit() != begin {
+			return Err(RpcError::new(if begin {
+				ErrorKind::Internal
+			} else {
+				ErrorKind::UnknownCommitStatus
+			}));
+		}
+		// Only this worker can touch the connection. Remove the authorizer for
+		// the single trusted operation, then reinstall it before accepting SQL.
+		self.connection
+			.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+			.map_err(|_| RpcError::new(ErrorKind::Internal))?;
+		let result = self.connection.execute_batch(match action {
+			Action::Begin => "BEGIN DEFERRED",
+			Action::Commit => "COMMIT",
+			Action::Rollback => "ROLLBACK",
+		});
+		let active = !self.connection.is_autocommit();
+		self.protect_transactions(active)?;
+		if result.is_err() || active != begin {
+			return Err(RpcError::new(if begin {
+				ErrorKind::Internal
+			} else {
+				ErrorKind::UnknownCommitStatus
+			}));
+		}
+		Ok(())
 	}
 
 	/// A handle that interrupts a statement running on this connection from another thread,

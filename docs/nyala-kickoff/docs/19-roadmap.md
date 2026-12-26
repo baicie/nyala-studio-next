@@ -1,21 +1,27 @@
 # 19 · 详细路线图与阶段出口条件
 
-> 2026-12-17 更新 · [当前试用版](../PROGRESS.md) · [可勾选的 TODO](20-backlog.md#todo) · [验证记录](15-testing-performance.md)
+> 2026-12-26 更新 · [当前试用版](../PROGRESS.md) · [可勾选的 TODO](20-backlog.md#todo) · [验证记录](15-testing-performance.md)
 
 ## 路线摘要
 
-**当前试用 N-201 / N-202 自动重连与查询绑定、N-107 / N-205 大结果浏览。** 重启后核对每个标签的库名、展开项、选中行和列表位置。在 SQLite 中向下滚动连续取数，核对行号、宽表横向滚动和停止读取。等待使用者反馈。
+**当前试用 [MySQL 8.4 只读预览](../../adr/0012-mysql-readonly.md)，同时回归 PostgreSQL 和 SQLite。** 按 [ADR 0013](../../adr/0013-mysql-query-tools.md) 验证表名和字段补全、静态计划及完整结果导出。重启后核对每个标签的库名、展开项、选中行和列表位置。在 SQLite 中向下滚动连续取数，核对行号、宽表横向滚动和停止读取。等待使用者反馈。
 
 | 阶段 | 交付内容 | 使用者如何验收 |
 |---|---|---|
 | P2 · 正在试用 | SQLite 连接树、独立查询标签、基础结果面板 | 在两个标签分别查询不同库，切换时结果不串库。可翻页、取消长查询并继续执行 |
+| P2 · 本机验证 | N-201 大目录分页 | 在 1,001 张表的库中独立展开视图与索引，加载末表、查看列，刷新后可再次分页 |
 | P2 · 正在试用 | N-201 / N-202 工作区恢复 | 重启后恢复原来的活动连接、查询绑定和树位置。主动断开的库保持断开。连接失败时不改绑 |
 | P2 · 已交付 | N-206 保存并恢复 `.sql` 标签 | 按 ⌘S 选择位置。重开时读入仍然打开的文件，核对原库并手动执行 |
 | P2 · 已交付 | N-206 可选本地草稿，默认关闭 | 主动开启后重启可继续编辑。恢复后不自动执行，清空后重启不再出现 |
 | P2 · 正在试用 | N-107 流式游标、N-205 虚拟表格 | 浏览 10 万行 × 20 列和 100 列，按需取数，停止后保留当前窗口，记录内存峰值 |
+| P2 · 本机验证 | N-205 缓存内选择与复制 | 用键盘和鼠标选择区域，检查滚动后复制、带列名复制、重名列、NULL 和长整数。选区被淘汰时显示提醒 |
 | P2 · 收尾 | N-207/208 桌面验收 | 验证键盘操作、读屏、取消和异常恢复 |
-| P3 | PostgreSQL 连接器、SQL 补全、执行计划与导出 | 从扩展侧栏安装连接器，在真实库补全列名、查看 EXPLAIN、取消长查询并导出 CSV 或 JSON |
-| P4 | MySQL 预览、事务、查询历史与升级恢复 | 提交时断线能识别结果未知，重连不重复提交。可关闭或清除历史，升级失败可回滚 |
+| P3 · 本机预览 | PostgreSQL 内置连接器、权限过滤与只读查询 | 浏览模式、表、视图、索引和列，生成 SELECT，检查跨库隔离、翻页、取消和断线 |
+| P3 · 本机预览 | [SQL 补全、静态计划与完整导出](../../adr/0011-postgresql-tools.md) | 在真实库补全列名、查看 EXPLAIN 并导出 CSV 或 JSON |
+| P4 · 本机预览 | N-401 MySQL | 验证连接、权限目录、单句只读、类型精度、取消、重新绑定、补全、执行计划和导出 |
+| P4 · 本机预览 | [N-402 只读事务与断线恢复](../../adr/0014-transaction-ownership.md) | 三驱动独占原会话，显式提交和回滚。丢失提交回执后显示未知，手动重连不重复提交 |
+| P4 · 本机预览 | [N-403 本地查询历史](../../adr/0015-query-history.md) | 支持检索、收藏和删除，默认关闭。仅记录执行信息或脱敏结构，清空后旧查询不再出现 |
+| P4 · 后续 | N-404 安装升级与恢复 | 单平台验证安装、升级与失败回滚 |
 | P5 · 可选 | 数据库 AI 与 Codex 接入 | 用一条慢 SQL 核对索引建议，能追溯到表定义和执行计划节点，能拒绝建议或修改草稿 |
 | P6 | 1.0 发布候选 | macOS 和 Windows 均验证签名、安装、升级与回滚。同步 Code OSS 正式版本后复测核心查询流程 |
 
@@ -36,7 +42,7 @@
 | P0 | 0.0 · OSS Bootstrap | 官方基线启动、品牌身份、Hello Contribution | 1–3 周 | Electron 可复现启动 + UI 命令 |
 | P1 | 0.1-alpha · SQLite Runtime | Rust Sidecar、RPC、SQLite 查询/元数据 | 2–4 周 | headless Rust SQL 端到端测试 |
 | P2 | 0.1-beta · SQL Workbench | Connections、Query Editor、Result Grid、Draft | 3–6 周 | 完整 SQLite UI 任务闭环 |
-| P3 | 0.2 · PostgreSQL & Language | PG、LSP 补全、Explain、导出 | 3–5 周 | PG 真实数据库稳定闭环 |
+| P3 | 0.2 · PostgreSQL & Language | PG、元数据补全、Explain、导出 | 3–5 周 | PG 真实数据库稳定闭环 |
 | P4 | 0.3 · Stability | MySQL Preview、事务、断线恢复、发行 | 3–6 周 | Preview 可供自己日常使用 |
 | P5 | 0.4 · Deepening | SQL 性能实验 / 最小 Agent | 按需 | 可复查的实验闭环 |
 | P6 | 1.0 候选 | 文档、发行、上游升级测试 | 由风险决定 | 上游升级 + 多 OS 质量门禁 |
@@ -102,19 +108,19 @@ v1.1 细化：P1.1 的 Rust crate 独立于上游 `cli/`，帧格式、方法与
 
 **P3.1** PG TLS/Auth、metadata、Cancel/Timeout、Read-only。
 
-**P3.2** SQL 语言 Extension + Metadata Completion、最小格式化与 Diagnostics。
+**P3.2** 已接入 Monaco 原生元数据补全。独立语言服务、格式化和诊断后续评估。
 
-**P3.3** PG Explain JSON、Plan Tree UI，`EXPLAIN ANALYZE` 风险审批。
+**P3.3** 已提供 PG 静态计划树。暂不开放 `EXPLAIN ANALYZE`。
 
-**P3.4** 导出、性能基准、功能文档。
+**P3.4** 已支持完整结果 CSV、JSON 导出和真库验收。跨平台性能基准待补。
 
 Exit：PG 多窗口/多 Tab、不串连接；典型真实 SQL 可编辑执行和对比结果。
 
 ## P4（0.3）拆分
 
-**P4.1** MySQL Preview（按 Capability 标注）与 Connection SSL/Metadata。
+**P4.1** MySQL 8.4 只读连接、TLS、目录和查询已进入本机预览，见[能力表](09-drivers-metadata.md#mysql)。同一阶段扩展表名、字段补全、静态 EXPLAIN 及 CSV / JSON 导出，复测 PostgreSQL 和 SQLite。
 
-**P4.2** 事务绑定、Query History、断线恢复、运行中退出确认。
+**P4.2** 本机预览已覆盖只读事务绑定、提交、回滚、断线恢复及控制请求期间的退出保护。查询历史已提供本地检索、隐私设置、关闭与清除。一般查询运行中的退出确认另行验收。
 
 **P4.3** Windows/macOS 签名/安装/更新流程（若尚无证书，Preview 使用明确未签名测试渠道并标注限制）。
 

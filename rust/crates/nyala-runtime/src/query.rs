@@ -45,6 +45,8 @@ use crate::framing::DEFAULT_FRAME_MAX_BYTES;
 use crate::protocol::{is_valid_id, JSONRPC_VERSION, MAX_PAGE_ROWS};
 use crate::worker::{Collected, Job, Outcome, State, Stream, Worker};
 
+mod export;
+
 /// Executions one session may have open at once: queued, running, or holding a result nobody
 /// released yet. Advertised as `maxConcurrentExecutions` (`nyala/rpc/README.md` §7); the advertised
 /// value and the enforced one are the same constant.
@@ -100,6 +102,8 @@ const STOP_CANCELLED: u8 = 2;
 /// A fetchable result: the columns and cells of one statement, read forward only.
 struct ResultSet {
 	id: String,
+	/// Ties stateless export positions to this handle, independently of grid paging.
+	export_scope: std::collections::hash_map::RandomState,
 	stream: Option<Stream>,
 	columns: Vec<Value>,
 	rows: Vec<Vec<Value>>,
@@ -111,6 +115,7 @@ struct ResultSet {
 /// One execution the registry knows about.
 struct Entry {
 	id: String,
+	explain: bool,
 	sequence: u64,
 	state: State,
 	elapsed_ms: u64,
@@ -203,6 +208,10 @@ impl Executions {
 			.count()
 	}
 
+	pub(crate) fn state_of(&self, execution: &str) -> Option<State> {
+		self.entry(execution).map(|entry| entry.state)
+	}
+
 	/// `runtime.health` `pendingResults`: result handles nobody released yet.
 	pub fn pending_results(&self) -> usize {
 		self.handles.len()
@@ -236,6 +245,7 @@ impl Executions {
 		self.executions += 1;
 		self.entries.push(Entry {
 			id,
+			explain: job.is_explain(),
 			sequence: 1,
 			state: State::Queued,
 			elapsed_ms: 0,
@@ -397,6 +407,7 @@ impl Executions {
 		for (id, collected) in handles {
 			self.handles.push(ResultSet {
 				id,
+				export_scope: std::collections::hash_map::RandomState::new(),
 				columns: collected.columns,
 				rows: collected.rows,
 				stream: collected.stream,

@@ -19,6 +19,23 @@
 
 .nyala-query-status-label {
 	color: var(--vscode-foreground);
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.nyala-query-transaction {
+	flex: 0 1 auto;
+	max-width: 55%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	color: var(--vscode-foreground);
+	font-weight: 600;
+}
+
+.nyala-query-transaction[data-state="unknown"],
+.nyala-query-transaction[data-state="rollback-only"],
+.nyala-query-transaction[data-state="lost"] {
+	color: var(--vscode-editorWarning-foreground);
 }
 
 .nyala-query-status-label.nyala-query-status-unbound {

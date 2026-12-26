@@ -5,11 +5,48 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { cancelParams, connectionTarget, describeParams, executeParams, executionRef, fetchPageParams, listObjectsParams, MAX_SQL_BYTES, NyalaRequestError, resultRef, sessionRef } from '../../common/nyalaRuntimeRequest.js';
+import { cancelParams, connectionParams, connectionTarget, describeParams, executeParams, executionRef, exportParams, fetchPageParams, listObjectsParams, MAX_SQL_BYTES, NyalaRequestError, resultRef, sessionRef, transactionParams } from '../../common/nyalaRuntimeRequest.js';
 
 suite('Nyala runtime bridge parameters', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('MySQL connection profiles keep credentials out of storage and require an explicitly read-only endpoint', () => {
+		const target = { driver: 'mysql', host: 'db.example', port: 3306, user: 'reader', database: '商城', sslMode: 'verify-full', readOnly: true };
+		assert.deepStrictEqual(connectionTarget({ ...target, password: 'transient' }), target);
+		assert.deepStrictEqual(connectionParams({ ...target, password: 'transient', extra: 'ignored' }), { ...target, password: 'transient' });
+		assert.strictEqual(connectionTarget({ ...target, database: '数'.repeat(64), user: '用'.repeat(32) }).driver, 'mysql');
+		for (const change of [
+			{ host: 'mysql://db' }, { host: '/tmp/mysql.sock' }, { readOnly: false }, { readOnly: undefined },
+			{ port: 0 }, { port: 65536 }, { port: 3.5 }, { sslMode: 'disable' }, { sslMode: 'preferred' },
+			{ user: '' }, { user: 'x'.repeat(33) }, { user: 'a\0b' }, { database: 'x'.repeat(65) }, { database: 'a.b' },
+			{ database: 'a/b' }, { database: 'a\\b' }, { database: 'name ' }, { database: 'x\u{10000}' }, { database: 'a\nb' },
+			{ password: 'a\0b' }, { password: '密'.repeat(1366) }, { password: 7 },
+		]) {
+			assert.throws(() => connectionParams({ ...target, ...change }), NyalaRequestError);
+		}
+		for (const host of ['127.0.0.1', '::1']) {
+			const local = { ...target, host, sslMode: 'disable' };
+			assert.deepStrictEqual(connectionTarget(local), local);
+		}
+	});
+
+	test('PostgreSQL profiles are read-only, structured and never retain a transport password', () => {
+		const target = { driver: 'postgresql', host: 'db.example', port: 5432, user: 'reader', database: 'shop', sslMode: 'verify-full', readOnly: true };
+		assert.deepStrictEqual(connectionTarget({ ...target, password: 'transient' }), target);
+		assert.deepStrictEqual(connectionParams({ ...target, password: 'transient', extra: 'ignored' }), { ...target, password: 'transient' });
+		assert.throws(() => connectionParams({ ...target, password: 'a'.repeat(4097) }), NyalaRequestError);
+		assert.throws(() => connectionParams({ ...target, password: 12 }), NyalaRequestError);
+		const schemas = { sessionId: 's_1', sessionGeneration: 1, limit: 10, kinds: ['schema'] };
+		assert.deepStrictEqual(listObjectsParams(schemas), schemas);
+		for (const change of [{ readOnly: false }, { sslMode: 'prefer' }, { sslMode: 'disable' }, { host: 'pg://host/db' }, { database: '' }, { port: 0 }, { port: 65536 }, { port: 1.5 }, { user: 'a\0b' }]) {
+			assert.throws(() => connectionTarget({ ...target, ...change }), NyalaRequestError);
+		}
+		for (const host of ['127.0.0.1', '::1']) {
+			const local = { ...target, host, sslMode: 'disable' };
+			assert.deepStrictEqual(connectionTarget(local), local);
+		}
+	});
 
 	test('connection targets accept absolute local paths only', () => {
 		for (const path of ['/home/user/data.sqlite', 'C:\\data\\db.sqlite', 'C:/data/db.sqlite', '\\\\server\\share\\db.sqlite']) {
@@ -45,7 +82,9 @@ suite('Nyala runtime bridge parameters', () => {
 			{ sessionId: 's_1', sessionGeneration: 1, limit: 1001 },
 			{ sessionId: 's_1', sessionGeneration: 1, limit: '10' },
 			{ sessionId: 's_1', sessionGeneration: 1, limit: 10, kinds: [] },
-			{ sessionId: 's_1', sessionGeneration: 1, limit: 10, kinds: ['schema'] },
+			{ sessionId: 's_1', sessionGeneration: 1, limit: 10, kinds: ['schema', 'table'] },
+			{ sessionId: 's_1', sessionGeneration: 1, limit: 10, kinds: ['schema'], schema: 'public' },
+			{ sessionId: 's_1', sessionGeneration: 1, limit: 10, kinds: ['function'] },
 			{ sessionId: 's_1', sessionGeneration: 1, limit: 10, cursor: 5 },
 			{ sessionId: 's_1', sessionGeneration: 1, limit: 10, schema: '' },
 		]) {
@@ -63,12 +102,41 @@ suite('Nyala runtime bridge parameters', () => {
 		}
 	});
 
+	test('export binds one session, execution and result, without an output path', () => {
+		const request = { sessionId: 's_1', sessionGeneration: 2, executionId: 'e_1', resultId: 'r_1', format: 'csv', cursor: null };
+		assert.deepStrictEqual(exportParams(request), request);
+		assert.strictEqual(exportParams({ ...request, format: 'json', cursor: 'next' }).cursor, 'next');
+		for (const change of [{ sessionGeneration: 0 }, { resultId: '' }, { executionId: undefined }, { format: 'sql' }, { cursor: undefined }, { cursor: '' }, { cursor: 'x'.repeat(513) }, { path: '/tmp/out' }]) {
+			assert.throws(() => exportParams({ ...request, ...change }), NyalaRequestError);
+		}
+	});
+
+	test('transaction controls require a session, an owner and the expected transaction id only', () => {
+		const begin = { sessionId: 's_1', sessionGeneration: 2, ownerId: 'tab_a' };
+		const finish = { ...begin, transactionId: 'tx_1' };
+		assert.deepStrictEqual(transactionParams(begin, 'begin'), begin);
+		assert.deepStrictEqual(transactionParams(finish, 'finish'), finish);
+		assert.throws(() => transactionParams(finish, 'begin'), NyalaRequestError);
+		assert.throws(() => transactionParams(begin, 'finish'), NyalaRequestError);
+		for (const change of [{ ownerId: undefined }, { sessionGeneration: 0 }, { transactionId: 'bad' }, { sql: 'COMMIT' }, { readOnly: false }]) {
+			assert.throws(() => transactionParams({ ...finish, ...change }, 'finish'), NyalaRequestError);
+		}
+	});
+
+	test('execution forwards both ownership ids or refuses to run', () => {
+		const query = { sessionId: 's_1', sessionGeneration: 2, ownerId: 'tab_a', transactionId: 'tx_1', sql: 'SELECT 1', mode: 'statement', timeoutMs: 1000, maxInitialRows: 10 };
+		assert.deepStrictEqual(executeParams(query), query);
+		for (const change of [{ ownerId: undefined }, { transactionId: null }, { transactionId: 'bad' }, { mode: 'script' }, { mode: 'explain' }]) {
+			assert.throws(() => executeParams({ ...query, ...change }), NyalaRequestError);
+		}
+	});
+
 	test('execute requires a session, non-empty SQL, a declared mode and bounded limits', () => {
 		assert.deepStrictEqual(
 			executeParams({ sessionId: 's_1', sessionGeneration: 1, sql: 'SELECT 1;', mode: 'statement', timeoutMs: 5000, maxInitialRows: 200 }),
 			{ sessionId: 's_1', sessionGeneration: 1, sql: 'SELECT 1;', mode: 'statement', timeoutMs: 5000, maxInitialRows: 200 },
 		);
-		for (const mode of ['statement', 'selection', 'script'] as const) {
+		for (const mode of ['statement', 'selection', 'script', 'explain'] as const) {
 			assert.strictEqual(executeParams({ sessionId: 's_1', sessionGeneration: 1, sql: 'SELECT 1;', mode, timeoutMs: 1, maxInitialRows: 1 }).mode, mode);
 		}
 	});

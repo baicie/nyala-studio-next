@@ -21,8 +21,9 @@ import { generateUuid } from '../../../../../base/common/uuid.js';
 import { localize } from '../../../../../nls.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { INyalaRuntimeState } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeIpc.js';
-import { INyalaConnectionService } from '../../connections/common/nyalaConnectionService.js';
+import { INyalaConnectionProfile, INyalaConnectionService, INyalaRuntimeBridge } from '../../connections/common/nyalaConnectionService.js';
 import { INyalaQueryBindingResult, INyalaQueryContextService, NyalaQueryContext } from './nyalaQueryContext.js';
+import { NyalaTransactions } from './nyalaTransactions.js';
 
 export class NyalaQueryContextService extends Disposable implements INyalaQueryContextService {
 
@@ -32,6 +33,7 @@ export class NyalaQueryContextService extends Disposable implements INyalaQueryC
 	readonly onDidRelease: Event<string> = this._onDidRelease.event;
 
 	private readonly contexts = new Map<string, NyalaQueryContext>();
+	readonly transactions: NyalaTransactions;
 	/**
 	 * The latest binding intent per query id. Every `bind` call claims a new number and may only
 	 * commit while its number is still the current one; a reply that arrives after a later intent
@@ -53,9 +55,11 @@ export class NyalaQueryContextService extends Disposable implements INyalaQueryC
 	constructor(
 		@INyalaConnectionService private readonly connectionService: INyalaConnectionService,
 		@ILogService private readonly logService: ILogService,
+		@INyalaRuntimeBridge bridge: INyalaRuntimeBridge,
 	) {
 		super();
 
+		this.transactions = this._register(new NyalaTransactions(connectionService, bridge, this.contexts));
 		this.lastSeenGeneration = this.connectionService.runtimeState.generation;
 		this._register(this.connectionService.onDidChangeConnections(() => this.reconcile()));
 		this._register(this.connectionService.onDidChangeRuntime(state => this.onRuntimeState(state)));
@@ -87,6 +91,7 @@ export class NyalaQueryContextService extends Disposable implements INyalaQueryC
 			return;
 		}
 		this.contexts.delete(queryId);
+		this.transactions.release(context);
 		// A reply still in flight must not bind the released object, nor a later one that reuses
 		// the same id: dropping the intent makes every outstanding call stale.
 		this.intents.delete(queryId);
@@ -101,6 +106,10 @@ export class NyalaQueryContextService extends Disposable implements INyalaQueryC
 			return { ok: false, message: localize('nyala.query.bind.unknownContext', 'This query tab is no longer open.') };
 		}
 
+		const blocked = this.transactions.switchBlocked(context);
+		if (blocked) {
+			return { ok: false, message: blocked };
+		}
 		const row = this.connectionService.connections.find(state => state.profile.profileId === profileId);
 		if (!row) {
 			// A profile that does not exist is a bad request, not a reason to disturb a working
@@ -123,7 +132,7 @@ export class NyalaQueryContextService extends Disposable implements INyalaQueryC
 		// untouched, so a failed refresh cannot cost the user a working connection.
 		const previous = context.binding;
 		if ((previous && previous.profileId !== profileId) || context.bindingState === 'switching') {
-			context.beginSwitch(row.profile.displayName);
+			context.beginSwitch(queryProfileName(row.profile));
 		}
 
 		// Every failure from here on ends the switch; only the latest intent may do so, because a
@@ -165,15 +174,19 @@ export class NyalaQueryContextService extends Disposable implements INyalaQueryC
 			return { ok: false, message: supersededMessage() };
 		}
 
+		const target = connected.profile.target;
 		context.bind({
+			driver: target.driver,
 			profileId: handle.profileId,
-			profileName: connected.profile.displayName,
+			profileName: queryProfileName(connected.profile),
 			sessionId: handle.sessionId,
 			sessionGeneration: handle.sessionGeneration,
 			runtimeGeneration: handle.runtimeGeneration,
 		}, {
-			readOnly: connected.profile.target.readOnly,
-		});
+			readOnly: target.readOnly,
+			defaultDatabase: target.driver !== 'sqlite' ? target.database : undefined,
+			defaultSchema: target.driver === 'mysql' ? target.database : undefined,
+		}, this.transactions.get(handle));
 
 		this.logService.trace(`Nyala: query ${context.queryId} bound to ${profileId}/${handle.sessionId}`);
 		return { ok: true, binding: context.binding! };
@@ -206,6 +219,7 @@ export class NyalaQueryContextService extends Disposable implements INyalaQueryC
 	}
 
 	override dispose(): void {
+		void this.transactions.shutdown();
 		// Contexts are created here, so this service is their owner: a tab that never closed must
 		// not leave a live emitter (or a session reference) behind when the window goes away.
 		for (const context of this.contexts.values()) {
@@ -229,7 +243,8 @@ export class NyalaQueryContextService extends Disposable implements INyalaQueryC
 				continue;
 			}
 			if (!row.handle || row.status !== 'connected') {
-				context.unbind(row.status === 'lost' ? 'runtime-restarted' : 'connection-closed');
+				const runtimeLost = row.status === 'lost' && (this.runtimeState.status !== 'ready' || this.runtimeState.generation !== binding.runtimeGeneration);
+				context.unbind(runtimeLost ? 'runtime-restarted' : 'connection-closed');
 				continue;
 			}
 			if (row.handle.sessionId !== binding.sessionId || row.handle.sessionGeneration !== binding.sessionGeneration || row.handle.runtimeGeneration !== binding.runtimeGeneration) {
@@ -268,6 +283,12 @@ export class NyalaQueryContextService extends Disposable implements INyalaQueryC
 			}
 		}
 	}
+}
+
+// The tree and picker show the driver separately. Query tabs and result snapshots only
+// carry one label, so distinguish MySQL from an existing PostgreSQL profile at the same endpoint.
+function queryProfileName(profile: INyalaConnectionProfile): string {
+	return profile.target.driver === 'mysql' ? localize('nyala.query.mysqlProfile', 'MySQL · {0}', profile.displayName) : profile.displayName;
 }
 
 /** Why a bind that was overtaken by a later action did not change anything. */

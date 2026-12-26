@@ -129,6 +129,9 @@ function validate(value, schema, path, root, errors) {
 		if (schema.minLength !== undefined && value.length < schema.minLength) {
 			errors.push(`${path}: string shorter than ${schema.minLength}`);
 		}
+		if (schema.maxLength !== undefined && Array.from(value).length > schema.maxLength) {
+			errors.push(`${path}: string longer than ${schema.maxLength}`);
+		}
 		if (schema.pattern !== undefined && !new RegExp(schema.pattern).test(value)) {
 			errors.push(`${path}: string does not match pattern ${schema.pattern}`);
 		}
@@ -175,6 +178,11 @@ function validate(value, schema, path, root, errors) {
 			}
 		}
 		for (const key of keys) {
+			for (const dependency of schema.dependentRequired?.[key] ?? []) {
+				if (!Object.hasOwn(value, dependency)) {
+					errors.push(`${path}: ${key} requires ${dependency}`);
+				}
+			}
 			const declared = schema.properties?.[key];
 			if (declared) {
 				validate(value[key], declared, `${path}.${key}`, root, errors);
@@ -260,8 +268,60 @@ const messages = sampleTexts.map((text, index) => {
 // ---- 2b. Negative controls: prove schema validation is not a no-op ----
 const helloRequest = messages[0].value;
 const { params: _helloParams, ...helloWithoutParams } = helloRequest;
-const executeRequest = messages[10].value;
+const executeRequest = messages.find(({ value }) => value.method === 'query.execute').value;
+// The stdio replay corpus remains usable without a database server.
+const postgres = { driver: 'postgresql', readOnly: true, host: 'db.example', port: 5432, database: 'shop', user: 'reader', sslMode: 'verify-full' };
+const mysql = { ...postgres, driver: 'mysql', port: 3306 };
+const sampleRequest = (params, method = 'connection.test') => ({ jsonrpc: '2.0', id: 'rq_sample', method, params });
+const owner = { sessionId: 's_1', sessionGeneration: 1, ownerId: 'tab_1' };
+const transaction = { ...owner, transactionId: 'tx_1' };
+const exportParams = { sessionId: 's_1', sessionGeneration: 1, executionId: 'ex_1', resultId: 'rs_1', format: 'csv', cursor: null };
+for (const request of [
+	sampleRequest({ ...helloRequest.params, protocolMinor: 4, supportedFeatures: ['mysql', 'mysql.tools', 'query.execute', 'query.explain', 'result.export'] }, 'runtime.hello'),
+	sampleRequest({ ...executeRequest.params, mode: 'explain' }, 'query.execute'),
+	sampleRequest(owner, 'transaction.begin'),
+	sampleRequest(transaction, 'transaction.commit'),
+	sampleRequest(transaction, 'transaction.rollback'),
+	sampleRequest({ ...executeRequest.params, ...transaction }, 'query.execute'),
+	sampleRequest(exportParams, 'result.export'),
+	sampleRequest({ ...exportParams, format: 'json', cursor: 'next' }, 'result.export'),
+	sampleRequest(mysql), sampleRequest({ ...mysql, profileId: 'p_1', password: 'fixture' }, 'connection.open'),
+	sampleRequest(postgres), sampleRequest({ ...postgres, profileId: 'p_1', password: 'fixture' }, 'connection.open'),
+	sampleRequest({ sessionId: 's_1', sessionGeneration: 1, kinds: ['schema'], limit: 100 }, 'metadata.listObjects')
+]) {
+	check(!collectErrors(request, schema).length, `RPC ${request.method} must conform`);
+}
+const chunk = { text: 'a,b', hasMore: false, nextCursor: null, rowCount: 3 };
+const chunkSchema = schema.$defs['method.result.export.result'];
+check(!collectErrors(chunk, chunkSchema).length, 'export response must conform');
+check(collectErrors({ ...chunk, rowCount: 10001 }, chunkSchema).length > 0, 'export row count is bounded');
+for (const [action, state] of [['begin', 'active'], ['commit', 'committed'], ['rollback', 'rolledBack']]) {
+	const result = schema.$defs[`method.transaction.${action}.result`];
+	check(!collectErrors({ transactionId: 'tx_1', state }, result).length, `${action} success must conform`);
+	check(collectErrors({ transactionId: 'tx_1', state: 'unknown' }, result).length > 0, 'unknown cannot be a success');
+}
 const brokenSamples = [
+	['transaction without owner', sampleRequest({ ...executeRequest.params, transactionId: 'tx_1' }, 'query.execute')],
+	['owner without transaction', sampleRequest({ ...executeRequest.params, ownerId: 'tab_1' }, 'query.execute')],
+	['begin supplies its own transaction id', sampleRequest(transaction, 'transaction.begin')],
+	['commit without transaction', sampleRequest(owner, 'transaction.commit')],
+	['rollback with SQL', sampleRequest({ ...transaction, sql: 'ROLLBACK' }, 'transaction.rollback')],
+	['explain with user-supplied options', sampleRequest({ ...executeRequest.params, mode: 'explain', analyze: true }, 'query.execute')],
+	['execute analyze', sampleRequest({ ...executeRequest.params, mode: 'analyze' }, 'query.execute')],
+	['export to server path', sampleRequest({ ...exportParams, path: '/tmp/foo' }, 'result.export')],
+	['bad export format', sampleRequest({ ...exportParams, format: 'sql' }, 'result.export')],
+	['export without execution', sampleRequest({ ...exportParams, executionId: null }, 'result.export')],
+	['writable MySQL', sampleRequest({ ...mysql, readOnly: false })],
+	['invalid MySQL port', sampleRequest({ ...mysql, port: 0 })],
+	['invalid MySQL TLS mode', sampleRequest({ ...mysql, sslMode: 'preferred' })],
+	['MySQL missing database', sampleRequest({ ...mysql, database: '' })],
+	['MySQL overlong user', sampleRequest({ ...mysql, user: 'x'.repeat(33) })],
+	['MySQL path injection', sampleRequest({ ...mysql, path: '/tmp/mysql.sock' }, 'connection.open')],
+	['writable PostgreSQL', sampleRequest({ ...postgres, readOnly: false })],
+	['invalid PostgreSQL port', sampleRequest({ ...postgres, port: 65536 })],
+	['unverified PostgreSQL TLS', sampleRequest({ ...postgres, sslMode: 'prefer' })],
+	['driver field mixing', sampleRequest({ ...postgres, path: '/db.sqlite' })],
+	['missing PostgreSQL user', sampleRequest({ ...postgres, user: '' })],
 	['missing params', helloWithoutParams],
 	['unexpected property', { ...helloRequest, nyalaDebug: true }],
 	['invalid enum', { ...executeRequest, params: { ...executeRequest.params, mode: 'batch' } }]
@@ -375,9 +435,6 @@ for (const method of implementedMethods) {
 	check(documentedMethods.has(method), `${CONTRACT_README_PATH} must document ${method}`);
 }
 for (const method of documentedMethods) {
-	if (method.startsWith('transaction.')) {
-		continue; // v1 does not implement transaction methods; they only appear in the design docs
-	}
 	check(implementedMethods.has(method), `${CONTRACT_README_PATH} documents ${method} but the schema does not define it`);
 }
 
@@ -390,7 +447,7 @@ if (failures.length > 0) {
 	process.exit(1);
 }
 
-console.log('nyala rpc contract v1.0: OK');
+console.log('nyala rpc contract v1.5: OK');
 console.log(`  frames: ${sampleTexts.length} (byte-wise + glued decoding, half/zero/oversize rejection)`);
 console.log(`  envelope schema: ${Object.keys(schema.$defs).length} definitions, ${requestCount} requests / ${notificationCount} notifications / ${errorCount} error responses`);
 console.log(`  methods: ${implementedMethods.size} implemented, ${documentedMethods.size} documented`);
