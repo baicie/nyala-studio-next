@@ -158,12 +158,15 @@ export class NyalaConnectionsView extends ViewPane {
 		if (this.tree !== tree || !tree.hasNode(parent)) {
 			return;
 		}
-		this.treeState.restore(tree);
+		// A further page or a retry reuses the action's identity. Respect focus
+		// changes made while fetching the page or restoring expanded children.
+		const current = tree.getFocus()[0];
+		if (!focused || (current && current.id !== row.id)) {
+			return;
+		}
 		const next = tree.getNode(parent).children[firstNewIndex]?.element;
-		if (focused && next && hasKey(next, { kind: true }) && !tree.getFocus().length) {
-			tree.setFocus([next]);
-			tree.setSelection([next]);
-			tree.reveal(next);
+		if (next && hasKey(next, { kind: true }) && next.kind === NyalaConnectionNodeKind.Object) {
+			this.treeState.restore(tree, next);
 		}
 	}
 

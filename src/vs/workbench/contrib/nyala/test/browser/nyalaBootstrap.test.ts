@@ -15,6 +15,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { Action2, isIMenuItem, MenuId, MenuRegistry, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
+import { getSelectionKeyboardEvent, IListService, ListService, WorkbenchAsyncDataTree } from '../../../../../platform/list/browser/listService.js';
 import { INotificationService, NotificationMessage } from '../../../../../platform/notification/common/notification.js';
 import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
@@ -791,6 +792,71 @@ suite('Nyala bootstrap contribution', () => {
 		await whenRows(container, 7);
 		assert.deepStrictEqual(renderedRows(container).map(row => row.name), ['demo.sqlite', 'Tables', 'one', 'two', 'three', 'Views', 'Indexes']);
 		assert.deepStrictEqual(connections.calls, ['refreshRuntime', 'list:s_1:table:first', 'list:s_1:table:next']);
+	});
+
+	async function openPagedTree(connections: FakeConnectionService, selection = 'one') {
+		const storage = store.add(new InMemoryStorageService());
+		storage.store('nyala.connections.tree.v1', {
+			expanded: ['p_1', 'p_1:tables'], selection: 'p_1:tables:' + selection,
+		}, StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		const lists = store.add(new ListService());
+		const { container } = renderConnectionsView(createWindowServices(connections, services => {
+			services.stub(IStorageService, storage);
+			services.stub(IListService, lists);
+		}));
+		await whenRows(container, 6);
+		await afterTreeUpdate();
+		container.querySelector<HTMLElement>('.monaco-list')?.focus();
+		const tree = lists.lastFocusedList;
+		assert.ok(tree instanceof WorkbenchAsyncDataTree);
+		return {
+			tree,
+			focused: () => container.querySelector('.monaco-list-row.focused .label-name')?.textContent,
+			openMore: () => {
+				tree.focusLast();
+				tree.focusPrevious(2); // The action row precedes Views and Indexes.
+				tree.setSelection(tree.getFocus(), getSelectionKeyboardEvent());
+			}
+		};
+	}
+
+	test('keyboard paging focuses the first appended object even when another action row survives', async () => {
+		const connections = createPagedConnections();
+		connections.pages.push(tablePage(['one'], 'second'), tablePage(['two', 'three'], 'third'), tablePage(['four', 'five']));
+		const { openMore, focused } = await openPagedTree(connections);
+		openMore();
+		await afterTreeUpdate();
+		assert.strictEqual(focused(), 'two');
+		openMore();
+		await afterTreeUpdate();
+		assert.strictEqual(focused(), 'four');
+	});
+
+	test('a saved selection on a later page survives retries and intermediate pages', async () => {
+		const connections = createPagedConnections();
+		connections.pages.push(tablePage(['one'], 'second'), new Error('offline'), tablePage(['two'], 'third'), tablePage(['three', 'four']));
+		const { openMore, focused } = await openPagedTree(connections, 'four');
+		openMore();
+		await afterTreeUpdate();
+		assert.strictEqual(focused(), 'Retry Loading Objects');
+		openMore();
+		await afterTreeUpdate();
+		assert.strictEqual(focused(), 'two');
+		openMore();
+		await afterTreeUpdate();
+		assert.strictEqual(focused(), 'four');
+	});
+
+	test('finishing a page does not move focus back from another row', async () => {
+		const connections = createPagedConnections();
+		const page = new DeferredPromise<INyalaMetadataListObjectsResult>();
+		connections.pages.push(tablePage(['one'], 'next'), page.p);
+		const { tree, openMore, focused } = await openPagedTree(connections);
+		openMore();
+		tree.focusLast();
+		await page.complete(tablePage(['two']));
+		await afterTreeUpdate();
+		assert.strictEqual(focused(), 'Indexes');
 	});
 
 	test('disposing the view stops it listening to the connection service', async () => {

@@ -102,11 +102,15 @@ export class NyalaConnectionsTreeState extends Disposable {
 		this.pendingScroll ??= this.position(tree);
 	}
 
-	restore(tree: ConnectionsTree): void {
-		if (!this.selection && !this.pendingScroll && !this.expanded.size) {
+	restore(tree: ConnectionsTree, firstNew?: INyalaConnectionNode): void {
+		if (!firstNew && !this.selection && !this.pendingScroll && !this.expanded.size) {
 			return;
 		}
 
+		// Paging should not send focus back to a previously selected object.
+		// Only a saved object or column in the appended page takes precedence.
+		let target = firstNew;
+		const groupPrefix = firstNew?.id.slice(0, firstNew.id.lastIndexOf(':') + 1);
 		// Walk the already materialized rows only. An absent child is authoritative
 		// only when its parent has loaded successfully and is still expanded.
 		const visible = new Set<string>();
@@ -122,9 +126,8 @@ export class NyalaConnectionsTreeState extends Disposable {
 			if (this.isExpanded(row)) {
 				loaded.add(row.id);
 			}
-			if (row.id === this.selection && tree.getSelection()[0]?.id !== this.selection) {
-				tree.setSelection([row]);
-				tree.setFocus([row]);
+			if (row.id === this.selection && (!firstNew || (visible.has(firstNew.id) && groupPrefix && row.id.startsWith(groupPrefix)))) {
+				target = row;
 			}
 			if (row.id === this.pendingScroll?.id && tree.renderHeight) {
 				tree.scrollTop = top + this.pendingScroll.offset;
@@ -155,6 +158,14 @@ export class NyalaConnectionsTreeState extends Disposable {
 		}
 		if (this.pendingScroll && missing(this.pendingScroll.id)) {
 			this.pendingScroll = undefined;
+		}
+		if (target && (firstNew || tree.getSelection()[0]?.id !== target.id)) {
+			// Do not overwrite a pending selection on a still-unloaded page.
+			tree.setSelection(this.selection && !visible.has(this.selection) ? [] : [target]);
+			tree.setFocus([target]);
+			if (firstNew) {
+				tree.reveal(target);
+			}
 		}
 	}
 
