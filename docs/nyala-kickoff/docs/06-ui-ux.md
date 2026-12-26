@@ -44,6 +44,7 @@ Status Bar: Active Profile/DB/Schema · READ ONLY · Query State · Elapsed
 
 - 底部面板默认只固定 `SQL Results` 和 `Output`，前者排第一。用户可通过原生右键菜单恢复其他面板。升级保留手动调整的顺序和窗口布局。
 - 桌面版 `Output` 每次启动或重载默认选择 `Nyala Runtime`。下拉菜单只列出 `Nyala Runtime` 和 `Show All Logs...`。后者打开原生通道列表，选中后显示对应日志及通道名。按 Esc 取消保留原通道。
+- 焦点在结果网格内时，单击或用方向键选择单元格，拖动或按住 Shift 配合单击、方向键扩选。Esc 清空选区，Ctrl/Cmd+A 仅选择当前缓存。工具栏提供 Copy 和 Copy with Headers。切换结果或选区移出缓存会清除选区，缓存淘汰时显示提醒。
 - SQLite 试用版的结果标题显示执行时的连接名、返回行数和本次执行耗时，例如 `Shop.sqlite · 7 rows · 12 ms`。分页时显示缓存行范围，运行时未提供耗时则省略该项。
 - [只读虚拟表格](11-result-grid.md)保留表头和绝对行号。向下滚动接近末尾时自动加载，也可按 `Next Page`。`Stop Reading` 停止读取并保留当前内容，标题提示 `Reading stopped`。缓存淘汰过早期行且读完后显示 `End`。
 - 一次执行可能有多个 ResultSet，按执行 ID/Result ID 组织；Result Header 显示 row count known/unknown、affected rows、duration、truncated。

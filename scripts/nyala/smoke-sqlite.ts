@@ -9,7 +9,8 @@
 // through the smoke-only hook. Values are verified in the rendered table,
 // without an extra cursor read or a second execution path.
 //
-// Usage: node --experimental-strip-types scripts/nyala/smoke-sqlite.ts [--app <Nyala Studio.app>] [--evidence <dir>] [--port <n>] [--show-window] [--large-grid] [--large-catalog]
+// Usage: node --experimental-strip-types scripts/nyala/smoke-sqlite.ts [--app <Nyala Studio.app>] [--evidence <dir>] [--port <n>] [--show-window] [--large-grid] [--large-catalog] [--grid-copy]
+// --grid-copy is opt-in on macOS and overwrites the system clipboard.
 
 import { execSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -20,6 +21,11 @@ import { chromium, type Browser, type Page } from 'playwright-core';
 
 const root = resolve(import.meta.dirname, '..', '..');
 const argv = process.argv.slice(2);
+if (argv.includes('--help')) {
+	console.log('Usage: smoke-sqlite.ts [--app <Nyala Studio.app>] [--evidence <dir>] [--port <n>] [--show-window] [--large-grid] [--large-catalog] [--grid-copy]');
+	console.log('--grid-copy runs macOS copy checks and overwrites the system clipboard.');
+	process.exit(0);
+}
 const option = (name: string, fallback: string) => {
 	const index = argv.indexOf(`--${name}`);
 	return index >= 0 && argv[index + 1] ? argv[index + 1] : fallback;
@@ -510,6 +516,48 @@ async function checkLargeCatalog(page: Page): Promise<string> {
 	return 'Views and Indexes visible, 1000 tables plus Load More, table 1001 expanded before and after Refresh';
 }
 
+/** Opt-in macOS only. Never print, persist or pass the clipboard contents back to the page. */
+async function checkGridCopy(page: Page, query: string): Promise<string> {
+	const marker = `nyala_copy_63814_${Date.now()}`;
+	const big = '9223372036854775807';
+	const before = await api<ISmokeExecution>(page, 'execution', [query]);
+	await replaceEditorText(page, `SELECT '${marker}' AS same, NULL AS same, 1 AS other UNION ALL SELECT '${marker}_2', ${big}, 2;`);
+	const execution = await executeAndWait(page, query, before.requestId, `${modifier}+Enter`);
+	check(execution.state === 'completed', 'copy fixture failed to execute');
+	await expectResult(page, 'same', marker);
+	const cells = page.locator('.nyala-results-cell');
+	const selection = page.locator('.nyala-results-cell[aria-selected="true"]');
+	const copy = async (count: number, expected: string, key?: string) => {
+		check(await selection.count() === count && await selection.first().textContent() === marker, 'unexpected selection before copy');
+		if (key) {
+			check(await page.locator('.nyala-results-table-container:focus-within').isVisible(), 'grid lost keyboard focus');
+			await page.keyboard.press(key);
+		} else {
+			await page.getByRole('button', { name: 'Copy with Headers', exact: true }).click({ timeout: 5_000 });
+		}
+		await until(`copy via ${key ?? 'toolbar'} (${count} cells)`, async () => {
+			const result = spawnSync('/usr/bin/pbpaste', [], { encoding: 'utf8', timeout: 1_000, maxBuffer: 4096 });
+			return result.status === 0 && result.stdout === expected;
+		}, 5_000);
+	};
+	const header = 'same\tsame\n';
+	const firstRow = `${marker}\tNULL`;
+	const rectangle = `${firstRow}\n${marker}_2\t${big}`;
+	await runCommand(page, 'SQL Results: Focus on Results View');
+	await until('keyboard focus in results', async () => page.locator('.nyala-results-table-container:focus').isVisible(), 5_000);
+	await page.keyboard.press('ArrowRight');
+	await copy(1, marker, `${modifier}+c`);
+	await page.keyboard.press('Shift+ArrowRight');
+	await page.keyboard.press('Shift+ArrowDown');
+	await copy(4, rectangle, `${modifier}+c`);
+	await copy(4, header + rectangle, `${modifier}+Shift+c`);
+	// A different range makes stale clipboard contents fail the toolbar assertion.
+	await cells.first().dragTo(cells.nth(1));
+	await copy(2, header + firstRow);
+	check((await api<ISmokeExecution>(page, 'execution', [query])).requestId === execution.requestId, 'copy re-executed SQL');
+	return 'single cell, keyboard rectangle, drag and toolbar, duplicate headers, NULL and exact int64';
+}
+
 /** macOS benchmark. Sample just the hidden test app's process group, never the user's instance. */
 async function checkLargeGrid(page: Page, launcher: ChildProcess, query: string, width: 20 | 100): Promise<string> {
 	const group = launcher.pid;
@@ -544,6 +592,9 @@ async function checkLargeGrid(page: Page, launcher: ChildProcess, query: string,
 		await page.locator('.nyala-results-column').filter({ hasText: /^col_1$/ }).waitFor({ timeout: 15_000 });
 		const firstMs = Date.now() - pressed;
 		const active = await api<ISmokeExecution>(page, 'execution', [query]);
+		const copyButton = page.locator('.nyala-results-toolbar').getByRole('button', { name: 'Copy', exact: true });
+		await page.locator('.nyala-results-cell').first().click();
+		check(await copyButton.isEnabled(), 'copy should be enabled on a selected cell');
 		const metrics = await page.evaluate(async width => {
 			const grid = document.querySelector<HTMLElement>('.nyala-results-table-container')!;
 			let peakRows = 0;
@@ -590,6 +641,7 @@ async function checkLargeGrid(page: Page, launcher: ChildProcess, query: string,
 			return { pages, maxCached, peakRows, peakCells, last, elapsedMs: Math.round(performance.now() - started) };
 		}, width);
 		check(metrics.last === String(100000 + width - 1) && metrics.maxCached <= 4000 && metrics.peakRows < 50 && metrics.peakCells < 500, 'grid bounds: ' + JSON.stringify(metrics));
+		check(await copyButton.isDisabled(), 'selection survived eviction of the first row');
 		const after = await api<ISmokeExecution>(page, 'execution', [query]);
 		check(active.requestId !== before.requestId && active.requestId === after.requestId && after.state === 'completed', 'large grid query did not complete');
 		sample();
@@ -611,6 +663,10 @@ async function checkLargeGrid(page: Page, launcher: ChildProcess, query: string,
 
 async function main(): Promise<void> {
 	mkdirSync(join(evidenceDir, 'screenshots'), { recursive: true });
+	if (argv.includes('--grid-copy')) {
+		check(process.platform === 'darwin', '--grid-copy requires macOS and pbpaste');
+		console.warn('--grid-copy will overwrite the system clipboard.');
+	}
 	mkdirSync(join(evidenceDir, 'fixtures'), { recursive: true });
 	const databaseA = createFixture('fixture-a.sqlite', 'A');
 	const databaseB = createFixture('fixture-b.sqlite', 'B');
@@ -801,6 +857,10 @@ async function main(): Promise<void> {
 		if (argv.includes('--large-grid')) {
 			await step('N-205 stream 100000 rows by 20 columns through the virtual grid', page => checkLargeGrid(page, launcher, queryB, 20));
 			await step('N-205 enforce byte limits across 100000 rows by 100 columns', page => checkLargeGrid(page, launcher, queryB, 100));
+		}
+
+		if (argv.includes('--grid-copy')) {
+			await step('N-205 copy a cell and TSV rectangles with optional headers', page => checkGridCopy(page, queryB));
 		}
 
 		await step('B3 cancel a running query and run again', async page => {

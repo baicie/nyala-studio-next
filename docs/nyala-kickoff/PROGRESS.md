@@ -1,5 +1,13 @@
 # Nyala Studio · 项目进度快照
 
+## 2026-12-26 · P2 大目录与结果复制
+
+本机分支 `feat/sqlite-catalog-and-results` 基于 `nyala/main` 的 `95d5e0f76d7`。连接树按分组加载后续对象并保留重试入口。结果面板支持鼠标和键盘选择、缓存范围内的 TSV 复制与带列名复制。详见[大目录分页](../adr/0006-p2-workbench-runtime-bridge.md)和[结果操作](../adr/0009-sqlite-preview.md)。
+
+- **PASS**　macOS arm64 开发版 SQLite 隐藏窗口 33/33。覆盖 1,001 张表、刷新、视图和索引，以及单格、区域、带列名复制，系统剪贴板内容与预期一致。
+- **PASS**　Nyala Node 239 项、Chromium 291 项。Nyala Workbench 及其依赖 3,237 个文件通过严格类型检查，13 个 TypeScript 改动文件通过 oxlint。[验收矩阵](docs/15-testing-performance.md)列出专项参数。
+- **BLOCKED**　整仓客户端类型检查在 8 GB 设备上出现持续换页，停止该进程后完成上述范围检查。
+
 ## 2026-12-17 · macOS 本地试用
 
 **P2 正在试用自动重连、SQL 标签恢复和大结果浏览。** 本机安装版为 `feat/sqlite-preview` 的 `7e08cc1b345`，基于 Code OSS 1.151.0、Electron 和 Rust SQL 运行时。主线状态以 Git 和 PR 为准。

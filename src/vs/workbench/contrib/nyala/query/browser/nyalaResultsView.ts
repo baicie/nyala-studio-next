@@ -4,17 +4,19 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/nyalaResults.css';
-import { append, $, clearNode } from '../../../../../base/browser/dom.js';
+import { append, $, clearNode, isAncestorOfActiveElement } from '../../../../../base/browser/dom.js';
 import { Button } from '../../../../../base/browser/ui/button/button.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { defaultButtonStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { localize } from '../../../../../nls.js';
+import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { NyalaResultsGrid } from './nyalaResultsGrid.js';
@@ -46,6 +48,8 @@ export class NyalaResultsView extends ViewPane {
 		@IInstantiationService instantiationService: IInstantiationService,
 		@IOpenerService openerService: IOpenerService,
 		@IHoverService hoverService: IHoverService,
+		@IClipboardService private readonly clipboardService: IClipboardService,
+		@INotificationService private readonly notificationService: INotificationService,
 		@INyalaQueryResultsService private readonly resultsService: INyalaQueryResultsService,
 	) {
 		super(options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
@@ -56,9 +60,23 @@ export class NyalaResultsView extends ViewPane {
 		const root = append(container, $('.nyala-results'));
 		this.content = root;
 		this.summary = append(root, $('.nyala-results-summary'));
-		this.grid = this._register(new NyalaResultsGrid(root, () => this.resultsService.nextPage()));
+		this.grid = this._register(new NyalaResultsGrid(root, () => this.resultsService.nextPage(), text => {
+			this.clipboardService.writeText(text).catch(() => {
+				this.notificationService.error(localize('nyala.results.clipboardFailed', "Could not write the selection to the clipboard."));
+			});
+		}));
+		this._register(this.grid.onDidChangeSelection(change => {
+			if (change === 'expired') {
+				this.notificationService.warn(localize('nyala.results.expiredSelection', "The selection was cleared because some rows are no longer cached. Run the query again to select those rows."));
+			}
+		}));
 		this._register(this.resultsService.onDidChange(() => this.update()));
 		this.update();
+	}
+
+	override focus(): void {
+		super.focus();
+		this.grid?.focus();
 	}
 
 	private update(): void {
@@ -73,6 +91,10 @@ export class NyalaResultsView extends ViewPane {
 		if (state.phase === 'loading' && state.rows.length && state.resultId === this.displayedResult) {
 			// Keep the toolbar and its focus stable during an automatic page request.
 			return;
+		}
+		// When paging replaces a focused toolbar control, keep keyboard navigation in the grid.
+		if (isAncestorOfActiveElement(root) && state.rows.length) {
+			this.grid?.focus();
 		}
 		this.displayedResult = state.resultId;
 		this.controls.clear();
@@ -99,6 +121,16 @@ export class NyalaResultsView extends ViewPane {
 		if (state.message) {
 			append(root, $('p.nyala-results-message')).textContent = state.message;
 		}
+		if (state.rows.length && this.grid) {
+			const grid = this.grid;
+			const copy = this.button(toolbar, localize('nyala.results.copy', "Copy"), () => grid.copy(false));
+			const headers = this.button(toolbar, localize('nyala.results.copyWithHeaders', "Copy with Headers"), () => grid.copy(true));
+			const updateButtons = () => {
+				copy.enabled = headers.enabled = grid.hasSelection;
+			};
+			this.controls.add(grid.onDidChangeSelection(updateButtons));
+			updateButtons();
+		}
 		if (state.canCancel) {
 			const label = state.resultId ? localize('nyala.results.stop', 'Stop Reading') : localize('nyala.results.cancel', 'Cancel Query');
 			this.button(toolbar, label, () => this.resultsService.cancelActive());
@@ -120,10 +152,11 @@ export class NyalaResultsView extends ViewPane {
 		}
 	}
 
-	private button(container: HTMLElement, label: string, run: () => void): void {
+	private button(container: HTMLElement, label: string, run: () => void): Button {
 		const button = this.controls.add(new Button(container, { ...defaultButtonStyles, secondary: true, small: true }));
 		button.label = label;
 		this.controls.add(button.onDidClick(run));
+		return button;
 	}
 
 	protected override layoutBody(height: number, width: number): void {
