@@ -534,9 +534,11 @@ export class NyalaConnectionService extends Disposable implements INyalaConnecti
 		void closing.then(() => this.closingLostSessions.delete(profileId));
 		this.update(profileId, {
 			status: 'lost', handle: undefined,
-			error: { message: reason || state.profile.target.driver === 'sqlite'
-				? localize('nyala.connection.transactionLost', "The transaction session is unavailable. Reconnect to continue.")
-				: localize('nyala.connection.networkLost', "The {0} connection was lost. Reconnect to continue.", networkDriverName(state.profile.target.driver)) },
+			error: {
+				message: reason || state.profile.target.driver === 'sqlite'
+					? localize('nyala.connection.transactionLost', "The transaction session is unavailable. Reconnect to continue.")
+					: localize('nyala.connection.networkLost', "The {0} connection was lost. Reconnect to continue.", networkDriverName(state.profile.target.driver))
+			},
 		});
 	}
 

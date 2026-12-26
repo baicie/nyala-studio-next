@@ -433,7 +433,7 @@ export async function exportResults(page: Page, tab: ISmokeContext, evidenceDir:
 	// Capture a statement timestamp from the grid. A silent re-execution would change it.
 	await execute(page, tab, driver === 'mysql'
 		? 'SELECT r.n AS row_no, NOW(6) AS stamp, e.id, r.note, e.optional AS missing FROM export_rows r CROSS JOIN events e ORDER BY r.n;'
-		: `SELECT n AS row_no, now()::text AS stamp, ${id}::bigint AS id, E'=x,"雪"\\ny' AS note, NULL::text AS missing FROM generate_series(1, ${length}) AS n ORDER BY n;`);
+		: `SELECT n AS row_no, now()::text AS stamp, ${id}::bigint AS id, E'=x,"\u96ea"\\ny' AS note, NULL::text AS missing FROM generate_series(1, ${length}) AS n ORDER BY n;`);
 	await expectResult(page, 'row_no', '1');
 	const stamp = (await texts(page, '.nyala-results-cell'))[1];
 	check(/^\d{4}-\d{2}-\d{2} /.test(stamp), 'Missing statement timestamp');
@@ -442,11 +442,11 @@ export async function exportResults(page: Page, tab: ISmokeContext, evidenceDir:
 	const firstPage = async () => {
 		const current = await record();
 		check(current.requestId === before.requestId && current.resultIds[0] === before.resultIds[0], 'Export replaced the original query or result');
-		check(/Rows 1–100\b/.test((await texts(page, '.nyala-results-status'))[0]), 'Expected only the first page in the grid');
+		check(/Rows 1\u2013100\b/.test((await texts(page, '.nyala-results-status'))[0]), 'Expected only the first page in the grid');
 	};
 	await firstPage();
 	const csv = await saveExport(page, directory, 'csv');
-	const lines = Array.from({ length }, (_, i) => `${i + 1},"${stamp}",${id},"'=x,""雪""\ny",\r\n`);
+	const lines = Array.from({ length }, (_, i) => `${i + 1},"${stamp}",${id},"'=x,""\u96ea""\ny",\r\n`);
 	check(csv === '"row_no","stamp","id","note","missing"\r\n' + lines.join(''), 'CSV rows, escaping or formula protection changed');
 	await firstPage();
 	const json = JSON.parse(await saveExport(page, directory, 'json'));
@@ -454,7 +454,7 @@ export async function exportResults(page: Page, tab: ISmokeContext, evidenceDir:
 	const columns = ['row_no', 'stamp', 'id', 'note', 'missing'].map((name, ordinal) => ({ ordinal, name, nativeType: types[ordinal] }));
 	const rows = Array.from({ length }, (_, i) => [
 		{ type: 'int64', text: String(i + 1) }, { type: 'string', value: stamp }, { type: 'int64', text: id },
-		{ type: 'string', value: '=x,"雪"\ny' }, { type: 'null' },
+		{ type: 'string', value: '=x,"\u96ea"\ny' }, { type: 'null' },
 	]);
 	check(isDeepStrictEqual(json, { columns, rows }), 'JSON metadata or tagged rows changed');
 	await firstPage();

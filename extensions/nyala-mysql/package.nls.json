@@ -1,4 +1,4 @@
 {
-  "displayName": "MySQL for Nyala Studio",
-  "description": "Browse MySQL databases, tables, views and indexes and run read-only queries through the Nyala SQL runtime."
+	"displayName": "MySQL for Nyala Studio",
+	"description": "Browse MySQL databases, tables, views and indexes and run read-only queries through the Nyala SQL runtime."
 }

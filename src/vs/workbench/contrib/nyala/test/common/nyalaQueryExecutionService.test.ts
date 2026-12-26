@@ -418,9 +418,11 @@ suite('Nyala query execution service', () => {
 		await promise;
 		bridge.queryChanges.fire(stateEvent('ex_1', 'running', 2));
 		bridge.queryChanges.fire(stateEvent('ex_1', 'completed', 3, { resultIds: ['rs_1'] }));
-		bridge.pending(NyalaRuntimeCommand.ResultFetchPage)[0].answer.complete({ ok: true, runtimeGeneration: 1, result: {
-			columns: [{ ordinal: 0, name: 'n', nativeType: 'INTEGER' }], rows: [[{ type: 'int64', text: '1' }]], hasMore: true, nextCursor: 'next',
-		} });
+		bridge.pending(NyalaRuntimeCommand.ResultFetchPage)[0].answer.complete({
+			ok: true, runtimeGeneration: 1, result: {
+				columns: [{ ordinal: 0, name: 'n', nativeType: 'INTEGER' }], rows: [[{ type: 'int64', text: '1' }]], hasMore: true, nextCursor: 'next',
+			}
+		});
 		await bridge.flush();
 		assert.strictEqual(results.get('q_1')?.exportExecutionId, 'ex_1');
 		const commit = transaction('commit');
