@@ -221,6 +221,12 @@ export async function isPortOpen(port: number): Promise<boolean> {
 	}
 }
 
+// On Darwin the main IPC socket lives under user-data and its absolute path
+// must fit in 103 bytes. Leave room for the per-run name and socket suffix.
+export function smokeTempRoot(parent = tmpdir(), platform = process.platform): string {
+	return platform === 'darwin' && Buffer.byteLength(parent) + 64 > 103 ? '/private/tmp' : parent;
+}
+
 /** Resolve only the packaged desktop and its own sidecar. Portable mode overrides --user-data-dir. */
 export function packagedSmokeApp(app: string, platform = process.platform) {
 	check(platform === 'win32' || platform === 'darwin', 'Expected a macOS or Windows desktop installation');
@@ -508,7 +514,7 @@ export function networkSmoke(driver: 'PostgreSQL' | 'MySQL', entry: string) {
 	}
 	const port = Number(values.port ?? (mysql ? '9362' : '9361'));
 	check(Number.isInteger(port) && port > 1024 && port < 65536 && port !== Number(dbPort), 'Invalid CDP port');
-	const evidenceDir = resolve(values.evidence ?? join(tmpdir(), `nyala-${kind}-smoke-${Date.now()}`));
+	const evidenceDir = resolve(values.evidence ?? join(smokeTempRoot(), `nyala-${kind}-smoke-${Date.now()}`));
 	mkdirSync(evidenceDir, { mode: 0o700 });
 	const profile = join(evidenceDir, 'user-data', 'User');
 	mkdirSync(profile, { recursive: true });

@@ -14,13 +14,13 @@
 
 import { execSync, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { EOL, release, tmpdir } from 'node:os';
+import { EOL, release } from 'node:os';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { parseArgs } from 'node:util';
 import type { Browser, Page } from 'playwright-core';
 import { disableHistory, recordHistory, restoreHistory, verifyHistoryOff } from './smoke-history.ts';
-import { api, check, checkWorkbench, closeWindow, connect, connectionRow, executeAndWait, expectResult, focusEditor, isPortOpen, launch, modifier, openTreeMenu, packagedSmokeApp, pick, pickTreeAction, QUICK_INPUT, replaceEditorText, ROW_LABEL, runCommand, selectConnection, stop, texts, transactionCommand, TREE, TREE_ROW, until, whenRestored, type ISmokeConnection, type ISmokeContext, type ISmokeExecution } from './smoke-sql.ts';
+import { api, check, checkWorkbench, closeWindow, connect, connectionRow, executeAndWait, expectResult, focusEditor, isPortOpen, launch, modifier, openTreeMenu, packagedSmokeApp, pick, pickTreeAction, QUICK_INPUT, replaceEditorText, ROW_LABEL, runCommand, selectConnection, smokeTempRoot, stop, texts, transactionCommand, TREE, TREE_ROW, until, whenRestored, type ISmokeConnection, type ISmokeContext, type ISmokeExecution } from './smoke-sql.ts';
 
 const root = resolve(import.meta.dirname, '..', '..');
 const flag = { type: 'boolean' } as const;
@@ -35,7 +35,7 @@ if (values.help) {
 	process.exit(0);
 }
 check(values.app !== '' && values.evidence !== '', 'Expected nonempty paths');
-const evidenceDir = resolve(values.evidence ?? join(tmpdir(), `nyala-sqlite-smoke-${Date.now()}`));
+const evidenceDir = resolve(values.evidence ?? join(smokeTempRoot(), `nyala-sqlite-smoke-${Date.now()}`));
 const port = Number(values.port ?? 9334);
 check(Number.isInteger(port) && port > 1024 && port < 65536, 'Invalid CDP port');
 const app = values.app ?? '';
@@ -54,6 +54,20 @@ interface IStepResult {
 const results: IStepResult[] = [];
 let page: Page | undefined;
 
+// A hidden Windows desktop on a hosted runner can stop producing compositor
+// frames even when the DOM is responsive. The checks use the DOM and SQL
+// results. Keep failure diagnostics bounded when no frame is available.
+const hiddenRunner = process.env.GITHUB_ACTIONS === 'true' && !values['show-window'];
+async function capture(page: Page, file: string, disableAnimations = false): Promise<void> {
+	if (hiddenRunner && file !== 'failure.png') {
+		return;
+	}
+	await page.screenshot({
+		path: join(evidenceDir, 'screenshots', file), scale: 'css',
+		animations: disableAnimations ? 'disabled' : 'allow', timeout: 5_000
+	}).catch(() => console.warn('No diagnostic screenshot available for ' + file));
+}
+
 async function step(name: string, fn: (page: Page) => Promise<string>): Promise<void> {
 	check(page, 'workbench page is not connected');
 	try {
@@ -64,11 +78,11 @@ async function step(name: string, fn: (page: Page) => Promise<string>): Promise<
 		const detail = error instanceof Error ? error.message : String(error);
 		results.push({ name, result: 'FAIL', detail });
 		console.log(`FAIL  ${name}: ${detail}`);
-		await page.screenshot({ path: join(evidenceDir, 'screenshots', 'failure.png'), scale: 'css' }).catch(() => undefined);
+		await capture(page, 'failure.png');
 		await page.keyboard.press('Escape').catch(() => undefined);
 	}
 	const file = `${String(results.length).padStart(2, '0')}-${name.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}.png`;
-	await page.screenshot({ path: join(evidenceDir, 'screenshots', file), scale: 'css' }).catch(() => undefined);
+	await capture(page, file);
 	if (results.at(-1)?.result === 'FAIL') {
 		throw new Error(`Stopped at ${name}`);
 	}
@@ -376,7 +390,7 @@ async function checkLargeGrid(page: Page, launcher: ChildProcess, query: string,
 		const summary = { width, firstMs, ...metrics, runtimeKiB, rendererKiB };
 		const label = width === 20 ? 'large-grid' : 'wide-grid';
 		writeFileSync(join(evidenceDir, label + '.json'), JSON.stringify({ summary, samples }, null, 2));
-		await page.screenshot({ path: join(evidenceDir, 'screenshots', label + '.png'), scale: 'css', animations: 'disabled' });
+		await capture(page, label + '.png', true);
 		return JSON.stringify(summary);
 	} finally {
 		clearInterval(timer);
@@ -385,6 +399,9 @@ async function checkLargeGrid(page: Page, launcher: ChildProcess, query: string,
 
 async function main(): Promise<void> {
 	mkdirSync(join(evidenceDir, 'screenshots'), { recursive: true });
+	if (hiddenRunner) {
+		console.log('NOT RUN  Routine screenshots on hidden CI desktops. All query and UI checks are enabled.');
+	}
 	check(process.platform === 'darwin' || (!values['grid-copy'] && !values['large-grid']), '--grid-copy and --large-grid require macOS');
 	if (values['grid-copy']) {
 		console.warn('--grid-copy will overwrite the system clipboard.');
@@ -462,7 +479,7 @@ async function main(): Promise<void> {
 			const actions = await openTreeMenu(page, basename(databaseA));
 			const labels = await actions.allTextContents();
 			check(['New Query', 'Refresh', 'Disconnect', 'Copy Path'].every(label => labels.includes(label)), JSON.stringify(labels));
-			await page.screenshot({ path: join(evidenceDir, 'screenshots', 'connection-menu.png'), scale: 'css', animations: 'disabled' });
+			await capture(page, 'connection-menu.png', true);
 			await page.keyboard.press('Escape');
 			return labels.join(', ');
 		});
@@ -736,7 +753,7 @@ async function main(): Promise<void> {
 			};
 			await page.locator(RUNTIME_OUTPUT).waitFor({ timeout: 5_000 });
 			await openMenu('Nyala Runtime');
-			await page.screenshot({ path: join(evidenceDir, 'screenshots', 'output-menu.png'), scale: 'css', animations: 'disabled' });
+			await capture(page, 'output-menu.png', true);
 			await page.keyboard.press('Escape');
 			await openLogs();
 			await page.keyboard.press('Escape');
@@ -768,7 +785,7 @@ async function main(): Promise<void> {
 			await page.locator('.part.editor .tab .label-name').filter({ hasText: basename(sqlPath) }).click();
 			await until('restored SQL text', async () => await visibleSql() === savedSql, 10_000);
 			check(!await page.locator('.part.editor .tab.active.dirty').isVisible(), 'a restored file was dirty');
-			await page.screenshot({ path: join(evidenceDir, 'screenshots', 'restored-files.png'), scale: 'css', animations: 'disabled' });
+			await capture(page, 'restored-files.png', true);
 			return 'three saved files and two untitled tabs, SQL restored before Open File';
 		});
 
@@ -784,7 +801,7 @@ async function main(): Promise<void> {
 			check(connections.length === 2 && connections.every(item => item.status === 'connected' && item.tables.includes('source_marker')), 'missing reconnected catalog');
 			await until('previously selected column', async () =>
 				(await texts(page, `${TREE_ROW}.selected .label-name`)).some(name => name.trim() === 'label'), 10_000);
-			await page.screenshot({ path: join(evidenceDir, 'screenshots', 'tree-restored.png'), scale: 'css', animations: 'disabled' });
+			await capture(page, 'tree-restored.png', true);
 			return 'both profiles reconnected, A restored through the selected column';
 		});
 
@@ -814,7 +831,7 @@ async function main(): Promise<void> {
 			const result = await executeAndWait(page, reopened.queryId, restored.requestId, `${modifier}+Enter`);
 			check(result.sql === savedSql && result.profileName === basename(databaseA), 'wrong reopened SQL or database');
 			await expectResult(page, 'label', 'A');
-			await page.screenshot({ path: join(evidenceDir, 'screenshots', 'save-query.png'), scale: 'css', animations: 'disabled' });
+			await capture(page, 'save-query.png', true);
 			return 'restored file returned B, manual switch returned A';
 		});
 
@@ -861,7 +878,7 @@ async function main(): Promise<void> {
 			check((await api<ISmokeConnection[]>(page, 'connections')).some(c => c.displayName === basename(databaseB) && c.status === 'disconnected'), 'reconnected B after explicit disconnect');
 			check(!(await api<ISmokeExecution[]>(page, 'executions')).length, 'draft restoration executed SQL');
 			check(await page.locator('.part.editor .tab.active.dirty').isVisible(), 'recovered text must remain unsaved');
-			await page.screenshot({ path: join(evidenceDir, 'screenshots', 'draft-restored.png'), scale: 'css', animations: 'disabled' });
+			await capture(page, 'draft-restored.png', true);
 			return 'latest draft restored dirty on A, B stayed offline, zero executions';
 		});
 

@@ -8,7 +8,6 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { localActions, readReceipt } from './install-macos.ts';
@@ -36,7 +35,8 @@ function exercise(systemTrash: boolean): void {
 	assert.deepStrictEqual(inspectBundle(source, sha), expected);
 	console.log('PASS  macOS package matches current commit and build receipt', sha);
 
-	const root = mkdtempSync(join(realpathSync(tmpdir()), 'nyala-mac-'));
+	// Keep the nested smoke profile and its IPC socket below Darwin's path limit.
+	const root = mkdtempSync('/private/tmp/nyala-mac-');
 	const rootId = directoryId(root);
 	const applications = join(root, 'Applications');
 	const app = join(applications, name);
