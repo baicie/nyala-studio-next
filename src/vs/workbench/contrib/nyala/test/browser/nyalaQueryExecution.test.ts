@@ -327,6 +327,24 @@ suite('Nyala query execution commands', () => {
 		assert.strictEqual(bridge.requests.length, 1);
 	});
 
+	test('saving an idle tab on close cannot discard a query started during the write', async () => {
+		const { input } = await openTab('q_1', 'SELECT 1;');
+		const dialogs = instantiationService.invokeFunction(accessor => accessor.get(IFileDialogService));
+		dialogs.showSaveConfirm = async () => ConfirmResult.SAVE;
+		documentService.save = async document => {
+			const pending = executionService.execute(input.queryId, 'SELECT 1;', 'statement');
+			await Promise.resolve();
+			answerExecute('during-save');
+			await pending;
+			document.markSaved();
+			return true;
+		};
+		assert.strictEqual(await input.closeHandler.confirm([{ editor: input, groupId: 1 }]), ConfirmResult.CANCEL);
+		assert.strictEqual(input.isDirty(), false);
+		assert.strictEqual(executionService.getExecution(input.queryId)?.executionId, 'during-save');
+		assert.strictEqual(input.closeHandler.showConfirm(), true);
+	});
+
 	test('saving a running query cannot authorize closing a replacement execution', async () => {
 		const { input } = await openTab('q_1', 'SELECT 1;');
 		const run = async (id: string) => {

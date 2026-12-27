@@ -168,16 +168,13 @@ export class NyalaQueryDocumentService extends Disposable implements INyalaQuery
 				return ConfirmResult.CANCEL;
 			}
 			const dirty = unique.filter(document => document.isDirty);
-			let choice = dirty.length ? await this.dialogs.showSaveConfirm(dirty.map(document => document.name)) : ConfirmResult.DONT_SAVE;
+			const choice = dirty.length ? await this.dialogs.showSaveConfirm(dirty.map(document => document.name)) : ConfirmResult.DONT_SAVE;
 			if (choice === ConfirmResult.CANCEL) {
 				return choice;
 			}
-			// Save only the dirty members of a running batch, then recheck identity after the write.
-			if (initial.size && choice === ConfirmResult.SAVE) {
-				if (!await this.saveAll(dirty) || unique.some(document => document.isDirty)) {
-					return ConfirmResult.CANCEL;
-				}
-				choice = ConfirmResult.DONT_SAVE;
+			// Even an idle tab can start a query during the write. Save here so we can check again.
+			if (choice === ConfirmResult.SAVE && (!await this.saveAll(dirty) || unique.some(document => document.isDirty))) {
+				return ConfirmResult.CANCEL;
 			}
 			const current = running();
 			if (current.some(id => !initial.has(id))) {
@@ -191,7 +188,8 @@ export class NyalaQueryDocumentService extends Disposable implements INyalaQuery
 				}
 				this.clearConfirmations.schedule();
 			}
-			return choice;
+			// Any requested save has finished. The Workbench must not start another write.
+			return ConfirmResult.DONT_SAVE;
 		} catch (error) {
 			// A throwing custom handler would fall back to the generic save dialog.
 			this.notifications.error(error);
