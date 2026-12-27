@@ -75,6 +75,9 @@ jobs:
 
       - name: Build per-user Windows setup
         if: runner.os == 'Windows'
+        # build/lib/fetch.ts uses HTTP Basic for GitHub release assets.
+        env:
+          GITHUB_TOKEN: x-access-token:${{ github.token }}
         run: node --experimental-strip-types scripts/nyala/install-windows.ts --build-only
 
       - name: Install, query and uninstall on Windows
@@ -83,6 +86,8 @@ jobs:
 
       - name: Build and verify macOS application
         if: runner.os == 'macOS'
+        env:
+          GITHUB_TOKEN: x-access-token:${{ github.token }}
         run: scripts/nyala/install-macos.sh --build-only
 
       - name: Install, query and uninstall on macOS

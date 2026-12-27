@@ -227,6 +227,11 @@ jobs:
           pnpm exec playwright install chromium
           pnpm run test-browser-no-install --browser chromium --runGlob 'vs/workbench/contrib/nyala/test/{browser,common}/*.test.js'
 
+      - name: Prepare Electron and pinned built-in extensions
+        env:
+          GITHUB_TOKEN: x-access-token:${{ github.token }}
+        run: node build/lib/preLaunch.ts
+
       - name: Exercise Electron, Webview and runtime recovery
         run: |
           # Keep Electron's per-profile IPC socket below Darwin's path limit.

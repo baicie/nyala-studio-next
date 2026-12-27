@@ -124,8 +124,13 @@ function readyLines(): IReady[] {
 	});
 }
 
-function waitForGeneration(generation: number): Promise<IReady> {
-	return until(`generation ${generation} in ${RUNTIME_LOG}`, () => readyLines().find(ready => ready.generation === generation), 60_000);
+async function waitForGeneration(generation: number): Promise<IReady> {
+	const ready = await until(`generation ${generation} in ${RUNTIME_LOG}`, () => readyLines().find(ready => ready.generation === generation), 60_000);
+	// Compare the sidecar with the compiled client that Electron is actually running.
+	const { NYALA_PROTOCOL_MAJOR, NYALA_PROTOCOL_MINOR } = await import(new URL('../../out/vs/platform/nyalaRuntime/common/nyalaRuntimeProtocol.js', import.meta.url).href);
+	const expected = `${NYALA_PROTOCOL_MAJOR}.${NYALA_PROTOCOL_MINOR}`;
+	check(ready.protocol === expected, `generation ${generation}: expected protocol ${expected}, got ${ready.protocol}`);
+	return ready;
 }
 
 function isRunning(pid: number): boolean {
@@ -299,7 +304,6 @@ async function main(): Promise<void> {
 			check(entry, `pid ${first.pid} from ${RUNTIME_LOG} is not running`);
 			const parent = processName(entry.parentPid);
 			check(/nyala studio|electron/i.test(parent), `parent of pid ${first.pid} is '${parent}' (pid ${entry.parentPid}), not the Electron main process`);
-			check(first.protocol === '1.0', `protocol ${first.protocol}`);
 			check(isOwnBinary(entry.path), `pid ${first.pid} runs ${entry.path}, not a copy under ${stagingDir}`);
 			return `generation 1, pid ${first.pid} (${entry.path}), parent '${parent}' pid ${entry.parentPid}, build ${first.build}, protocol ${first.protocol}`;
 		});

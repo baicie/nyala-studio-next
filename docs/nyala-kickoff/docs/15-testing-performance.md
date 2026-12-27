@@ -319,6 +319,6 @@ gh workflow run nyala-ci.yml --ref sync/code-oss-1.151.1 -f suite=sync
 gh workflow run nyala-native.yml --ref sync/code-oss-1.151.1
 ```
 
-1. 基线四项检查覆盖产品与 RPC、类型和全仓规范、Node 以及 Rust。手动选择 `sync` 时追加冻结安装、完整编译、扩展管理、Nyala Node 与 Chromium、Electron/Webview、运行时恢复和 Web 工作台设置交互。自动触发条件和默认手动 `full` 套件不变。
+1. 基线四项检查覆盖产品与 RPC、类型和全仓规范、Node 以及 Rust。手动选择 `sync` 时追加冻结安装、完整编译、扩展管理、Nyala Node 与 Chromium、Electron/Webview、运行时恢复和 Web 工作台设置交互。首次启动、异常重启和重载窗口后，均须核对运行时握手与编译后客户端的 RPC 主次版本。自动触发条件和默认手动 `full` 套件不变。
 2. Windows x64 与 macOS arm64 都要核验安装、真实查询、退出和隔离卸载。核对下载摘要、安装收据与实际应用的提交和 API 版本。不得从编译成功推定安装成功。
 3. 本机复查已安装应用及上一版备份，覆盖 SQLite 大目录、大结果和复制，PostgreSQL 与 MySQL 真库、连接器开关、事务与查询历史。清理临时实例，按提交归档结果和未运行项。演练不做正式签名、公证或旧版兼容。
