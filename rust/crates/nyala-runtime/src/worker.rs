@@ -50,10 +50,6 @@ pub const MAX_RESULT_BYTES: usize = 16 * 1024 * 1024;
 /// The result of a static JSON plan is smaller than a regular query result.
 pub(crate) const MAX_PLAN_BYTES: usize = 1024 * 1024;
 
-/// Statement polls between two looks at the clock, so a timeout is noticed quickly without a
-/// syscall per instruction.
-const PROGRESS_OPS: std::ffi::c_int = 1_000;
-
 /// How long `connection.close` waits for the worker to close its connection before reporting that
 /// it could not.
 const WORKER_STOP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -83,8 +79,15 @@ impl Stop {
 		}
 	}
 
-	fn store(stop: &AtomicU8, reason: Stop) {
-		stop.store(reason as u8, Ordering::SeqCst);
+	/// Only the first stop reason belongs to this execution.
+	pub(crate) fn request(stop: &AtomicU8, reason: Stop) {
+		debug_assert_ne!(reason, Stop::Running);
+		let _ = stop.compare_exchange(
+			Stop::Running as u8,
+			reason as u8,
+			Ordering::SeqCst,
+			Ordering::SeqCst,
+		);
 	}
 
 	/// The terminal state and error of a statement this stop ended.
@@ -1144,37 +1147,32 @@ fn step<'db>(
 	Ok(())
 }
 
-/// Ends a statement once its deadline passes or the execution is stopping.
+/// The current statement or page fetch on this session, never a suspended cursor.
+pub(crate) struct Progress {
+	deadline: Instant,
+	stop: Arc<AtomicU8>,
+}
+
+impl Progress {
+	pub(crate) fn stopped(&self) -> bool {
+		if Stop::load(&self.stop) != Stop::Running {
+			return true;
+		}
+		if Instant::now() < self.deadline {
+			return false;
+		}
+		Stop::request(&self.stop, Stop::TimedOut);
+		true
+	}
+}
+
 fn arm(database: &Database, deadline: Instant, stop: Arc<AtomicU8>) -> Result<(), RpcError> {
-	// A stop that already happened keeps its reason; otherwise the deadline decides.
-	database
-		.connection()
-		.progress_handler(
-			PROGRESS_OPS,
-			Some(move || {
-				if Stop::load(&stop) != Stop::Running {
-					return true;
-				}
-				if Instant::now() >= deadline {
-					Stop::store(&stop, Stop::TimedOut);
-					return true;
-				}
-				false
-			}),
-		)
-		.map_err(|error| {
-			RpcError::with_detail(
-				ErrorKind::Internal,
-				format!("the query timeout could not be armed: {error}"),
-			)
-		})
+	database.set_progress(Some(Progress { deadline, stop }))
 }
 
 fn disarm(database: &Database) {
-	database
-		.connection()
-		.progress_handler(0, None::<fn() -> bool>)
-		.ok();
+	// A poisoned progress hook always interrupts and cannot be reused.
+	let _ = database.set_progress(None);
 }
 
 /// SQLite's name for the storage class of a value, which is what a column without a declared type
@@ -1206,7 +1204,6 @@ fn cell_size(value: &rusqlite::types::ValueRef<'_>) -> usize {
 fn column_objects(statement: &Statement<'_>) -> Vec<Value> {
 	statement
 		.columns()
-		.into_iter()
 		.enumerate()
 		.map(|(ordinal, column)| {
 			let name = if column.name().is_empty() {

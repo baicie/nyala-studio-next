@@ -147,11 +147,17 @@ allowBuilds:
   native-is-elevated@0.9.0: true
   native-keymap@3.5.0: true
   node-pty@1.2.0-beta.19: true
-  protobufjs@7.6.5: false
+  protobufjs@7.6.6: false
   ssh2: false
   utf-8-validate@5.0.10: true
   windows-foreground-love@0.6.1: true
 overrides:
+  # Keep the desktop renderer, Markdown extensions and math plugins on one patched KaTeX.
+  katex@0.16: 0.18.10
+  # Scope exact overrides to the affected extensions. Other importers still require Zod 3.
+  markdown-language-features>zod: 4.6.7
+  mermaid-markdown-features>zod: 4.6.7
+  typescript-language-features>semver: 7.8.6
   node-gyp-build: 4.8.1
   kerberos@2.1.1>node-addon-api: 7.1.0
   koffi: 3.2.1

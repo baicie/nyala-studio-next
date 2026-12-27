@@ -39,7 +39,7 @@ pub(crate) struct Stream(pub(super) Arc<Control>);
 
 impl Drop for Stream {
 	fn drop(&mut self) {
-		Stop::store(&self.0.stop, Stop::Cancelled);
+		Stop::request(&self.0.stop, Stop::Cancelled);
 	}
 }
 

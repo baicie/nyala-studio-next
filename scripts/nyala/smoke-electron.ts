@@ -122,8 +122,20 @@ async function openQuickInput(page: Page, value: string): Promise<void> {
 }
 
 /** Focuses the quick input row whose label is exactly `label` and accepts it. */
-async function pick(page: Page, label: string): Promise<void> {
+async function pick(page: Page, label: string, command?: string): Promise<void> {
+	const input = page.locator(QUICK_INPUT);
+	let restored = false;
 	await until(`quick input entry '${label}'`, async () => {
+		// Startup focus changes can dismiss the palette or clear its filter. Restore the
+		// filter once before accepting anything. Never replay a submitted command.
+		if (command && (!await input.isVisible() || await input.inputValue({ timeout: 500 }) !== command)) {
+			if (!restored) {
+				restored = true;
+				await page.keyboard.press('Escape');
+				await openQuickInput(page, command);
+			}
+			return false;
+		}
 		if ((await texts(page, FOCUSED_LABEL))[0] === label) {
 			return true;
 		}
@@ -136,8 +148,9 @@ async function pick(page: Page, label: string): Promise<void> {
 }
 
 async function runCommand(page: Page, label: string): Promise<void> {
-	await openQuickInput(page, `>${label}`);
-	await pick(page, label);
+	const command = `>${label}`;
+	await openQuickInput(page, command);
+	await pick(page, label, command);
 }
 
 async function paletteMatches(page: Page, label: string): Promise<number> {

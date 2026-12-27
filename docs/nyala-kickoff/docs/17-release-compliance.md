@@ -74,3 +74,49 @@ disabled 配置中的扩展 ID 和 social provider ID 必须为空；尤其不�
 - 使用 Open VSX 时要遵守它的 API 条款与扩展本身的许可证，不保证 VS Code Marketplace 所有扩展可获取。
 - 默认不采集数据库连接、SQL、Schema、结果数据。诊断报告需要明示用户选择、脱敏。
 - 发行“一个可以执行生产 SQL 的 IDE”意味着安全确认、Secret 管理和错误提示并非可选 UX 美化。
+
+## P6.2 · 1.0.0-rc.1 内部候选版复核
+
+本轮允许本机与隔离 CI 验证，**公开分发仍为 BLOCKED**。正式签名、公证、旧版本兼容为 NOT RUN。发布前须关闭下列风险或逐项记录责任人、适用性判断、补偿措施和接受期限。重新构建或变更锁文件后重跑检查。
+
+### 产品与隐私
+
+- `scripts/nyala/validate-product.ts` 校验 Chat 默认身份、Agent Host 启动拒绝、Copilot 内置扩展排除、拼写词典下载限制和两个声明式连接器。另查 `product.json` 及安装版的服务配置。未设置微软扩展商店、产品更新、设置同步或遥测上报地址。内置 GitHub 与 Microsoft 认证扩展仍在，配置核对不能证明所有路径均无网络请求。
+- 连接服务通过 `ISecretStorageService` 按端点读取凭据，拒绝明文持久化回退。三种数据库均由 Rust 运行时执行查询。检查 SQLite 只读打开和 `query_only`、PostgreSQL 只读会话和 MySQL 只读事务。同时使用最小权限账号。按[安装版矩阵](15-testing-performance.md)用隔离数据回归，禁止归档真实 SQL、凭据、结果、测试配置目录或外部工具会话。
+- [历史记录](../../adr/0015-query-history.md)默认关闭。可选脱敏仍可能保留对象名。[Codex](../../adr/0018-sql-assistant.md)仅经用户预览、授权并自行执行命令后使用，问题和选中结构可能发往外部。复核单次快照、过期、撤销、拒绝越权及未绑定草稿。撤销不会收回外部客户端已取得的数据。
+
+### 复查安装包与依赖公告
+
+在与受审构建同提交的原生机器上使用仓库固定的 Node、pnpm 和已准备的 Rust 缓存。示例使用 macOS，Windows 上 `--app` 指向安装目录。清单输出目录必须尚不存在。已取得 CI 对应目标的清单时，可直接使用其 `licenses.json` 做后续比对。
+
+```sh
+node --experimental-strip-types scripts/nyala/validate-product.ts
+node --experimental-strip-types --test scripts/nyala/release-inventory.test.ts
+evidence="$(mktemp -d)"
+node --experimental-strip-types scripts/nyala/release-inventory.ts \
+  --app "/Applications/Nyala Studio.app" --out "$evidence/installed"
+pnpm audit --registry=https://registry.npmjs.org/ --json > "$evidence/all.json"
+pnpm audit --prod --registry=https://registry.npmjs.org/ --json > "$evidence/prod.json"
+node --experimental-strip-types scripts/nyala/release-audit.ts \
+  --inventory "$evidence/installed/licenses.json" --all "$evidence/all.json" \
+  --production "$evidence/prod.json" > "$evidence/triage.json"
+cargo audit --file rust/Cargo.lock --json > "$evidence/runtime.json"
+```
+
+- 逐条运行并保留退出状态。[pnpm audit](https://pnpm.io/cli/audit) 有命中时返回非零。网络错误、报告不完整或两次审计跨公告变动均需重跑。记录日期和锁文件 SHA-256，确保两份报告来自同一根锁。另在 `build`、`remote` 分别执行 pnpm 审计，在 `build/agent-sdk/agents/{claude,codex}` 分别执行 `npm audit --package-lock-only --ignore-scripts --json`。对其他 Rust 锁逐一执行 [cargo audit](https://rustsec.org/)，记录公告库提交和是否检查撤回版本。
+- `sbom.cdx.json` 采用 [CycloneDX 1.6](https://cyclonedx.org/docs/1.6/json/)。`licenses.json` 记录平台、提交、锁文件与运行时摘要、归档和声明文件摘要。清单读取应用内 Electron 目标版本、内置扩展、ASAR 和磁盘 npm 模块，并核对模块版本存在于锁中。Rust 部分取目标平台正常依赖图，排除构建、开发和过程宏依赖。静态链接的 C 库、无独立清单的打包代码、Chromium 子组件和平台库仍需按来源核查。
+- `triage.json` 按公告和版本分行。总数以报告的公告数为准。`manifest` 表示包名和版本在实包清单匹配。`bundle-review` 表示生产路径涉及根项目或已安装扩展，仍需检查打包代码。`workspace` 表示生产路径只见于其他工作区。`development` 表示仅在全量审计出现，仍需检查构建期风险。任何类别都不能直接推断可利用性。
+
+### 首轮扫描与公开发布阻断项
+
+2026-12-27 以 `585207676a2f4823e119ef0ac14624f5c604ca24` 的 macOS 安装版为基线。最终双平台版本、组件数和摘要以同提交验收证据为准。
+
+| 范围 | 结果和处理 |
+|---|---|
+| 根工作区 57 个项目 | 全量 69 → 56 条公告，其中高危 34 → 31。生产 52 → 42，其中高危 28 → 26。两组均无严重级。升级隧道依赖、Axios、semver、KaTeX、两项 Markdown 扩展使用的 Zod 4 等。原生重装后须重查实包。|
+| 桌面模块 | 基线匹配 6 个风险包版本。重点复查 `tar@7.5.24` 和 `zod@3.25.76`。前者用于构建和可选 SDK、语音归档解压。8 移除当前构建所用的 Parser 事件接口，并改变同步解压 API。仅用核验过的构建输入，禁用非受控下载，发布前迁移并复测。后者由沙箱运行时引入，须更新调用方并验证输入上限。|
+| 已安装扩展的生产依赖 | Emmet 的 image-size、Microsoft 认证的 MSAL、Markdown 的 domutils 与 css-what，以及语言服务的 minimatch 均需核对最终打包路径。内部回归仅用受控工作区和测试账号，公开发行前升级、移除相关能力或证明受影响代码未交付。|
+| SQL 运行时 | RustSec 公告库 `a2b2d223778c83426a56eee2f20ae3eb3127c50e`。锁文件漏洞 8 → 0。`chrono` 仍有停止维护告警 RUSTSEC-2026-0543，需跟踪日期类型替代方案。|
+| 其他安装根与可选组件 | build 与 remote 的 pnpm 锁分别命中 15、25 条。前者用于构建，后者为独立服务端。可选 Codex SDK 锁 npm 审计为 0。Claude SDK 独立锁有 10 个风险包，含 cross-spawn 和 proxy-addr 两个严重级。当前助手通过用户已有的 Codex CLI 使用本地 MCP。启用可选 SDK 前须独立修复和复测。|
+| 其他 Rust 锁 | CLI 命中 13 条，ripple 测试选择器、上游 Windows 更新器和 Copilot 启动器各 3 条。独立锁使用同份公告库，未检查撤回版本。两个打包脚本只编译 `nyala-runtime`。macOS 的 `bin/code` 是脚本。Windows 安装清单 `build/win32/nyala-studio.iss` 排除 `tools`、`bin/copilot-shim`。启用独立组件前另审。|
+| 许可证 | 保留 Code OSS LICENSE、ThirdPartyNotices 和三个调试扩展的 Notices。对 `@vscode/copilot-api` 的 SEE LICENSE、`buildcheck` 和 `ssh2` 的独立许可文本、Codicons 署名以及 MPL/LGPL 组件逐项复核。禁用服务不能代替对随包 SDK、二进制和扩展的再分发授权审查。|

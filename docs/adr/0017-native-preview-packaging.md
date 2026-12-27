@@ -8,6 +8,8 @@ Windows x64 与 macOS arm64 分别用本机工具构建。每个包包含同一�
 
 ## Windows x64
 
+1.0.0-rc.1 增加[受管安装替换与恢复](0019-internal-candidate.md)。以下步骤仍用于首次安装。
+
 在普通用户的本地工作树中使用 x64 Node.js、仓库固定版本的 pnpm、Rust MSVC、Visual Studio C++ 工具、Windows SDK 与 PowerShell 7.4 以上版本。先运行 `pnpm run preinstall` 和 `pnpm install --frozen-lockfile`。在仓库根目录运行以下命令。
 
 ```powershell
@@ -28,4 +30,4 @@ node --experimental-strip-types scripts/nyala/install-windows.ts --install-only
 
 ## 双平台验证
 
-[原生构建工作流](../../.github/workflows/nyala-native.yml)分别在 GitHub 托管的 Windows 和 macOS 上运行。Windows 只在全新托管环境调用自动卸载测试，核对卸载注册、程序文件、测试配置与未托管文件。macOS 在私有应用目录安装，托管环境有系统 trash 工具时验证真实回收，否则明确记录模拟范围。每个平台通过后仅保留安装产物和校验记录七天，禁止上传测试用户目录、数据库或凭据。按[测试矩阵](../nyala-kickoff/docs/15-testing-performance.md#双平台原生安装)记录每个构建的实际结果。
+[原生构建工作流](../../.github/workflows/nyala-native.yml)分别在 GitHub 托管的 Windows 和 macOS 上运行。Windows 只在全新托管环境调用自动卸载测试，核对卸载注册、程序文件、测试配置与未托管文件。macOS 在私有应用目录安装，托管环境有系统 trash 工具时验证真实回收，否则明确记录模拟范围。每个平台通过后保留安装产物、校验记录、组件清单和汇总测量值七天，禁止上传测试用户目录、数据库或凭据。按[测试矩阵](../nyala-kickoff/docs/15-testing-performance.md#双平台原生安装)记录每个构建的实际结果。

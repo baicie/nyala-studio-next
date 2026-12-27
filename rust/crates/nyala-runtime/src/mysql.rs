@@ -14,8 +14,16 @@ use crate::worker::{
 use futures_util::TryStreamExt;
 use serde_json::{json, Map, Value};
 use sqlx_core::{
-	column::Column, connection::ConnectOptions, error::Error, executor::Executor, query::query,
-	row::Row, statement::Statement, transaction::TransactionManager, type_info::TypeInfo,
+	column::Column,
+	connection::ConnectOptions,
+	error::Error,
+	executor::Executor,
+	query::query,
+	row::Row,
+	sql_str::{AssertSqlSafe, SqlSafeStr},
+	statement::Statement,
+	transaction::TransactionManager,
+	type_info::TypeInfo,
 };
 use sqlx_mysql::{
 	MySqlConnectOptions, MySqlConnection, MySqlDatabaseError, MySqlSslMode, MySqlTransactionManager,
@@ -237,7 +245,7 @@ impl Database {
 					.await?;
 				MySqlTransactionManager::begin(
 					data,
-					Some("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY".into()),
+					Some("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY".into_sql_str()),
 				)
 				.await?;
 				data.execute("SAVEPOINT nyala_owner").await
@@ -486,7 +494,7 @@ async fn cancel(
 	}
 	// This integer came from the data socket at authentication, never from RPC.
 	control
-		.execute(format!("KILL QUERY {id}").as_str())
+		.execute(AssertSqlSafe(format!("KILL QUERY {id}")))
 		.await
 		.map_err(|_| lost())?;
 	control
@@ -512,9 +520,12 @@ async fn transaction(
 	} else {
 		""
 	};
-	data.execute(format!("SET SESSION max_execution_time={ceiling}{plan_version}").as_str())
-		.await
-		.map_err(mysql_error)?;
+	// Only an integer deadline and the constant suffix above are interpolated.
+	data.execute(AssertSqlSafe(format!(
+		"SET SESSION max_execution_time={ceiling}{plan_version}"
+	)))
+	.await
+	.map_err(mysql_error)?;
 	if mode != Mode::Manual {
 		data.execute("START TRANSACTION READ ONLY")
 			.await
@@ -539,7 +550,12 @@ async fn collect(
 ) -> Result<Collected, RpcError> {
 	// COM_STMT_PREPARE rejects multi-statements even if the transport advertises
 	// CLIENT_MULTI_STATEMENTS. Only trusted session setup uses text commands.
-	let statement = data.prepare(sql).await.map_err(mysql_error)?;
+	// This is the entire authorized query, never a fragment interpolated into
+	// trusted SQL. Keep it on the prepared protocol and the read-only session.
+	let statement = data
+		.prepare(AssertSqlSafe(sql).into_sql_str())
+		.await
+		.map_err(mysql_error)?;
 	// EXPLAIN returns no column metadata during COM_STMT_PREPARE. Its
 	// single JSON text field arrives only during COM_STMT_EXECUTE.
 	let (columns, mut budget) = if explain {

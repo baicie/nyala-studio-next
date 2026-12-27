@@ -15,6 +15,7 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::transaction::Action;
@@ -33,6 +34,22 @@ pub fn library_version() -> &'static str {
 	rusqlite::version()
 }
 
+// Cursors borrow the connection for their entire lifetime. Install each hook
+// once, before lending it to the worker. Each session has its own hook state.
+#[derive(Clone, Copy, Default)]
+enum Policy {
+	#[default]
+	Idle,
+	Control,
+	InTransaction,
+}
+
+#[derive(Default)]
+struct Hooks {
+	policy: Mutex<Policy>,
+	progress: Mutex<Option<crate::worker::Progress>>,
+}
+
 /// An open SQLite connection.
 ///
 /// rusqlite's `Connection` is `Send` but not `Sync`, so at most one thread may use it at a time.
@@ -40,6 +57,7 @@ pub fn library_version() -> &'static str {
 /// [`ConnectionInterrupt`], which SQLite allows from any thread (see `query.rs`).
 pub struct Database {
 	connection: Connection,
+	hooks: Arc<Hooks>,
 	read_only: bool,
 }
 
@@ -73,7 +91,7 @@ impl Database {
 			OpenFlags::SQLITE_OPEN_READ_WRITE
 		};
 		let flags = mode | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-		let connection = Connection::open_with_flags(&path, flags).map_err(open_error)?;
+		let mut connection = Connection::open_with_flags(&path, flags).map_err(open_error)?;
 
 		// When SQLite may not write a file, it opens it read-only instead of failing. A
 		// read-write session must not be reported for such a file.
@@ -95,8 +113,24 @@ impl Database {
 			.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
 			.map_err(open_error)?;
 
+		let hooks = Arc::new(Hooks::default());
+		let watch = Arc::clone(&hooks);
+		connection
+			.progress_handler(
+				1_000,
+				Some(move || {
+					let Ok(progress) = watch.progress.lock() else {
+						return true;
+					};
+					progress
+						.as_ref()
+						.is_some_and(crate::worker::Progress::stopped)
+				}),
+			)
+			.map_err(|_| RpcError::new(ErrorKind::Internal))?;
 		Ok(Database {
 			connection,
+			hooks,
 			read_only: opened_read_only,
 		})
 	}
@@ -113,20 +147,27 @@ impl Database {
 
 	/// In addition to opening the main file read-only, prevent writes to
 	/// temporary tables on sessions supporting transaction control.
-	pub(crate) fn enable_transactions(&self) -> Result<(), RpcError> {
+	pub(crate) fn enable_transactions(&mut self) -> Result<(), RpcError> {
 		self.connection
 			.pragma_update(None, "query_only", true)
 			.map_err(|_| RpcError::new(ErrorKind::Internal))?;
-		self.protect_transactions(false)
+		self.protect_transactions()
 	}
 
 	/// SQL submitted by the client must never take over transaction control.
 	/// The authorizer also sees nested programs, comments and aliases such as END.
-	fn protect_transactions(&self, active: bool) -> Result<(), RpcError> {
+	fn protect_transactions(&mut self) -> Result<(), RpcError> {
+		let hooks = Arc::clone(&self.hooks);
 		self.connection
 			.authorizer(Some(move |ctx: AuthContext<'_>| {
 				use AuthAction::*;
+				let Ok(policy) = hooks.policy.lock() else {
+					return Authorization::Deny;
+				};
 				match ctx.action {
+					Transaction { .. } if matches!(*policy, Policy::Control) => {
+						Authorization::Allow
+					}
 					Transaction { .. } | Savepoint { .. } | Attach { .. } | Detach { .. } => {
 						Authorization::Deny
 					}
@@ -136,7 +177,7 @@ impl Database {
 						Authorization::Deny
 					}
 					Select | Read { .. } | Function { .. } | Recursive => Authorization::Allow,
-					_ if active => Authorization::Deny,
+					_ if matches!(*policy, Policy::InTransaction) => Authorization::Deny,
 					// Outside a transaction metadata uses read-only PRAGMA arguments.
 					Pragma {
 						pragma_name,
@@ -160,6 +201,27 @@ impl Database {
 			.map_err(|_| RpcError::new(ErrorKind::Internal))
 	}
 
+	fn set_policy(&self, policy: Policy) -> Result<(), RpcError> {
+		*self
+			.hooks
+			.policy
+			.lock()
+			.map_err(|_| RpcError::new(ErrorKind::Internal))? = policy;
+		Ok(())
+	}
+
+	pub(crate) fn set_progress(
+		&self,
+		progress: Option<crate::worker::Progress>,
+	) -> Result<(), RpcError> {
+		*self
+			.hooks
+			.progress
+			.lock()
+			.map_err(|_| RpcError::new(ErrorKind::Internal))? = progress;
+		Ok(())
+	}
+
 	pub(crate) fn transaction(&self, action: Action) -> Result<(), RpcError> {
 		let begin = action == Action::Begin;
 		if !self.read_only || self.connection.is_autocommit() != begin {
@@ -169,18 +231,20 @@ impl Database {
 				ErrorKind::UnknownCommitStatus
 			}));
 		}
-		// Only this worker can touch the connection. Remove the authorizer for
-		// the single trusted operation, then reinstall it before accepting SQL.
-		self.connection
-			.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
-			.map_err(|_| RpcError::new(ErrorKind::Internal))?;
+		// No other statement runs on this worker during a control operation.
+		// Keep the authorizer installed, including while COMMIT can fail.
+		self.set_policy(Policy::Control)?;
 		let result = self.connection.execute_batch(match action {
 			Action::Begin => "BEGIN DEFERRED",
 			Action::Commit => "COMMIT",
 			Action::Rollback => "ROLLBACK",
 		});
 		let active = !self.connection.is_autocommit();
-		self.protect_transactions(active)?;
+		self.set_policy(if active {
+			Policy::InTransaction
+		} else {
+			Policy::Idle
+		})?;
 		if result.is_err() || active != begin {
 			return Err(RpcError::new(if begin {
 				ErrorKind::Internal
@@ -209,6 +273,7 @@ impl Database {
 	pub fn close(self) -> Result<(), (Database, RpcError)> {
 		let Database {
 			connection,
+			hooks,
 			read_only,
 		} = self;
 		connection.close().map_err(|(connection, _)| {
@@ -219,6 +284,7 @@ impl Database {
 			(
 				Database {
 					connection,
+					hooks,
 					read_only,
 				},
 				error,
@@ -460,6 +526,36 @@ mod tests {
 	fn refusal(path: &Path, read_only: bool) -> (ErrorKind, String) {
 		let error = Database::open(text(path), read_only).expect_err(text(path));
 		(error.kind, error.safe_detail.unwrap_or_default())
+	}
+
+	#[test]
+	fn trusted_controls_never_lend_transaction_authority_to_client_sql() {
+		let dir = TempDir::new("control-policy");
+		let path = dir.database("db.sqlite");
+		let mut database = Database::open(text(&path), true).unwrap();
+		database.enable_transactions().unwrap();
+		for finish in [Action::Commit, Action::Rollback] {
+			assert!(database.connection.execute_batch("BEGIN").is_err());
+			database.transaction(Action::Begin).unwrap();
+			for sql in [
+				"COMMIT",
+				"END",
+				"ROLLBACK",
+				"SAVEPOINT x",
+				"PRAGMA query_only=0",
+			] {
+				assert!(database.connection.execute_batch(sql).is_err(), "{sql}");
+				assert!(!database.connection.is_autocommit());
+			}
+			database.transaction(finish).unwrap();
+			assert!(database.connection.is_autocommit());
+			assert!(database
+				.connection
+				.execute_batch("PRAGMA query_only=OFF")
+				.is_err());
+			database.connection.execute_batch("SELECT 1").unwrap();
+		}
+		database.close().unwrap();
 	}
 
 	#[test]

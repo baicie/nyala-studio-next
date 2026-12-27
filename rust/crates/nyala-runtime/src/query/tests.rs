@@ -8,7 +8,6 @@
 //! would report; the statements themselves are tested in `worker.rs` and over the pipe in
 //! `tests/stdio.rs` and `tests/cancellation.rs`.
 
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use serde_json::{json, Map, Value};
@@ -268,12 +267,12 @@ fn a_stop_is_shared_with_the_worker_through_the_job() {
 		.unwrap();
 	let flag = job.stop();
 	let id = job.execution().to_owned();
-	assert_eq!(flag.load(Ordering::SeqCst), 0);
+	assert_eq!(Stop::load(&flag), Stop::Running);
 	registry
 		.cancel(&object(json!({"executionId": id})))
 		.unwrap();
 	// The registry sets the flag the worker's progress callback reads (`worker::Stop`).
-	assert_eq!(flag.load(Ordering::SeqCst), STOP_CANCELLED);
+	assert_eq!(Stop::load(&flag), Stop::Cancelled);
 }
 
 #[test]
@@ -881,5 +880,40 @@ fn exports_require_the_complete_live_result_and_its_own_cursor() {
 			},
 		);
 		assert!(registry.export(&export_request("json")).is_err());
+	}
+}
+
+#[test]
+fn a_timeout_survives_late_cancellation_and_session_close() {
+	for user in [true, false] {
+		let mut registry = ids("s_1");
+		let job = registry
+			.begin(&request("SELECT 1", "statement"), true)
+			.unwrap();
+		let id = job.execution();
+		registry.mark_replied(id);
+		registry.started(id);
+		let flag = job.stop();
+		Stop::request(&flag, Stop::TimedOut);
+		if user {
+			registry
+				.cancel(&object(json!({"executionId": id})))
+				.unwrap();
+		}
+		registry.request_stop();
+		let (state, error) = Stop::load(&flag).outcome().unwrap();
+		let notifications = registry.finished(
+			id,
+			Outcome {
+				state,
+				error: Some(error),
+				..completed_outcome(Vec::new())
+			},
+			TTL,
+		);
+		assert_eq!(
+			notifications[0]["params"]["error"]["data"]["kind"],
+			"QUERY_TIMEOUT"
+		);
 	}
 }

@@ -85,7 +85,7 @@ jobs:
 
       - name: Install, query and uninstall on Windows
         if: runner.os == 'Windows'
-        run: node --experimental-strip-types scripts/nyala/smoke-windows-install.ts
+        run: node --experimental-strip-types scripts/nyala/smoke-windows-install.ts --inventory .build/nyala-evidence
 
       - name: Build and verify macOS application
         if: runner.os == 'macOS'
@@ -111,3 +111,26 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+
+      - name: Inventory packaged dependencies on macOS
+        if: runner.os == 'macOS'
+        run: node --experimental-strip-types scripts/nyala/release-inventory.ts --app "../VSCode-darwin-arm64/Nyala Studio.app" --out .build/nyala-evidence
+
+      - name: Exercise the packaged desktop under load
+        if: runner.os == 'macOS' && github.event_name == 'workflow_dispatch'
+        run: |
+          evidence="$(mktemp -d /private/tmp/nyala-load.XXXXXXXX)"
+          node --experimental-strip-types scripts/nyala/smoke-sqlite.ts \
+            --app "../VSCode-darwin-arm64/Nyala Studio.app" --stress --port 9364 --evidence "$evidence"
+          cp "$evidence/stress.json" .build/nyala-evidence/
+
+      - name: Retain component lists and aggregate measurements
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nyala-evidence-${{ matrix.target }}-${{ github.sha }}
+          path: |
+            .build/nyala-evidence/licenses.json
+            .build/nyala-evidence/sbom.cdx.json
+            .build/nyala-evidence/stress.json
+          if-no-files-found: error
+          retention-days: 7

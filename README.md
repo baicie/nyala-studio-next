@@ -1,6 +1,6 @@
 # Nyala Studio
 
-Nyala Studio is a Code OSS based, SQL first desktop IDE. This repository starts from the upstream Code OSS `1.142.0` tag and uses product version `0.0.1-dev.0` for the current development build.
+Nyala Studio is a SQL desktop IDE based on Code OSS `1.151.1`. The internal `1.0.0-rc.1` candidate targets macOS arm64 and Windows x64. Read the [candidate notes and recovery instructions](docs/nyala-kickoff/RELEASE-1.0.0-rc.1.md) before installing. The bundled SQL runtime requires Rust 1.94 or newer to build.
 
 The project design, architecture boundaries, ADRs, and P0 acceptance criteria are in [`docs/nyala-kickoff/`](docs/nyala-kickoff/). The upstream baseline, Node.js version, and package manager are recorded in [`nyala/upstream-base.json`](nyala/upstream-base.json).
 

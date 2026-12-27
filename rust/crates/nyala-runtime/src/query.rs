@@ -34,7 +34,7 @@
 //! A `query.stateChanged` notification is emitted for every state after `queued`, in sequence
 //! order, with the execution's own `sequence`. The reply to `query.execute` always precedes them.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::AtomicU8;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -43,7 +43,7 @@ use serde_json::{json, Map, Value};
 use crate::error::{ErrorKind, Rollback, RpcError};
 use crate::framing::DEFAULT_FRAME_MAX_BYTES;
 use crate::protocol::{is_valid_id, JSONRPC_VERSION, MAX_PAGE_ROWS};
-use crate::worker::{Collected, Job, Outcome, State, Stream, Worker};
+use crate::worker::{Collected, Job, Outcome, State, Stop, Stream, Worker};
 
 mod export;
 
@@ -95,9 +95,6 @@ fn has_a_row_that_cannot_be_paged(collected: &Collected) -> bool {
 /// The flag a cancellable execution shares with its worker: `0` running, `1` timed out, `2`
 /// cancelled (`worker::Stop`). The registry only ever sets `2`.
 type StopFlag = Arc<AtomicU8>;
-
-/// The value of `worker::Stop::Cancelled`.
-const STOP_CANCELLED: u8 = 2;
 
 /// A fetchable result: the columns and cells of one statement, read forward only.
 struct ResultSet {
@@ -393,7 +390,14 @@ impl Executions {
 		entry.stop = None;
 		entry.sequence += 1;
 		// A user cancellation says everything in the state; the sample records no error for it.
-		if entry.state == State::Cancelled && entry.user_cancel {
+		// A late cancel must not suppress an earlier timeout.
+		if entry.state == State::Cancelled
+			&& entry.user_cancel
+			&& entry
+				.error
+				.as_ref()
+				.is_some_and(|error| error.kind == ErrorKind::QueryCancelled)
+		{
 			entry.error = None;
 		}
 		let mut result_ids = Vec::with_capacity(handles.len());
@@ -457,7 +461,7 @@ impl Executions {
 		entry.state = State::CancelRequested;
 		entry.user_cancel = true;
 		if let Some(stop) = &entry.stop {
-			stop.store(STOP_CANCELLED, Ordering::SeqCst);
+			Stop::request(stop, Stop::Cancelled);
 		}
 		let notifications = if entry.replied {
 			entry.sequence += 1;
@@ -489,7 +493,7 @@ impl Executions {
 			// The flag is set even for an execution another cancel already moved to
 			// `cancel_requested`: the worker may not have read it yet.
 			if let Some(stop) = &entry.stop {
-				stop.store(STOP_CANCELLED, Ordering::SeqCst);
+				Stop::request(stop, Stop::Cancelled);
 			}
 			interrupt |= entry.started;
 			if entry.state == State::CancelRequested {
