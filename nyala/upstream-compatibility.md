@@ -1,5 +1,11 @@
 # Nyala · Code OSS 同步兼容性报告
 
+## 2026-12-27 · P6.4 稳定标签复演
+
+[稳定标签 1.151.1](https://github.com/microsoft/vscode/releases/tag/1.151.1) 已在主线祖先中。沿用下表中的两组标签和 SHA，保持 upstream-base 的真实同步时间。以 `e9487a0c19e3ca58ba1916604f3b082825d99542` 和 `5333c1dd678257d8b3d71cbd683e0923ad2d3d0d` 运行 `git merge-tree --write-tree --name-only`，在独立 Git 索引重新应用产品身份、构建标识、扩展 API 和基线记录的决策。
+
+**PASS** 复现下列两处冲突。写出的完整树 `c2e60c58527a1f44521feca4c65f0bab91b04fa7` 与原同步提交 `8eb68482bdb7f0b2d4f463091d3969deb2c06bc2` 的树一致。未创建重复合并或引入上游开发分支。同步后产品改为 1.0.0-rc.1，扩展 API 保留 1.151.1，RPC 保留 1.5。依赖变化另按[候选矩阵](../docs/nyala-kickoff/docs/15-testing-performance.md#p6-内部候选版)验证。
+
 ## 2026-12-27 · N-406 同步演练
 
 在 `sync/code-oss-1.151.1` 上直接合入[正式标签 1.151.1](https://github.com/microsoft/vscode/releases/tag/1.151.1)，[上游发布说明](https://code.visualstudio.com/updates/v1_151)标注了安全更新。双亲合并提交 `8eb68482bdb7f0b2d4f463091d3969deb2c06bc2` 保留了上游历史。同步 PR 使用 Create a merge commit，合并后重新核验标签祖先和主线安装包。

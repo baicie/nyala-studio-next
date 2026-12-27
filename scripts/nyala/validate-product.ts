@@ -14,7 +14,10 @@ const upstreamBase = readJson('nyala/upstream-base.json');
 const nodeVersion = readFileSync('.nvmrc', 'utf8').trim();
 const defaultChatAgent = productJson.defaultChatAgent;
 
-assert.equal(packageJson.version, '0.0.1-dev.0', 'package.json version must remain 0.0.1-dev.0');
+assert.equal(packageJson.version, '1.0.0-rc.1', 'package.json version must remain 1.0.0-rc.1');
+assert.equal(readJson('extensions/copilot/package.json').engines.vscode, '^' + packageJson.version);
+assert.ok(readFileSync('rust/crates/nyala-runtime/Cargo.toml', 'utf8').split(/\r?\n/).includes(`version = "${packageJson.version}"`), 'runtime version must match the desktop package');
+assert.ok(readFileSync('src/vs/platform/product/common/product.ts', 'utf8').includes(`version: '${packageJson.version}'`), 'web fallback must match the desktop package');
 assert.equal(productJson.nameShort, 'Nyala Studio');
 assert.equal(productJson.applicationName, 'nyala-studio');
 assert.equal(productJson.dataFolderName, '.nyala-studio');

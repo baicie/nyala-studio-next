@@ -4,8 +4,8 @@ members = ["crates/nyala-runtime"]
 
 [workspace.package]
 edition = "2021"
-# Oldest toolchain the code is written for (Option::is_none_or); clippy checks API use against it.
-rust-version = "1.82"
+# SQLx 0.9 sets the minimum compiler version.
+rust-version = "1.94"
 license = "MIT"
 publish = false
 

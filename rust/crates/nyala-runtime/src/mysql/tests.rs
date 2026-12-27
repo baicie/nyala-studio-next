@@ -262,7 +262,7 @@ fn live_mysql_manual_loss_discards_both_sockets() {
 			// Only kill this fixture reader's own active data connection.
 			let kill = format!("KILL CONNECTION {}", pair.id);
 			db.runtime
-				.block_on(pair.control.execute(kill.as_str()))
+				.block_on(pair.control.execute(AssertSqlSafe(kill)))
 				.unwrap();
 		}
 		if operation == "query" {
@@ -547,7 +547,7 @@ fn live_mysql_manual_rpc_lost_commit_never_reopens_the_session() {
 	let mut holder = peer.pair.borrow_mut();
 	let kill = format!("KILL CONNECTION {id}");
 	peer.runtime
-		.block_on(holder.as_mut().unwrap().data.execute(kill.as_str()))
+		.block_on(holder.as_mut().unwrap().data.execute(AssertSqlSafe(kill)))
 		.unwrap();
 	assert_eq!(
 		rpc("transaction.commit", owner.clone())["error"]["data"]["kind"],

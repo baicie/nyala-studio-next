@@ -9,12 +9,12 @@
 // through the smoke-only hook. Values are verified in the rendered table,
 // without an extra cursor read or a second execution path.
 //
-// Usage: node --experimental-strip-types scripts/nyala/smoke-sqlite.ts [--app <installation directory>] [--evidence <dir>] [--port <n>] [--show-window] [--transactions] [--history] [--large-grid] [--large-catalog] [--grid-copy] [--running-close] [--assistant]
+// Usage: node --experimental-strip-types scripts/nyala/smoke-sqlite.ts [--app <installation directory>] [--evidence <dir>] [--port <n>] [--show-window] [--transactions] [--history] [--large-grid] [--large-catalog] [--grid-copy] [--running-close] [--assistant] [--stress | --stress-quick]
 // --grid-copy is opt-in on macOS and overwrites the system clipboard.
 
 import { execSync, spawnSync, type ChildProcess } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { EOL, release } from 'node:os';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpus, EOL, release, totalmem } from 'node:os';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { parseArgs } from 'node:util';
@@ -27,13 +27,14 @@ const flag = { type: 'boolean' } as const;
 const { values } = parseArgs({
 	options: {
 		app: { type: 'string' }, port: { type: 'string' }, evidence: { type: 'string' },
-		help: flag, 'show-window': flag, transactions: flag, history: flag, 'large-grid': flag, 'large-catalog': flag, 'grid-copy': flag, 'running-close': flag, assistant: flag
+		help: flag, 'show-window': flag, transactions: flag, history: flag, 'large-grid': flag, 'large-catalog': flag, 'grid-copy': flag, 'running-close': flag, assistant: flag, stress: flag, 'stress-quick': flag
 	}
 });
 if (values.help) {
-	console.log('Usage: smoke-sqlite.ts [--app <installation directory>] [--evidence <dir>] [--port <n>] [--show-window] [--transactions] [--history] [--large-grid] [--large-catalog] [--grid-copy] [--running-close] [--assistant]');
+	console.log('Usage: smoke-sqlite.ts [--app <installation directory>] [--evidence <dir>] [--port <n>] [--show-window] [--transactions] [--history] [--large-grid] [--large-catalog] [--grid-copy] [--running-close] [--assistant] [--stress | --stress-quick]');
 	console.log('Use the Windows directory containing Nyala Studio.exe or the macOS .app. Evidence requires a new or empty directory.');
 	console.log('--large-grid and --grid-copy require macOS. --grid-copy overwrites the system clipboard.');
+	console.log('--stress runs a separate macOS installed-app benchmark. --stress-quick checks the same paths on a small sample.');
 	process.exit(0);
 }
 check(values.app !== '' && values.evidence !== '', 'Expected nonempty paths');
@@ -42,6 +43,12 @@ const port = Number(values.port ?? 9334);
 check(Number.isInteger(port) && port > 1024 && port < 65536, 'Invalid CDP port');
 const app = values.app ?? '';
 const installed = app ? packagedSmokeApp(app) : undefined;
+const stress = values.stress || values['stress-quick'];
+if (stress) {
+	check(process.platform === 'darwin' && installed, 'Stress tests require an installed macOS --app');
+	check(!(values.stress && values['stress-quick']) && !Object.entries(values).some(([key, value]) =>
+		value === true && !['show-window', 'stress', 'stress-quick'].includes(key)), 'Choose either a stress run or the regular regression options');
+}
 const CONNECTIONS_EMPTY = 'No connections yet. Right-click here to add a database connection.';
 const WARNING_MESSAGE = '.notifications-toasts .notification-list-item-message, .monaco-aria-container [role="alert"]';
 const OUTPUT_PICKER = '.part.panel > .title .nyala-output-picker';
@@ -330,15 +337,16 @@ function createFixture(name: string, label: string): string {
 }
 
 /** Exercise the virtual tree, including the page boundary after a catalog refresh. */
-async function checkLargeCatalog(page: Page): Promise<string> {
+async function checkLargeCatalog(page: Page, count = 1001): Promise<string> {
+	const table = (index: number) => 'catalog_' + String(index).padStart(String(count).length, '0');
 	const path = join(evidenceDir, 'fixtures', 'catalog.sqlite');
 	const db = new DatabaseSync(path);
 	try {
 		db.exec('BEGIN');
-		for (let i = 1; i <= 1001; i++) {
-			db.exec(`CREATE TABLE catalog_${String(i).padStart(4, '0')}(value_${i} TEXT)`);
+		for (let i = 1; i <= count; i++) {
+			db.exec(`CREATE TABLE ${table(i)}(value_${i} TEXT)`);
 		}
-		db.exec('CREATE VIEW catalog_view AS SELECT * FROM catalog_1001; CREATE INDEX catalog_index ON catalog_1001(value_1001); COMMIT');
+		db.exec(`CREATE VIEW catalog_view AS SELECT * FROM ${table(count)}; CREATE INDEX catalog_index ON ${table(count)}(value_${count}); COMMIT`);
 	} finally {
 		db.close();
 	}
@@ -360,27 +368,32 @@ async function checkLargeCatalog(page: Page): Promise<string> {
 	await setExpanded('Indexes', true);
 	await connectionRow(page, 'catalog_index');
 	await setExpanded('Tables', true);
-	await connectionRow(page, 'catalog_0001');
+	await connectionRow(page, table(1));
 
 	const tree = page.locator(TREE);
 	const more = tree.locator('.label-name').filter({ hasText: /^Load More/ });
-	const tail = tree.getByRole('treeitem', { name: 'catalog_1001', exact: true });
+	const tail = tree.getByRole('treeitem', { name: table(count), exact: true });
 	const loadTail = async () => {
 		// End reveals the actual final rows. Absence from an offscreen DOM is not evidence of paging.
+		for (let loaded = 1000; loaded < count; loaded += 1000) {
+			await tree.press('End');
+			await more.waitFor({ timeout: 10_000 });
+			const boundary = await connectionRow(page, table(loaded));
+			check(await boundary.getAttribute('aria-posinset') === String(loaded) && !await tail.count(), 'unexpected table boundary at ' + loaded);
+			await more.click();
+			// The tree restores focus on the first new child. Wait for it before pressing End again.
+			await connectionRow(page, table(loaded + 1));
+		}
 		await tree.press('End');
-		await more.waitFor({ timeout: 10_000 });
-		const boundary = await connectionRow(page, 'catalog_1000');
-		check(await boundary.getAttribute('aria-posinset') === '1000' && !await tail.count(), 'expected 1000 tables before Load More');
-		await more.click();
 		await tail.waitFor({ timeout: 10_000 });
-		check(await tail.getAttribute('aria-posinset') === '1001' && await tail.getAttribute('aria-setsize') === '1001' && !await more.count(), 'duplicate or incomplete second page');
-		await setExpanded('catalog_1001', true);
-		await connectionRow(page, 'value_1001');
+		check(await tail.getAttribute('aria-posinset') === String(count) && await tail.getAttribute('aria-setsize') === String(count) && !await more.count(), 'duplicate or incomplete final page');
+		await setExpanded(table(count), true);
+		await connectionRow(page, 'value_' + count);
 	};
 	await loadTail();
-	await pickTreeAction(page, 'catalog_1001', 'Refresh');
+	await pickTreeAction(page, table(count), 'Refresh');
 	await loadTail();
-	return 'Views and Indexes visible, 1000 tables plus Load More, table 1001 expanded before and after Refresh';
+	return `Views and Indexes visible, table ${count} expanded before and after Refresh`;
 }
 
 /** Opt-in macOS only. Never print, persist or pass the clipboard contents back to the page. */
@@ -426,30 +439,17 @@ async function checkGridCopy(page: Page, query: string): Promise<string> {
 }
 
 /** macOS benchmark. Sample just the hidden test app's process group, never the user's instance. */
-async function checkLargeGrid(page: Page, launcher: ChildProcess, query: string, width: 20 | 100): Promise<string> {
+async function checkLargeGrid(page: Page, launcher: ChildProcess, query: string, width: 20 | 100 | 200, rows = 100_000) {
 	const group = launcher.pid;
 	check(process.platform === 'darwin' && group, '--large-grid requires a macOS test process group');
 	const samples: { rendererKiB: number; runtimeKiB: number; ms: number }[] = [];
 	const start = Date.now();
 	const sample = () => {
-		const processes = spawnSync('ps', ['-axo', 'pgid=,rss=,comm='], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
-		let rendererKiB = 0;
-		let runtimeKiB = 0;
-		for (const line of processes.stdout.split('\n')) {
-			const match = /^\s*(\d+)\s+(\d+)\s+(.+)$/.exec(line);
-			if (!match || Number(match[1]) !== group) {
-				continue;
-			}
-			if (match[3].endsWith('Helper (Renderer)')) {
-				rendererKiB += Number(match[2]);
-			} else if (match[3].endsWith('/nyala-runtime')) {
-				runtimeKiB += Number(match[2]);
-			}
-		}
+		const { runtimeKiB, rendererKiB } = readMemory(group);
 		samples.push({ rendererKiB, runtimeKiB, ms: Date.now() - start });
 	};
 	const columns = Array.from({ length: width }, (_, index) => (index % 4 === 0 ? '\n  ' : '') + 'x+' + index + ' AS col_' + (index + 1));
-	await replaceEditorText(page, 'WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<100000)\nSELECT' + columns.join(', ') + '\nFROM n;');
+	await replaceEditorText(page, 'WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<' + rows + ')\nSELECT' + columns.join(', ') + '\nFROM n;');
 	const before = await api<ISmokeExecution>(page, 'execution', [query]);
 	sample();
 	const timer = setInterval(sample, 250);
@@ -462,7 +462,7 @@ async function checkLargeGrid(page: Page, launcher: ChildProcess, query: string,
 		const copyButton = page.locator('.nyala-results-toolbar').getByRole('button', { name: 'Copy', exact: true });
 		await page.locator('.nyala-results-cell').first().click();
 		check(await copyButton.isEnabled(), 'copy should be enabled on a selected cell');
-		const metrics = await page.evaluate(async width => {
+		const metrics = await page.evaluate(async ({ width, rows }) => {
 			const grid = document.querySelector<HTMLElement>('.nyala-results-table-container')!;
 			let peakRows = 0;
 			let peakCells = 0;
@@ -474,7 +474,7 @@ async function checkLargeGrid(page: Page, launcher: ChildProcess, query: string,
 			for (; ;) {
 				await frame();
 				const summary = document.querySelector('.nyala-results-status')?.textContent ?? '';
-				if (performance.now() - started > 150_000 || document.querySelector('.nyala-results-message')) {
+				if (performance.now() - started > (rows > 100_000 ? 300_000 : 150_000) || document.querySelector('.nyala-results-message')) {
 					throw new Error('Grid stopped at ' + end + ': ' + summary);
 				}
 				const range = /Rows (\d+)\u2013(\d+)/.exec(summary);
@@ -484,7 +484,8 @@ async function checkLargeGrid(page: Page, launcher: ChildProcess, query: string,
 				const previous = end;
 				end = Number(range[2]);
 				pages++;
-				if (end !== (previous ? Math.min(100000, previous + (width === 20 ? 500 : 200)) : 100)) {
+				// The Workbench requests 500 rows and the Rust cursor caps each page at 20,000 cells.
+				if (end !== (previous ? Math.min(rows, previous + Math.min(500, Math.floor(20_000 / width))) : 100)) {
 					throw new Error('Unexpected read range ' + summary);
 				}
 				maxCached = Math.max(maxCached, end - Number(range[1]) + 1);
@@ -497,17 +498,17 @@ async function checkLargeGrid(page: Page, launcher: ChildProcess, query: string,
 					}
 				}
 				grid.scrollTop = grid.scrollHeight;
-				if (end === 100000) {
+				if (end === rows) {
 					grid.scrollLeft = grid.scrollWidth;
 					break;
 				}
 			}
 			await frame();
 			await frame();
-			const last = grid.querySelector('[aria-rowindex="100001"] [aria-colindex="' + (width + 1) + '"]')?.textContent;
+			const last = grid.querySelector('[aria-rowindex="' + (rows + 1) + '"] [aria-colindex="' + (width + 1) + '"]')?.textContent;
 			return { pages, maxCached, peakRows, peakCells, last, elapsedMs: Math.round(performance.now() - started) };
-		}, width);
-		check(metrics.last === String(100000 + width - 1) && metrics.maxCached <= 4000 && metrics.peakRows < 50 && metrics.peakCells < 500, 'grid bounds: ' + JSON.stringify(metrics));
+		}, { width, rows });
+		check(metrics.last === String(rows + width - 1) && metrics.maxCached <= 4000 && metrics.peakRows < 50 && metrics.peakCells < 500, 'grid bounds: ' + JSON.stringify(metrics));
 		check(await copyButton.isDisabled(), 'selection survived eviction of the first row');
 		const after = await api<ISmokeExecution>(page, 'execution', [query]);
 		check(active.requestId !== before.requestId && active.requestId === after.requestId && after.state === 'completed', 'large grid query did not complete');
@@ -515,17 +516,191 @@ async function checkLargeGrid(page: Page, launcher: ChildProcess, query: string,
 		const runtimeKiB = Math.max(...samples.map(s => s.runtimeKiB));
 		const rendererKiB = Math.max(...samples.map(s => s.rendererKiB));
 		check(runtimeKiB > 0 && rendererKiB > 0, 'missing RSS samples');
-		if (width === 100) {
+		if (width >= 100) {
 			check(metrics.maxCached < 4000, 'wide result did not trigger the byte budget');
 		}
-		const summary = { width, firstMs, ...metrics, runtimeKiB, rendererKiB };
-		const label = width === 20 ? 'large-grid' : 'wide-grid';
+		const summary = { width, rows, firstMs, ...metrics, runtimeKiB, rendererKiB };
+		const label = width === 20 ? 'large-grid' : width === 100 ? 'wide-grid' : 'wide-grid-200';
 		writeFileSync(join(evidenceDir, label + '.json'), JSON.stringify({ summary, samples }, null, 2));
 		await capture(page, label + '.png', true);
-		return JSON.stringify(summary);
+		return summary;
 	} finally {
 		clearInterval(timer);
 	}
+}
+
+function prepareProfile(directory: string): string {
+	const user = join(directory, 'user-data', 'User');
+	mkdirSync(user, { recursive: true });
+	writeFileSync(join(user, 'settings.json'), JSON.stringify({ 'files.simpleDialog.enable': true, 'window.dialogStyle': 'custom', 'window.menuStyle': 'custom', 'workbench.secondarySideBar.defaultVisibility': 'hidden' }));
+	return user;
+}
+
+/** Count only members of the detached test app's process group. */
+function readMemory(group: number) {
+	const processes = spawnSync('ps', ['-axo', 'pgid=,pid=,rss=,comm='], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
+	let rendererKiB = 0;
+	let runtimeKiB = 0;
+	let runtimePid = 0;
+	let members = 0;
+	for (const line of processes.stdout?.split('\n') ?? []) {
+		const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+)$/.exec(line);
+		if (!match || Number(match[1]) !== group) {
+			continue;
+		}
+		members++;
+		if (match[4].endsWith('Helper (Renderer)')) {
+			rendererKiB += Number(match[3]);
+		} else if (match[4].endsWith('/nyala-runtime')) {
+			runtimePid = Number(match[2]);
+			runtimeKiB += Number(match[3]);
+		}
+	}
+	return { rendererKiB, runtimeKiB, runtimePid, members: processes.status === 0 ? members : undefined };
+}
+
+/** Check an actual SQLite descriptor in addition to the displayed connection state. */
+function hasOpenFixture(pid: number, fixture: string): boolean {
+	const files = spawnSync('/usr/sbin/lsof', ['-nP', '-p', String(pid), '-Fpn'], { encoding: 'utf8', timeout: 5_000 });
+	check(files.status === 0 && files.stdout.startsWith('p' + pid + '\n'), 'Cannot inspect the test runtime file descriptors');
+	return files.stdout.split('\n').includes('n' + fixture);
+}
+
+async function cycleConnections(page: Page, group: number, path: string, cycles: number) {
+	const database = basename(path);
+	const fixture = realpathSync.native(path);
+	const started = performance.now();
+	await addConnection(page, path);
+	const runtime = readMemory(group).runtimePid;
+	check(runtime > 0, 'Missing runtime in test process group');
+	const state = async (status: string) => (await api<ISmokeConnection[]>(page, 'connections')).some(c => c.displayName === database && c.status === status);
+	const releaseMs: number[] = [];
+	for (let i = 0; i < cycles; i++) {
+		if (i > 0) {
+			await pickTreeAction(page, database, 'Connect');
+			await until('connected fixture', () => state('connected'));
+		}
+		check(hasOpenFixture(runtime, fixture), 'No SQLite descriptor for the connected test database');
+		const t = performance.now();
+		await pickTreeAction(page, database, 'Disconnect');
+		await until('closed connection and released SQLite descriptor', async () => await state('disconnected') && !hasOpenFixture(runtime, fixture));
+		releaseMs.push(Math.round(performance.now() - t));
+	}
+	check(readMemory(group).runtimePid === runtime, 'The runtime restarted during connection stress');
+	return { cycles, elapsedMs: Math.round(performance.now() - started), releaseMs };
+}
+
+async function openQueryTabs(page: Page, path: string, count: number) {
+	await addConnection(page, path);
+	await expandConnectionTree(page, basename(path));
+	const ids = new Set<string>();
+	const requests = new Set<string>();
+	const started = performance.now();
+	let last = '';
+	for (let i = 0; i < count; i++) {
+		await pickTreeAction(page, 'source_marker', 'Generate SELECT');
+		const context = await until('a separate bound query tab', async () =>
+			(await api<ISmokeContext[]>(page, 'contexts')).find(tab => !ids.has(tab.queryId) && tab.connectionName === basename(path) && tab.canExecute));
+		last = context.queryId;
+		ids.add(last);
+		await focusEditor(page);
+		const execution = await executeAndWait(page, last, undefined, modifier + '+Enter');
+		check(execution.state === 'completed' && execution.profileId === context.profileId, 'A tab failed or changed its binding');
+		requests.add(execution.requestId);
+		await expectResult(page, 'label', 'B');
+	}
+	const tabs = await api<ISmokeContext[]>(page, 'contexts');
+	check(tabs.length === count && requests.size === count && tabs.every(tab => ids.has(tab.queryId) && tab.canExecute), 'Lost tab, execution or connection binding');
+	return { query: last, count, elapsedMs: Math.round(performance.now() - started) };
+}
+
+async function stressWorkbench(page: Page, launcher: ChildProcess) {
+	const group = launcher.pid;
+	check(group, 'Missing test process group');
+	const quick = values['stress-quick'];
+	const tables = quick ? 2001 : 10_000;
+	const cycles = quick ? 3 : 100;
+	// Both runs exceed the result lease and grid cache limits.
+	const tabs = quick ? 5 : 30;
+	await page.locator('.nyala-connections-empty').waitFor({ timeout: 15_000 });
+	mkdirSync(join(evidenceDir, 'fixtures'));
+	const connections = await cycleConnections(page, group, createFixture('fixture-a.sqlite', 'A'), cycles);
+	console.log('Connection cycles verified:', connections.cycles);
+	const { query, ...queries } = await openQueryTabs(page, createFixture('fixture-b.sqlite', 'B'), tabs);
+	console.log('Concurrent tabs verified:', queries.count);
+	const grids = [];
+	for (const width of [20, 100, 200] as const) {
+		const rows = quick ? 5000 : width === 20 ? 1_000_000 : 100_000;
+		const summary = await checkLargeGrid(page, launcher, query, width, rows);
+		console.log('Grid verified:', JSON.stringify(summary));
+		grids.push(summary);
+	}
+	// Only the last generated tab was edited. Never save its synthetic query.
+	await page.keyboard.press(modifier + '+w');
+	await page.locator('.monaco-dialog-box .monaco-button').filter({ hasText: /^Don.t Save$/ }).click({ timeout: 15_000 });
+	await until('the edited tab to close', async () => (await api<ISmokeContext[]>(page, 'contexts')).length === tabs - 1);
+	await runCommand(page, 'View: Close All Editors');
+	await until('the remaining clean tabs to close', async () => !(await api<ISmokeContext[]>(page, 'contexts')).length);
+	const started = performance.now();
+	await checkLargeCatalog(page, tables);
+	const catalog = { tables, elapsedMs: Math.round(performance.now() - started) };
+	return { connections, queries, grids, catalog };
+}
+
+/** Cold means a new process and fresh profile. The OS page cache is not flushed. */
+async function runStress(): Promise<void> {
+	check(installed, 'An installed desktop is required');
+	mkdirSync(join(evidenceDir, 'screenshots'));
+	const launches = values['stress-quick'] ? 2 : 10;
+	const startupMs: number[] = [];
+	let measurements: Awaited<ReturnType<typeof stressWorkbench>> | undefined;
+	for (let i = 1; i <= launches; i++) {
+		const last = i === launches;
+		check(!await isPortOpen(port), 'Refusing to drive an occupied CDP port');
+		const directory = last ? evidenceDir : mkdtempSync(join(smokeTempRoot(), 'nyala-boot-'));
+		prepareProfile(directory);
+		const t = performance.now();
+		const launcher = launch(app, directory, port, import.meta.filename, values['show-window']);
+		let browser: Browser | undefined;
+		try {
+			({ browser, page } = await connect(port));
+			checkWorkbench(page.url(), installed.workbench);
+			await whenRestored(page);
+			const ms = Math.round(performance.now() - t);
+			startupMs.push(ms);
+			await step('Fresh desktop process ' + i, async () => ms + ' ms to Workbench and Nyala smoke API');
+			if (last) {
+				await step('SQLite stress', async page => {
+					measurements = await stressWorkbench(page, launcher);
+					return [measurements.connections.cycles + ' connection cycles', measurements.queries.count + ' tabs', measurements.catalog.tables + ' tables', measurements.grids.length + ' grids'].join(', ');
+				});
+			}
+			check(await closeWindow(page, launcher) && launcher.exitCode === 0 && !launcher.signalCode, 'Expected a clean desktop shutdown');
+		} finally {
+			await browser?.close().catch(() => undefined);
+			stop(launcher);
+			const group = launcher.pid;
+			if (group) {
+				await until('the test app process group to exit', async () => readMemory(group).members === 0, 15_000);
+			}
+			if (!last) {
+				rmSync(directory, { recursive: true, force: true });
+			}
+		}
+	}
+	await checkLogs();
+	check(measurements && startupMs.length === launches, 'Missing stress measurements');
+	const report = {
+		commit: installed.commit,
+		result: 'PASS',
+		mode: values.stress ? 'full' : 'quick',
+		platform: process.platform,
+		arch: process.arch,
+		host: { release: release(), cpu: cpus()[0]?.model, logicalCores: cpus().length, memoryBytes: totalmem(), node: process.version },
+		startupMs,
+		...measurements
+	};
+	writeFileSync(join(evidenceDir, 'stress.json'), JSON.stringify(report, null, '\t'));
 }
 
 async function main(): Promise<void> {
@@ -544,9 +719,7 @@ async function main(): Promise<void> {
 	const savedSql = 'SELECT label FROM source_marker;';
 	check(!(await isPortOpen(port)), `port ${port} is already serving CDP; refusing to drive another application`);
 
-	const user = join(evidenceDir, 'user-data', 'User');
-	mkdirSync(user, { recursive: true });
-	writeFileSync(join(user, 'settings.json'), JSON.stringify({ 'files.simpleDialog.enable': true, 'window.dialogStyle': 'custom', 'window.menuStyle': 'custom', 'workbench.secondarySideBar.defaultVisibility': 'hidden' }));
+	const user = prepareProfile(evidenceDir);
 	const launcher = launch(app, evidenceDir, port, import.meta.filename, values['show-window']);
 	let browser: Browser | undefined;
 	let closed = false;
@@ -754,8 +927,8 @@ async function main(): Promise<void> {
 		});
 
 		if (values['large-grid']) {
-			await step('N-205 stream 100000 rows by 20 columns through the virtual grid', page => checkLargeGrid(page, launcher, queryB, 20));
-			await step('N-205 enforce byte limits across 100000 rows by 100 columns', page => checkLargeGrid(page, launcher, queryB, 100));
+			await step('N-205 stream 100000 rows by 20 columns through the virtual grid', async page => JSON.stringify(await checkLargeGrid(page, launcher, queryB, 20)));
+			await step('N-205 enforce byte limits across 100000 rows by 100 columns', async page => JSON.stringify(await checkLargeGrid(page, launcher, queryB, 100)));
 		}
 
 		if (values['grid-copy']) {
@@ -1055,6 +1228,10 @@ async function main(): Promise<void> {
 	}
 
 	check(closed && launcher.exitCode === 0 && launcher.signalCode === null, 'Expected a clean desktop shutdown');
+	await checkLogs();
+}
+
+async function checkLogs(): Promise<void> {
 	const logFiles = existsSync(join(evidenceDir, 'logs'))
 		? readdirSync(join(evidenceDir, 'logs'), { recursive: true }).map(path => join(evidenceDir, 'logs', path.toString()))
 		: [];
@@ -1097,7 +1274,11 @@ check(lstatSync(evidenceDir).isDirectory() && !readdirSync(evidenceDir).length, 
 
 let failure: unknown;
 try {
-	await main();
+	if (stress) {
+		await runStress();
+	} else {
+		await main();
+	}
 } catch (error) {
 	failure = error;
 	console.log(`FAIL  launch: ${error instanceof Error ? error.message : error}`);

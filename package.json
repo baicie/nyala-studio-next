@@ -1,6 +1,6 @@
 {
   "name": "nyala-studio-dev",
-  "version": "0.0.1-dev.0",
+  "version": "1.0.0-rc.1",
   "packageManager": "pnpm@12.26.0",
   "distro": "12a6f19e3171a5cc47967c67f3dd07ab0c70523b",
   "nativeBuild": {

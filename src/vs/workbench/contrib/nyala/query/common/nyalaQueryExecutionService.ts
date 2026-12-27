@@ -32,7 +32,7 @@ import {
 	INyalaRuntimeState,
 	NyalaRuntimeCommand,
 } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeIpc.js';
-import { INyalaQueryGetStateResult, INyalaResultExportParams, INyalaResultExportResult, INyalaResultFetchPageResult, INyalaRuntimeErrorObject } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeContract.generated.js';
+import { INyalaQueryGetStateResult, INyalaResultExportParams, INyalaResultExportResult, INyalaResultFetchPageResult, INyalaResultReleaseResult, INyalaRuntimeErrorObject } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeContract.generated.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
 import { INyalaConnectionService, INyalaRuntimeBridge, networkDriverName } from '../../connections/common/nyalaConnectionService.js';
 import { INyalaQueryContextService } from './nyalaQueryContext.js';
@@ -134,7 +134,6 @@ interface IResultEntry {
 	readonly createdAt: number;
 	references: number;
 	released: boolean;
-	releaseSent: boolean;
 	inFlight: boolean;
 }
 
@@ -152,18 +151,13 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 	private readonly byQuery = new Map<string, INyalaExecutionRecord>();
 	private readonly byExecution = new Map<string, INyalaExecutionRecord>();
 	private readonly results = new Map<string, IResultEntry>();
-	private readonly calibrating = new Set<string>();
+	private readonly calibrating = new WeakSet<INyalaExecutionRecord>();
 	/** Events for an execution id the service has not adopted yet; bounded, see `bufferEarly`. */
 	private readonly early = new Map<string, INyalaQueryStateChangedEvent[]>();
-	/** Result ids already refused, so a repeated notification cannot release one twice. */
-	private readonly discarded = new Set<string>();
-	/** Release calls still in flight; they still occupy runtime quota until they settle. */
-	private pendingReleases = 0;
-	/**
-	 * Releases that ended without proof. The runtime may still hold those handles, so their quota
-	 * stays counted. A generation change clears them: the process that owned them is gone.
-	 */
-	private unconfirmedReleases = 0;
+	/** Remember rejected handles only while their execution is reachable. */
+	private readonly discarded = new WeakMap<INyalaExecutionRecord, Set<string>>();
+	/** Each runtime owns its pending and unconfirmed releases. Late replies must not change a new process's quota. */
+	private releases = { pending: 0, unconfirmed: 0 };
 	/** Resolved when the last in-flight release settles; lets a new run wait for real quota. */
 	private readonly releaseWaiters: Array<() => void> = [];
 	private nextRequest = 0;
@@ -209,33 +203,30 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 
 	/** Diagnostics for tests: release calls still in flight (they still occupy runtime quota). */
 	get pendingReleaseCount(): number {
-		return this.pendingReleases;
+		return this.releases.pending;
 	}
 
 	/** Diagnostics for tests: releases that failed without proof and still count against quota. */
 	get unconfirmedReleaseCount(): number {
-		return this.unconfirmedReleases;
+		return this.releases.unconfirmed;
 	}
 
 	/** Results plus releases that are not provably free in the runtime. */
 	private get occupiedResults(): number {
-		return this.results.size + this.pendingReleases + this.unconfirmedReleases;
+		return this.results.size + this.releases.pending + this.releases.unconfirmed;
 	}
 
 	/** Resolves once no release is in flight; `undefined` immediately when there is none. */
 	private settledReleases(): Promise<void> | undefined {
-		if (this.pendingReleases === 0) {
+		if (this.releases.pending === 0) {
 			return undefined;
 		}
 		return new Promise<void>(resolve => this.releaseWaiters.push(resolve));
 	}
 
-	private releaseSettled(): void {
-		this.pendingReleases = Math.max(0, this.pendingReleases - 1);
-		if (this.pendingReleases === 0) {
-			for (const resolve of this.releaseWaiters.splice(0)) {
-				resolve();
-			}
+	private wakeReleaseWaiters(): void {
+		for (const resolve of this.releaseWaiters.splice(0)) {
+			resolve();
 		}
 	}
 
@@ -251,7 +242,7 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 		// Everything up to the first await is the snapshot: the context may change while the runtime
 		// opens the run, but this execution must keep the target it saw here.
 		const context = this.contextService.get(queryId);
-		if (!context) {
+		if (!context || this._store.isDisposed) {
 			return { ok: false, message: localize('nyala.query.execute.closed', 'This query tab is no longer open.') };
 		}
 		const runtime = this.contextService.runtimeState;
@@ -336,7 +327,7 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 		// The wait above is the first one, so the target has to be re-checked: a restart or a rebind
 		// during it would otherwise send the request to a session that no longer exists.
 		const current = this.contextService.runtimeState;
-		if (context.isDisposed || context.binding !== binding || context.transaction !== tx || this.contextService.transactions.get(binding) !== tx || !context.canExecute(current) || current.generation !== snapshot.runtimeGeneration) {
+		if (this._store.isDisposed || context.isDisposed || context.binding !== binding || context.transaction !== tx || this.contextService.transactions.get(binding) !== tx || !context.canExecute(current) || current.generation !== snapshot.runtimeGeneration) {
 			const error: INyalaRuntimeErrorObject = { code: -32012, message: 'The Nyala runtime is not available', data: { kind: 'RUNTIME_LOST', retryable: true, safeDetail: 'the runtime or the binding changed before the query was sent' } };
 			markNotSent(record, error, Date.now());
 			this._onDidChangeExecution.fire(record);
@@ -354,11 +345,11 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 				timeoutMs: DEFAULT_TIMEOUT_MS,
 				maxInitialRows: MAX_INITIAL_ROWS,
 			});
-		} catch (error) {
+		} catch {
 			// A rejected IPC promise says nothing about whether the runtime ran the statement.
 			markUnknown(record, 'reply-lost', Date.now());
 			this._onDidChangeExecution.fire(record);
-			this.logService.trace(`Nyala: query ${queryId} execute call rejected: ${error instanceof Error ? error.message : String(error)}`);
+			this.logService.trace(`Nyala: query ${queryId} execute call rejected`);
 			return { ok: false, message: localize('nyala.query.execute.unreachable', 'The runtime could not be reached. The query outcome is unknown.') };
 		}
 
@@ -374,10 +365,10 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 			return { ok: false, message: describeError(answer.error) };
 		}
 
-		if (answer.runtimeGeneration !== snapshot.runtimeGeneration) {
+		const activeRuntime = this.connectionService.runtimeState;
+		if (this._store.isDisposed || answer.runtimeGeneration !== snapshot.runtimeGeneration || activeRuntime.generation !== snapshot.runtimeGeneration || activeRuntime.status !== 'ready') {
 			// The runtime restarted between the snapshot and the reply. The execution id belongs to
 			// a process that is gone; adopting it would let a later event move this record.
-			this.early.delete(answer.result.executionId);
 			markUnknown(record, 'runtime-restarted', Date.now());
 			this._onDidChangeExecution.fire(record);
 			return { ok: false, message: localize('nyala.query.execute.restarted', 'The runtime restarted while the query was starting. Its outcome is unknown.') };
@@ -422,7 +413,7 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 				released = true;
 				entry.references = Math.max(0, entry.references - 1);
 				if (entry.references === 0) {
-					void this.releaseResult(entry, 'last-lease');
+					this.releaseResult(entry, 'last-lease');
 				}
 			},
 		};
@@ -475,7 +466,7 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 	}
 
 	async fetchPage(lease: INyalaResultLease, cursor: string | null, limit = DEFAULT_PAGE_LIMIT): Promise<INyalaResultPage> {
-		if (lease.isDisposed) {
+		if (lease.isDisposed || lease.runtimeGeneration !== this.connectionService.runtimeState.generation) {
 			throw new Error(localize('nyala.query.result.released', 'This result is no longer available.'));
 		}
 		const entry = this.results.get(lease.resultId);
@@ -499,14 +490,13 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 				throw new Error(localize('nyala.query.result.unreachable', 'The result page could not be read: the runtime is not available.'));
 			}
 			if (!answer.ok) {
-				if (answer.error.data.kind === 'RESULT_EXPIRED' || answer.error.data.kind === 'INVALID_SESSION') {
+				if (answer.runtimeGeneration === entry.runtimeGeneration && this.results.get(entry.resultId) === entry
+					&& (answer.error.data.kind === 'RESULT_EXPIRED' || answer.error.data.kind === 'INVALID_SESSION')) {
 					this.forgetResult(entry);
 				}
 				throw new Error(describeError(answer.error));
 			}
-			// The answer is only usable if the handle survived the round trip: a generation change
-			// or a release while the read was in flight makes these rows belong to a dead handle.
-			if (lease.isDisposed || this.results.get(entry.resultId) !== entry || entry.released || entry.runtimeGeneration !== this.connectionService.runtimeState.generation) {
+			if (lease.isDisposed || this.results.get(entry.resultId) !== entry || entry.released || answer.runtimeGeneration !== entry.runtimeGeneration) {
 				throw new Error(localize('nyala.query.result.released', 'This result is no longer available.'));
 			}
 			return answer.result;
@@ -523,17 +513,21 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 		let answer;
 		try {
 			answer = await this.bridge.call<{ accepted: boolean; state: NyalaExecutionState }>(NyalaRuntimeCommand.QueryCancel, { executionId, reason: 'user' });
-		} catch (error) {
-			markUnknown(record, 'reply-lost', Date.now());
+		} catch {
+			// Treat a rejected call like a missing reply, unless the execution was already retired.
+		}
+		if (this.byExecution.get(executionId) !== record) {
+			return;
+		}
+		const restarted = answer && answer.runtimeGeneration !== record.snapshot.runtimeGeneration;
+		if (!answer || restarted || (!answer.ok && answer.answered === false)) {
+			// Only a reply from the process that started this run can establish its outcome.
+			markUnknown(record, restarted ? 'runtime-restarted' : 'reply-lost', Date.now());
+			this.settleOwnerless(record);
 			this._onDidChangeExecution.fire(record);
 			return;
 		}
 		if (!answer.ok) {
-			if (answer.answered === false) {
-				// No usable reply: the run may have finished, or the process may be gone. Saying
-				// "cancelled" here would be a guess.
-				markUnknown(record, 'reply-lost', Date.now());
-			}
 			this._onDidChangeExecution.fire(record);
 			return;
 		}
@@ -558,16 +552,8 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 				void this.bridge.call(NyalaRuntimeCommand.QueryCancel, { executionId: record.executionId, reason: 'shutdown' }).catch(() => undefined);
 			}
 		}
-		for (const entry of this.results.values()) {
-			entry.released = true;
-			entry.references = 0;
-		}
-		this.results.clear();
-		this.early.clear();
-		this.discarded.clear();
-		for (const resolve of this.releaseWaiters.splice(0)) {
-			resolve();
-		}
+		this.dropRuntimeHandles();
+		this.byQuery.clear();
 		super.dispose();
 	}
 
@@ -576,7 +562,7 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 		for (const entry of [...this.results.values()]) {
 			if (entry.executionId === executionId) {
 				entry.references = 0;
-				void this.releaseResult(entry, 'explicit');
+				this.releaseResult(entry, 'explicit');
 			}
 		}
 	}
@@ -626,9 +612,12 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 			return;
 		}
 		redactSnapshot(record);
+		if (!record.executionId || this.byExecution.get(record.executionId) !== record) {
+			return;
+		}
 		for (const entry of [...this.results.values()]) {
 			if (entry.executionId === record.executionId && entry.references === 0) {
-				void this.releaseResult(entry, 'explicit');
+				this.releaseResult(entry, 'explicit');
 			}
 		}
 		this.pruneExecution(record);
@@ -713,10 +702,10 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 
 	private async calibrate(record: INyalaExecutionRecord): Promise<void> {
 		const executionId = record.executionId;
-		if (!executionId || this.calibrating.has(executionId)) {
+		if (!executionId || this.calibrating.has(record)) {
 			return;
 		}
-		this.calibrating.add(executionId);
+		this.calibrating.add(record);
 		const epochBefore = record.stateEpoch;
 		try {
 			const answer = await this.bridge.call<INyalaQueryGetStateResult>(NyalaRuntimeCommand.QueryGetState, { executionId });
@@ -742,7 +731,7 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 				this.publishRuntimeUpdate(record);
 			}
 		} finally {
-			this.calibrating.delete(executionId);
+			this.calibrating.delete(record);
 		}
 	}
 
@@ -761,19 +750,18 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 		let answer;
 		try {
 			answer = await this.bridge.call<INyalaQueryGetStateResult>(NyalaRuntimeCommand.QueryGetState, { executionId });
-		} catch (error) {
-			record.metadataUnavailable = 'the runtime could not be reached';
+		} catch {
+			// Report the missing metadata only if this execution is still adopted.
+		}
+		if (this.byExecution.get(executionId) !== record) {
+			return;
+		}
+		if (!answer?.ok) {
+			record.metadataUnavailable = answer?.error.data.safeDetail ?? answer?.error.message ?? 'the runtime could not be reached';
 			this.publishRuntimeUpdate(record);
 			return;
 		}
-		if (!answer.ok) {
-			record.metadataUnavailable = answer.error.data.safeDetail ?? answer.error.message;
-			this.publishRuntimeUpdate(record);
-			return;
-		}
-		// Same-execution, same-generation, still-adopted checks: a reply that fails any of them is
-		// about something else and must not be installed on this record.
-		if (answer.runtimeGeneration !== record.snapshot.runtimeGeneration || answer.result.executionId !== executionId || this.byExecution.get(executionId) !== record) {
+		if (answer.runtimeGeneration !== record.snapshot.runtimeGeneration || answer.result.executionId !== executionId) {
 			record.metadataUnavailable = 'the reply belongs to another execution or runtime generation';
 			this.publishRuntimeUpdate(record);
 			return;
@@ -816,35 +804,39 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 				this._onDidChangeExecution.fire(record);
 			}
 		}
-		// The old process is gone: its result handles died with it, and its unadopted notifications
-		// can never match a record of the new generation. Releasing them against the new runtime
-		// would address handles it never issued, so this is local-only.
+		this.dropRuntimeHandles();
+	}
+
+	/** Live tabs retain their last outcome by query id, but no handle survives its process. */
+	private dropRuntimeHandles(): void {
 		for (const entry of this.results.values()) {
 			entry.released = true;
 			entry.references = 0;
 		}
 		this.results.clear();
+		this.byExecution.clear();
 		this.early.clear();
-		this.discarded.clear();
-		// Handles of the dead process are gone with it, including the ones whose release could not
-		// be confirmed: their quota died too.
-		this.unconfirmedReleases = 0;
-		for (const resolve of this.releaseWaiters.splice(0)) {
-			resolve();
-		}
+		this.releases = { pending: 0, unconfirmed: 0 };
+		this.wakeReleaseWaiters();
 	}
 
 	private registerResults(record: INyalaExecutionRecord, resultIds: readonly string[]): void {
 		for (const resultId of resultIds) {
-			if (this.results.has(resultId) || this.discarded.has(resultId)) {
+			if (this.results.has(resultId) || this.discarded.get(record)?.has(resultId)) {
 				continue;
 			}
 			const perExecution = [...this.results.values()].filter(entry => entry.executionId === record.executionId).length;
-			if (perExecution >= MAX_RESULTS_PER_EXECUTION || this.results.size + this.pendingReleases >= MAX_RESULTS_PER_WINDOW) {
+			if (perExecution >= MAX_RESULTS_PER_EXECUTION || this.occupiedResults >= MAX_RESULTS_PER_WINDOW) {
 				record.resultLimitReached = true;
 				// A refused handle is not silently forgotten: the runtime still owns it, so it is
 				// released explicitly. It is never acquirable because no entry exists for it.
-				this.discardResult(record, resultId);
+				let discarded = this.discarded.get(record);
+				if (!discarded) {
+					discarded = new Set();
+					this.discarded.set(record, discarded);
+				}
+				discarded.add(resultId);
+				void this.sendRelease(resultId, record.snapshot.runtimeGeneration);
 				continue;
 			}
 			this.results.set(resultId, {
@@ -854,45 +846,9 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 				createdAt: Date.now(),
 				references: 0,
 				released: false,
-				releaseSent: false,
 				inFlight: false,
 			});
 		}
-	}
-
-	/**
-	 * Releases a result the service refused to keep. Sending is fire-and-forget with an explicit
-	 * rejection handler, and the id is remembered so a repeated notification does not send again.
-	 */
-	private discardResult(record: INyalaExecutionRecord, resultId: string): void {
-		if (this.discarded.has(resultId)) {
-			return;
-		}
-		this.discarded.add(resultId);
-		const generation = record.snapshot.runtimeGeneration;
-		if (generation !== this.connectionService.runtimeState.generation) {
-			this.logService.trace(`Nyala: refused result ${resultId} dropped locally; its runtime generation is gone`);
-			return;
-		}
-		this.pendingReleases++;
-		void this.bridge.call(NyalaRuntimeCommand.ResultRelease, { resultId }).then(answer => {
-			if (answer.ok) {
-				return;
-			}
-			if (answer.answered === true || answer.sent === false) {
-				// A refused handle is not held by the runtime; one that never left the bridge was
-				// never created there either.
-				this.logService.trace(`Nyala: refused result ${resultId} release ended as ${answer.error.data.kind}; nothing is held`);
-				return;
-			}
-			this.unconfirmedReleases++;
-			this.logService.trace(`Nyala: refused result ${resultId} release could not be confirmed; its quota stays occupied`);
-		}).catch(error => {
-			this.unconfirmedReleases++;
-			this.logService.trace(`Nyala: refused result ${resultId} release was not delivered: ${error instanceof Error ? error.message : String(error)}`);
-		}).finally(() => {
-			this.releaseSettled();
-		});
 	}
 
 	/**
@@ -906,8 +862,8 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 		const candidates = [...this.results.values()]
 			.filter(entry => !entry.released && entry.references === 0 && this.isFinished(entry.executionId))
 			.sort((a, b) => a.createdAt - b.createdAt);
-		if (candidates.length > 0) {
-			await Promise.allSettled(candidates.map(entry => this.releaseResult(entry, 'evicted')));
+		for (const entry of candidates) {
+			this.releaseResult(entry, 'evicted');
 		}
 		// A release that is still in flight may yet free a slot; wait for it instead of refusing a
 		// run that the runtime would accept. An unconfirmed release is different: nothing proves the
@@ -927,55 +883,38 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 		return !!record && isTerminalState(record.state);
 	}
 
-	/**
-	 * Releases one handle. The local entry goes away immediately, but the quota only comes back when
-	 * the runtime confirmed it: a rejected call, a lost runtime or an answer that cannot be trusted
-	 * keeps its slot in `unconfirmedReleases`. The send itself is at most once — a retry could
-	 * release a handle id the runtime has since reused.
-	 */
-	private releaseResult(entry: IResultEntry, reason: 'last-lease' | 'evicted' | 'explicit'): Promise<void> {
+	private releaseResult(entry: IResultEntry, reason: 'last-lease' | 'evicted' | 'explicit'): void {
 		if (entry.released) {
-			return Promise.resolve();
+			return;
 		}
-		entry.released = true;
-		this.results.delete(entry.resultId);
-		this.pruneExecution(this.byExecution.get(entry.executionId));
-		if (entry.releaseSent) {
-			return Promise.resolve();
+		this.forgetResult(entry);
+		void this.sendRelease(entry.resultId, entry.runtimeGeneration, reason);
+	}
+
+	/** Both evicted and refused handles count against quota until the original runtime confirms release. */
+	private async sendRelease(resultId: string, generation: number, reason = 'refused'): Promise<void> {
+		if (generation !== this.connectionService.runtimeState.generation) {
+			return;
 		}
-		entry.releaseSent = true;
-		// A handle from a dead generation addresses nothing the current runtime knows. Its quota
-		// died with that process, so it is free here; nothing is sent and nothing stays occupied.
-		if (entry.runtimeGeneration !== this.connectionService.runtimeState.generation) {
-			this.logService.trace(`Nyala: result ${entry.resultId} dropped locally (${reason}); its runtime generation is gone`);
-			return Promise.resolve();
-		}
-		this.pendingReleases++;
-		return this.bridge.call(NyalaRuntimeCommand.ResultRelease, { resultId: entry.resultId }).then(answer => {
-			if (!answer.ok) {
-				if (answer.answered === true) {
-					// The runtime itself refused: it does not hold the handle, so the slot is free.
-					this.logService.trace(`Nyala: result ${entry.resultId} release refused as ${answer.error.data.kind} (${reason}); nothing is held`);
-					return;
-				}
-				this.unconfirmedReleases++;
-				this.logService.trace(`Nyala: result ${entry.resultId} release ended as ${answer.error.data.kind} (${reason}); its quota stays occupied`);
+		const releases = this.releases;
+		releases.pending++;
+		try {
+			const answer = await this.bridge.call<INyalaResultReleaseResult>(NyalaRuntimeCommand.ResultRelease, { resultId });
+			// An explicit refusal or either boolean answer proves this handle is not held.
+			if (answer.runtimeGeneration === generation && (answer.ok ? typeof answer.result?.released === 'boolean' : answer.answered === true)) {
 				return;
 			}
-			const released = (answer.result as { released?: unknown } | undefined)?.released;
-			if (released === true || released === false) {
-				// `true`: the runtime freed it. `false`: it did not hold it any more. Either way the
-				// slot is provably free.
-				return;
+			releases.unconfirmed++;
+			this.logService.trace(`Nyala: result ${resultId} release was not confirmed (${reason})`);
+		} catch {
+			releases.unconfirmed++;
+			this.logService.trace(`Nyala: result ${resultId} release was not delivered (${reason})`);
+		} finally {
+			releases.pending--;
+			if (this.releases === releases && releases.pending === 0) {
+				this.wakeReleaseWaiters();
 			}
-			this.unconfirmedReleases++;
-			this.logService.trace(`Nyala: result ${entry.resultId} release answer could not be trusted (${reason}); its quota stays occupied`);
-		}).catch(error => {
-			this.unconfirmedReleases++;
-			this.logService.trace(`Nyala: result ${entry.resultId} release was not delivered (${reason}): ${error instanceof Error ? error.message : String(error)}`);
-		}).finally(() => {
-			this.releaseSettled();
-		});
+		}
 	}
 
 	private forgetResult(entry: IResultEntry): void {

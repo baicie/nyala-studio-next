@@ -29,7 +29,7 @@
 请求：
 
 ```json
-{"jsonrpc":"2.0","id":"rq_001","method":"runtime.hello","params":{"protocolMajor":1,"protocolMinor":0,"clientBuild":"0.0.1-dev.0","supportedFeatures":["sqlite"]}}
+{"jsonrpc":"2.0","id":"rq_001","method":"runtime.hello","params":{"protocolMajor":1,"protocolMinor":0,"clientBuild":"1.0.0-rc.1","supportedFeatures":["sqlite"]}}
 ```
 
 成功响应：

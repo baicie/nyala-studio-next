@@ -169,7 +169,7 @@ impl Sessions {
 			));
 		}
 
-		let database = Database::open(target.path, target.read_only)?;
+		let mut database = Database::open(target.path, target.read_only)?;
 		if self.transactions_enabled && target.read_only {
 			database.enable_transactions()?;
 		}

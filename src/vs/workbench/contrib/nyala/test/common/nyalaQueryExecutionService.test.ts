@@ -726,6 +726,30 @@ suite('Nyala query execution service', () => {
 		}, { calibrations: 1, state: 'completed', sequence: 6 });
 	});
 
+	test('a late calibration cannot unlock a new run that reused the execution id', async () => {
+		await running();
+		bridge.queryChanges.fire(stateEvent('ex_1', 'streaming', 6));
+		const stale = bridge.pending(NyalaRuntimeCommand.QueryGetState)[0];
+		connections.setRuntime({ generation: 2, status: 'ready' });
+		const row = connected('p_b', 's_b');
+		connections.rows = [{ ...row, handle: { ...row.handle!, runtimeGeneration: 2 } }];
+		const context = contextService.create('q_2');
+		assert.strictEqual((await contextService.bind(context, 'p_b')).ok, true);
+		const { promise, request } = await start('q_2');
+		request.answer.complete({ ok: true, runtimeGeneration: 2, result: { executionId: 'ex_1', state: 'queued', sequence: 1 } });
+		assert.strictEqual((await promise).ok, true);
+		bridge.queryChanges.fire(stateEvent('ex_1', 'running', 5, { runtimeGeneration: 2 }));
+		stale.answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'completed', sequence: 6 } });
+		await bridge.flush();
+		bridge.queryChanges.fire(stateEvent('ex_1', 'running', 6, { runtimeGeneration: 2 }));
+		await bridge.flush();
+		const pending = bridge.pending(NyalaRuntimeCommand.QueryGetState).filter(request => request !== stale);
+		assert.strictEqual(pending.length, 1);
+		pending[0].answer.complete({ ok: true, runtimeGeneration: 2, result: { executionId: 'ex_1', state: 'running', sequence: 6 } });
+		await bridge.flush();
+		assert.strictEqual(service.getExecution('q_2')?.sequence, 6);
+	});
+
 	test('a terminal run ignores every later notification', async () => {
 		await running();
 		bridge.queryChanges.fire(stateEvent('ex_1', 'completed', 3));
@@ -1295,6 +1319,125 @@ suite('Nyala query execution service', () => {
 		await bridge.flush();
 
 		await assert.rejects(() => service.fetchPage(lease, null, 10), /no longer available/);
+	});
+
+	//#endregion
+
+	//#region Runtime generation boundaries
+
+	test('disposing the service while waiting for result quota prevents dispatch', async () => {
+		await boundTab('q_1');
+		const attempt = service.execute('q_1', 'SELECT 1;', 'statement');
+		service.dispose();
+		await bridge.flush();
+		assert.strictEqual(bridge.pending(NyalaRuntimeCommand.QueryExecute).length, 0);
+		assert.strictEqual((await attempt).ok, false);
+	});
+
+	test('disposing the service before an execute reply prevents adopting it', async () => {
+		await boundTab('q_1');
+		const { promise, request } = await start('q_1');
+		service.dispose();
+		request.answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'queued', sequence: 1 } });
+		assert.strictEqual((await promise).ok, false);
+		assert.strictEqual(service.executionRecordCount, 0);
+	});
+
+	test('a cancel receipt from another generation cannot report cancellation', async () => {
+		await running();
+		const pending = service.cancel('ex_1');
+		bridge.pending(NyalaRuntimeCommand.QueryCancel)[0].answer.complete({ ok: true, runtimeGeneration: 2, result: { accepted: true, state: 'cancelled' } });
+		await pending;
+		assert.strictEqual(service.getExecution('q_1')?.state, 'unknown');
+		assert.strictEqual(bridge.pending(NyalaRuntimeCommand.QueryGetState).length, 0);
+	});
+
+	test('a late execute reply for a closed tab cannot adopt an id from a retired runtime', async () => {
+		await boundTab('q_1');
+		const late = await start('q_1');
+		contextService.release('q_1');
+		connections.setRuntime({ generation: 2, status: 'ready' });
+		late.request.answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'queued', sequence: 1 } });
+		assert.strictEqual((await late.promise).ok, false);
+		assert.strictEqual(service.executionRecordCount, 0);
+		assert.strictEqual(bridge.pending(NyalaRuntimeCommand.QueryCancel).length, 0);
+	});
+
+	test('a restart drops an abandoned lease and its execution together', async () => {
+		await finishedWithResults(['rs_1']);
+		const lease = service.acquireResult('ex_1', 'rs_1')!;
+		contextService.release('q_1');
+		assert.strictEqual(service.executionRecordCount, 1);
+		connections.setRuntime({ generation: 2, status: 'ready' });
+		lease.dispose();
+		assert.strictEqual(service.executionRecordCount, 0);
+		assert.strictEqual(service.resultHandleCount, 0);
+		assert.strictEqual(bridge.pending(NyalaRuntimeCommand.ResultRelease).length, 0);
+	});
+
+	test('restart frees pending quota even if old releases fail during the next run', async () => {
+		await finishedWithResults(['rs_1', 'rs_2', 'rs_3', 'rs_4']);
+		service.releaseResults('ex_1');
+		const retired = bridge.pending(NyalaRuntimeCommand.ResultRelease);
+		assert.strictEqual(retired.length, 4);
+		connections.setRuntime({ generation: 2, status: 'ready' });
+		assert.strictEqual(service.pendingReleaseCount, 0);
+		const row = connected('p_b', 's_b');
+		connections.rows = [{ ...row, handle: { ...row.handle!, runtimeGeneration: 2 } }];
+		const context = contextService.create('q_2');
+		assert.strictEqual((await contextService.bind(context, 'p_b')).ok, true);
+		const { promise, request } = await start('q_2');
+		request.answer.complete({ ok: true, runtimeGeneration: 2, result: { executionId: 'ex_2', state: 'queued', sequence: 1 } });
+		assert.strictEqual((await promise).ok, true);
+		bridge.queryChanges.fire(stateEvent('ex_2', 'completed', 2, { runtimeGeneration: 2, resultIds: ['rs_5'] }));
+		service.releaseResults('ex_2');
+		for (const release of retired) {
+			if (release.params.resultId === 'rs_2') {
+				release.answer.error(new Error('ipc closed'));
+			} else {
+				release.answer.complete(failure('RUNTIME_LOST', { sent: true, answered: false }));
+			}
+		}
+		await bridge.flush();
+		assert.strictEqual(service.pendingReleaseCount, 1);
+		assert.strictEqual(service.unconfirmedReleaseCount, 0);
+		bridge.pending(NyalaRuntimeCommand.ResultRelease).at(-1)!.answer.complete({ ok: true, runtimeGeneration: 2, result: { released: true } });
+		await bridge.flush();
+		assert.strictEqual(service.pendingReleaseCount, 0);
+	});
+
+	test('a retired runtime cannot trigger metadata retrieval on a late cancel reply', async () => {
+		await running();
+		const pending = service.cancel('ex_1');
+		connections.setRuntime({ generation: 2, status: 'ready' });
+		bridge.pending(NyalaRuntimeCommand.QueryCancel)[0].answer.complete({ ok: true, runtimeGeneration: 1, result: { accepted: false, state: 'completed' } });
+		await pending;
+		assert.strictEqual(service.getExecution('q_1')?.state, 'unknown');
+		assert.strictEqual(bridge.pending(NyalaRuntimeCommand.QueryGetState).length, 0);
+	});
+
+	test('an abandoned execution is forgotten even if cancellation loses its reply', async () => {
+		for (const rejected of [true, false]) {
+			await abandonedRunning();
+			const cancel = bridge.pending(NyalaRuntimeCommand.QueryCancel).at(-1)!;
+			if (rejected) {
+				cancel.answer.error(new Error('ipc closed'));
+			} else {
+				cancel.answer.complete(failure('RUNTIME_LOST', { sent: true, answered: false }));
+			}
+			await bridge.flush();
+			assert.strictEqual(service.executionRecordCount, 0);
+		}
+	});
+
+	test('a stopped runtime cannot restore result handles from late cancel metadata', async () => {
+		await terminalWithMetadataCalibration();
+		connections.setRuntime({ generation: 1, status: 'stopped' });
+		bridge.pending(NyalaRuntimeCommand.QueryGetState)[0].answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'completed', sequence: 3, resultIds: ['rs_1'] } });
+		await bridge.flush();
+		assert.strictEqual(service.getExecution('q_1')?.state, 'completed');
+		assert.strictEqual(service.resultHandleCount, 0);
+		assert.strictEqual(service.executionRecordCount, 0);
 	});
 
 	//#endregion

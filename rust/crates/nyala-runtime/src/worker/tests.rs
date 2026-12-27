@@ -362,7 +362,7 @@ fn the_progress_handler_ends_a_running_statement_when_the_stop_flag_is_set() {
 		let stop = job.stop();
 		thread::spawn(move || {
 			thread::sleep(std::time::Duration::from_millis(50));
-			Stop::store(&stop, Stop::Cancelled);
+			Stop::request(&stop, Stop::Cancelled);
 		})
 		.join()
 		.unwrap();
@@ -382,7 +382,7 @@ fn a_cancel_that_arrives_before_the_statement_runs_leaves_no_result() {
 	// `worker_loop` checks the flag right after reporting the prepared job, so a cancel that wins
 	// that race ends the execution without SQLite stepping anything.
 	let (_, _, result) = run_with(&database, FOREVER, "statement", 600_000, 4, |job| {
-		Stop::store(&job.stop, Stop::Cancelled);
+		Stop::request(&job.stop, Stop::Cancelled);
 	});
 	assert_eq!(result.state, State::Cancelled);
 	assert_eq!(result.elapsed_ms, 0);
@@ -399,7 +399,7 @@ fn a_late_cancel_does_not_turn_a_finished_statement_into_a_cancellation() {
 		let job = Job::parse("s_1e1", &params("SELECT 1 AS answer", "statement"), true, 4).unwrap();
 		prepare(&database, &job).expect("the statement compiles");
 		let outcome = run(&database, &job);
-		Stop::store(&job.stop, Stop::Cancelled);
+		Stop::request(&job.stop, Stop::Cancelled);
 		assert_eq!(outcome.state, State::Completed);
 		job.stop()
 	};
@@ -888,7 +888,7 @@ fn a_cancelled_write_reports_an_unknown_commit_state() {
 			let stop = cancelled.stop();
 			thread::spawn(move || {
 				thread::sleep(std::time::Duration::from_millis(50));
-				Stop::store(&stop, Stop::Cancelled);
+				Stop::request(&stop, Stop::Cancelled);
 			});
 		},
 	);
