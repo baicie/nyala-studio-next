@@ -84,7 +84,7 @@ export function describePackage(app: string, commit: string): WindowsBundle {
 	}
 	const manifest = metadata(join(app, 'resources/app/product.json'));
 	const pkg = metadata(join(app, 'resources/app/package.json'));
-	for (const key of ['nameShort', 'nameLong', 'applicationName', 'dataFolderName', 'win32DirName', 'win32MutexName', 'win32AppUserModelId', 'win32x64UserAppId'] as const) {
+	for (const key of ['nameShort', 'nameLong', 'applicationName', 'dataFolderName', 'extensionApiVersion', 'win32DirName', 'win32MutexName', 'win32AppUserModelId', 'win32x64UserAppId'] as const) {
 		assert.equal(manifest[key], product[key], 'Unexpected product field: ' + key);
 	}
 	assert(manifest.target === 'user' && !manifest.win32VersionedUpdate && !manifest.portable && manifest.commit === commit, 'Unexpected build or installation target');

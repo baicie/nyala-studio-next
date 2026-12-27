@@ -2,7 +2,7 @@
 
 ## 2026-12-27 · N-406 同步演练
 
-在 `sync/code-oss-1.151.1` 上直接合入[正式标签 1.151.1](https://github.com/microsoft/vscode/releases/tag/1.151.1)，[上游发布说明](https://code.visualstudio.com/updates/v1_151)标注了安全更新。双亲合并提交 `8eb68482bdb7f0b2d4f463091d3969deb2c06bc2` 保留了上游历史。演练不更新产品主线。后续如通过 PR 合入，必须选 Create a merge commit。
+在 `sync/code-oss-1.151.1` 上直接合入[正式标签 1.151.1](https://github.com/microsoft/vscode/releases/tag/1.151.1)，[上游发布说明](https://code.visualstudio.com/updates/v1_151)标注了安全更新。双亲合并提交 `8eb68482bdb7f0b2d4f463091d3969deb2c06bc2` 保留了上游历史。同步 PR 使用 Create a merge commit，合并后重新核验标签祖先和主线安装包。
 
 | 核对项 | 同步前 | 同步后 |
 |---|---|---|
