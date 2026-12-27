@@ -73,7 +73,7 @@ export function installWindows(open: boolean, evidence?: string): void {
 	verifyInstalled(app, expected);
 	console.log('PASS  Installed Windows x64 product, runtime and Workbench match', commit);
 	run(process.execPath, ['--experimental-strip-types', 'scripts/nyala/smoke-sqlite.ts', '--app', app,
-		...(evidence ? ['--evidence', evidence, '--transactions', '--history', '--large-catalog', '--running-close'] : [])]);
+		...(evidence ? ['--evidence', evidence, '--transactions', '--history', '--large-catalog', '--running-close', '--assistant'] : [])]);
 	verifyInstalled(app, expected);
 	if (open) {
 		const child = spawn(join(app, 'Nyala Studio.exe'), [], { cwd: app, stdio: 'ignore', detached: true });
@@ -82,9 +82,11 @@ export function installWindows(open: boolean, evidence?: string): void {
 }
 
 function main(): void {
-	const { values } = parseArgs({ options: {
-		'build-only': { type: 'boolean' }, 'install-only': { type: 'boolean' }, 'no-open': { type: 'boolean' }, help: { type: 'boolean' }
-	} });
+	const { values } = parseArgs({
+		options: {
+			'build-only': { type: 'boolean' }, 'install-only': { type: 'boolean' }, 'no-open': { type: 'boolean' }, help: { type: 'boolean' }
+		}
+	});
 	if (values.help) {
 		console.log('Usage: node --experimental-strip-types scripts/nyala/install-windows.ts [--build-only | --install-only] [--no-open]');
 		return;

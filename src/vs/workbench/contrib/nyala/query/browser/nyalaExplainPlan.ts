@@ -5,6 +5,17 @@
 
 import { $, append, clearNode } from '../../../../../base/browser/dom.js';
 import { localize } from '../../../../../nls.js';
+import { planBadge } from '../common/nyalaPlanAnalysis.js';
+
+const maxOperators = 1000;
+
+function renderOperator(summary: HTMLElement, position: number, title: string, value: Record<string, unknown>): void {
+	append(summary, $('strong')).textContent = 'P' + position + ' · ' + title;
+	const badge = planBadge(value);
+	if (badge) {
+		append(summary, $('strong.nyala-plan-estimate')).textContent = badge;
+	}
+}
 
 function isNode(value: unknown): value is Record<string, unknown> {
 	return !!value && typeof value === 'object' && !Array.isArray(value);
@@ -13,7 +24,7 @@ function isNode(value: unknown): value is Record<string, unknown> {
 // MySQL JSON v1 names operators by property key. Arrays (e.g. nested_loop) contain
 // ordered operands, while scalar arrays (e.g. used_columns) describe one operation.
 function renderMySQLPlan(container: HTMLElement, root: unknown): boolean {
-	let operators = 1000;
+	let operators = maxOperators;
 	let properties = 4000;
 	const render = (parent: HTMLElement, key: string, value: unknown, depth: number): boolean => {
 		if (!isNode(value) || --operators < 0 || depth > 64) {
@@ -23,7 +34,7 @@ function renderMySQLPlan(container: HTMLElement, root: unknown): boolean {
 		node.toggleAttribute('open', depth < 4 && key !== 'cost_info');
 		const summary = append(node, $('summary'));
 		const title = [key, value.table_name, value.access_type, value.key].filter(part => typeof part === 'string');
-		append(summary, $('strong')).textContent = title.join(' · ');
+		renderOperator(summary, maxOperators - operators, title.join(' · '), value);
 
 		const estimates: string[] = [];
 		const cost = isNode(value.cost_info) ? value.cost_info.query_cost ?? value.cost_info.prefix_cost : undefined;
@@ -66,7 +77,7 @@ function renderMySQLPlan(container: HTMLElement, root: unknown): boolean {
 /** Render static estimates only. Names and expressions are untrusted database text. */
 export function renderExplainPlan(container: HTMLElement, json: string): void {
 	clearNode(container);
-	let budget = 1000;
+	let budget = maxOperators;
 	const addNode = (parent: HTMLElement, value: unknown, depth: number): boolean => {
 		if (!isNode(value) || --budget < 0 || depth > 64 || typeof value['Node Type'] !== 'string') {
 			return false;
@@ -75,7 +86,7 @@ export function renderExplainPlan(container: HTMLElement, json: string): void {
 		node.toggleAttribute('open', depth < 4);
 		const summary = append(node, $('summary'));
 		const name = [value['Node Type'], value['Index Name'], value['Relation Name'], value.Alias !== value['Relation Name'] && value.Alias].filter(part => typeof part === 'string');
-		append(summary, $('strong')).textContent = name.join(' · ');
+		renderOperator(summary, maxOperators - budget, name.join(' · '), value);
 		const startup = value['Startup Cost'];
 		const total = value['Total Cost'];
 		const rows = value['Plan Rows'];
