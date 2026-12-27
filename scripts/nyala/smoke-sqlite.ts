@@ -373,7 +373,7 @@ async function checkLargeCatalog(page: Page, count = 1001): Promise<string> {
 	const tree = page.locator(TREE);
 	const more = tree.locator('.label-name').filter({ hasText: /^Load More/ });
 	const tail = tree.getByRole('treeitem', { name: table(count), exact: true });
-	const loadTail = async () => {
+	const loadTail = async (afterRefresh: boolean) => {
 		// End reveals the actual final rows. Absence from an offscreen DOM is not evidence of paging.
 		for (let loaded = 1000; loaded < count; loaded += 1000) {
 			await tree.press('End');
@@ -381,8 +381,13 @@ async function checkLargeCatalog(page: Page, count = 1001): Promise<string> {
 			const boundary = await connectionRow(page, table(loaded));
 			check(await boundary.getAttribute('aria-posinset') === String(loaded) && !await tail.count(), 'unexpected table boundary at ' + loaded);
 			await more.click();
-			// The tree restores focus on the first new child. Wait for it before pressing End again.
-			await connectionRow(page, table(loaded + 1));
+			// Refresh keeps the selected table. Restoring it can scroll the first new
+			// child out of the virtualized viewport when the last page spans multiple screens.
+			if (afterRefresh && loaded + 1000 >= count) {
+				await tree.getByRole('treeitem', { name: table(count), exact: true, selected: true }).waitFor({ timeout: 30_000 });
+			} else {
+				await connectionRow(page, table(loaded + 1));
+			}
 		}
 		await tree.press('End');
 		await tail.waitFor({ timeout: 10_000 });
@@ -390,9 +395,9 @@ async function checkLargeCatalog(page: Page, count = 1001): Promise<string> {
 		await setExpanded(table(count), true);
 		await connectionRow(page, 'value_' + count);
 	};
-	await loadTail();
+	await loadTail(false);
 	await pickTreeAction(page, table(count), 'Refresh');
-	await loadTail();
+	await loadTail(true);
 	return `Views and Indexes visible, table ${count} expanded before and after Refresh`;
 }
 
@@ -618,7 +623,8 @@ async function stressWorkbench(page: Page, launcher: ChildProcess) {
 	const group = launcher.pid;
 	check(group, 'Missing test process group');
 	const quick = values['stress-quick'];
-	const tables = quick ? 2001 : 10_000;
+	// Include a full final page in both modes so the first and last rows cannot both be visible.
+	const tables = quick ? 3000 : 10_000;
 	const cycles = quick ? 3 : 100;
 	// Both runs exceed the result lease and grid cache limits.
 	const tabs = quick ? 5 : 30;
