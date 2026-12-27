@@ -206,6 +206,9 @@ jobs:
       - uses: ./.github/actions/setup-pnpm
 
       - name: Install locked dependencies
+        # @vscode/ripgrep reads the raw token during postinstall.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           pnpm run preinstall
           pnpm install --frozen-lockfile
