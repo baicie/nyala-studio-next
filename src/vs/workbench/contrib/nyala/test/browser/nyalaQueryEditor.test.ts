@@ -34,6 +34,7 @@ import { INyalaQueryContextService } from '../../query/common/nyalaQueryContext.
 import { NyalaQueryContextService } from '../../query/common/nyalaQueryContextService.js';
 import { NyalaQueryEditorInput } from '../../query/common/nyalaQueryEditorInput.js';
 import { INyalaQueryDocumentService, NyalaQueryDocumentService } from '../../query/common/nyalaQueryDocumentService.js';
+import { INyalaQueryExecutionService } from '../../query/common/nyalaQueryExecutionService.js';
 import { NyalaQueryDrafts } from '../../query/common/nyalaQueryDrafts.js';
 import { NYALA_QUERY_SCHEME, nyalaQueryResource, queryIdOf } from '../../query/common/nyalaQueryResource.js';
 import { INyalaCatalog, INyalaConnectionHandle, INyalaConnectionService, INyalaConnectionState, INyalaRuntimeBridge } from '../../connections/common/nyalaConnectionService.js';
@@ -165,6 +166,10 @@ suite('Nyala query editor', () => {
 		instantiationService = workbenchInstantiationService(undefined, store);
 		instantiationService.stub(INyalaConnectionService, connections);
 		instantiationService.stub(INyalaQueryContextService, contextService);
+		instantiationService.stub(INyalaQueryExecutionService, new class extends mock<INyalaQueryExecutionService>() {
+			override get executions() { return []; }
+			override getExecution() { return undefined; }
+		}());
 		dialogs = instantiationService.invokeFunction(accessor => accessor.get(IFileDialogService));
 		files = instantiationService.invokeFunction(accessor => accessor.get(ITextFileService));
 		// The built-in `sql` language comes from an extension, which this suite does not load;

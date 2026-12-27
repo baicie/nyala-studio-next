@@ -1,5 +1,11 @@
 # Nyala Studio · 项目进度快照
 
+## 2026-12-27 · N-406 主线验收与 P4.2 退出确认
+
+[PR #59](https://github.com/baicie/nyala-studio-next/pull/59) 以合并提交 `0537c002419` 保留 Code OSS 1.151.1 标签祖先。[主线同步专项](https://github.com/baicie/nyala-studio-next/actions/runs/52061251058)和[双平台安装](https://github.com/baicie/nyala-studio-next/actions/runs/52060955587)均通过。Windows x64 37/37，macOS arm64 31/31。本机 SQLite 扩展 40/40，PostgreSQL 和 MySQL 各 25/25。
+
+N-401 至 N-406 已覆盖。本轮补齐[普通查询运行中的退出确认](docs/15-testing-performance.md#p42-运行中查询的退出确认)。Chromium 已覆盖排队、运行、流式读取、取消中、分屏批量关闭、保存取消和执行替换。安装后的长查询按提交单独验收。日常试用反馈、无障碍验收、远端环境验证与正式分发审计仍单列。
+
 ## 2026-12-27 · N-405 主线验收与 N-406 同步演练
 
 [PR #57](https://github.com/baicie/nyala-studio-next/pull/57) 和 [PR #58](https://github.com/baicie/nyala-studio-next/pull/58) 已合入 `nyala/main`。主线 `e9487a0c19e` 的[双平台原生验收](https://github.com/baicie/nyala-studio-next/actions/runs/52040101094)通过。Windows x64 37/37，macOS arm64 31/31。本机安装后 SQLite 扩展 40/40，PostgreSQL 和 MySQL 各 25/25，两个开关各 9/9，三库并行会话 10/10。
