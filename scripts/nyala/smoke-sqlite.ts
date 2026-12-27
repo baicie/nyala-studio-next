@@ -9,7 +9,7 @@
 // through the smoke-only hook. Values are verified in the rendered table,
 // without an extra cursor read or a second execution path.
 //
-// Usage: node --experimental-strip-types scripts/nyala/smoke-sqlite.ts [--app <installation directory>] [--evidence <dir>] [--port <n>] [--show-window] [--transactions] [--history] [--large-grid] [--large-catalog] [--grid-copy]
+// Usage: node --experimental-strip-types scripts/nyala/smoke-sqlite.ts [--app <installation directory>] [--evidence <dir>] [--port <n>] [--show-window] [--transactions] [--history] [--large-grid] [--large-catalog] [--grid-copy] [--running-close]
 // --grid-copy is opt-in on macOS and overwrites the system clipboard.
 
 import { execSync, spawnSync, type ChildProcess } from 'node:child_process';
@@ -26,10 +26,10 @@ const root = resolve(import.meta.dirname, '..', '..');
 const flag = { type: 'boolean' } as const;
 const { values } = parseArgs({ options: {
 	app: { type: 'string' }, port: { type: 'string' }, evidence: { type: 'string' },
-	help: flag, 'show-window': flag, transactions: flag, history: flag, 'large-grid': flag, 'large-catalog': flag, 'grid-copy': flag
+	help: flag, 'show-window': flag, transactions: flag, history: flag, 'large-grid': flag, 'large-catalog': flag, 'grid-copy': flag, 'running-close': flag
 } });
 if (values.help) {
-	console.log('Usage: smoke-sqlite.ts [--app <installation directory>] [--evidence <dir>] [--port <n>] [--show-window] [--transactions] [--history] [--large-grid] [--large-catalog] [--grid-copy]');
+	console.log('Usage: smoke-sqlite.ts [--app <installation directory>] [--evidence <dir>] [--port <n>] [--show-window] [--transactions] [--history] [--large-grid] [--large-catalog] [--grid-copy] [--running-close]');
 	console.log('Use the Windows directory containing Nyala Studio.exe or the macOS .app. Evidence requires a new or empty directory.');
 	console.log('--large-grid and --grid-copy require macOS. --grid-copy overwrites the system clipboard.');
 	process.exit(0);
@@ -44,6 +44,7 @@ const CONNECTIONS_EMPTY = 'No connections yet. Right-click here to add a databas
 const WARNING_MESSAGE = '.notifications-toasts .notification-list-item-message, .monaco-aria-container [role="alert"]';
 const OUTPUT_PICKER = '.part.panel > .title .nyala-output-picker';
 const RUNTIME_OUTPUT = '.output-view .monaco-editor[data-uri="output:nyalaRuntime"]';
+const LONG_READ = 'WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) SELECT count(*) FROM n;';
 
 interface IStepResult {
 	readonly name: string;
@@ -199,11 +200,53 @@ async function checkActivityBar(page: Page): Promise<void> {
 	check(await bar.locator('a.action-label[aria-label^="Accounts"]').isHidden(), 'expected Accounts to be hidden by default');
 }
 
-async function reloadWindow(page: Page): Promise<void> {
+async function reloadWindow(page: Page, confirm?: () => Promise<void>): Promise<void> {
 	await page.evaluate(() => { (globalThis as Record<string, unknown>).nyalaSmokeReloadMarker = true; });
 	await runCommand(page, 'Developer: Reload Window');
+	await confirm?.();
 	await until('the window to reload', async () => !(await page.evaluate(() => (globalThis as Record<string, unknown>).nyalaSmokeReloadMarker)), 60_000);
 	await whenRestored(page);
+}
+
+/** Keep the query file clean so only the running read can veto closing its last tab or reloading. */
+async function checkRunningClose(page: Page, database: string): Promise<string> {
+	const file = join(evidenceDir, 'fixtures', 'copy.sql');
+	const boundTab = () => until('the saved query bound to A', async () =>
+		(await api<ISmokeContext[]>(page, 'contexts')).find(c => c.title.startsWith(basename(file)) && c.connectionName === database && c.canExecute), 15_000);
+	await page.locator('.part.editor .tab .label-name').filter({ hasText: /^copy\.sql$/ }).click();
+	const tab = await boundTab();
+	await replaceEditorText(page, LONG_READ);
+	await page.keyboard.press(`${modifier}+s`);
+	await expectSavedFile(page, file, LONG_READ);
+	await focusEditor(page);
+	await page.keyboard.press(`${modifier}+Enter`);
+	const execution = () => api<ISmokeExecution | undefined>(page, 'execution', [tab.queryId]);
+	const pending = await until('the SQLite read to start', async () => {
+		const current = await execution();
+		return current?.state === 'running' && current.executionId ? current : undefined;
+	}, 8_000);
+
+	const dialog = page.locator('.monaco-dialog-box');
+	const buttons = dialog.locator('.monaco-button');
+	const dismiss = async (action: RegExp, key: 'Escape' | 'Enter') => {
+		await buttons.filter({ hasText: action }).waitFor({ timeout: 8_000 });
+		await buttons.filter({ hasText: /^Keep Running$/ }).waitFor({ timeout: 5_000 });
+		const message = await dialog.innerText();
+		check(!message.includes('WITH RECURSIVE') && !message.includes(database) && !message.includes(basename(file)), 'Close prompt exposed query details');
+		await page.keyboard.press(key);
+		await dialog.waitFor({ state: 'hidden', timeout: 5_000 });
+		const current = await execution();
+		check(current?.state === 'running' && current.requestId === pending.requestId && current.executionId === pending.executionId, 'Dismissal interrupted or replaced the read');
+	};
+	await focusEditor(page);
+	await page.keyboard.press(`${modifier}+w`);
+	await dismiss(/^Stop and Close$/, 'Escape');
+	await runCommand(page, 'Developer: Reload Window');
+	await dismiss(/^Stop and Reload$/, 'Enter');
+	await reloadWindow(page, () => buttons.filter({ hasText: /^Stop and Reload$/ }).click({ timeout: 8_000 }));
+	await boundTab();
+	check(!(await api<ISmokeExecution[]>(page, 'executions')).length, 'Reload replayed a query');
+	return 'Escape kept the tab, Enter kept the same read, explicit reload restored the binding without replay';
 }
 
 function createFixture(name: string, label: string): string {
@@ -652,7 +695,7 @@ async function main(): Promise<void> {
 		}
 
 		await step('B3 cancel a running query and run again', async page => {
-			await replaceEditorText(page, 'WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) SELECT count(*) FROM n;');
+			await replaceEditorText(page, LONG_READ);
 			await page.keyboard.press(`${modifier}+Enter`);
 			await page.getByRole('button', { name: 'Cancel Query', exact: true }).click({ timeout: 8_000 });
 			const stopped = await until('cancellation to settle', async () => {
@@ -923,6 +966,10 @@ async function main(): Promise<void> {
 
 		if (values.history) {
 			await step('N-403 history stays off after reload', verifyHistoryOff);
+		}
+
+		if (values['running-close']) {
+			await step('P4.2 confirm closing a running query and reloading the window', page => checkRunningClose(page, basename(databaseA)));
 		}
 
 		if (values['large-catalog']) {

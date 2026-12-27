@@ -20,7 +20,6 @@ import { DisposableStore, IDisposable } from '../../../../../base/common/lifecyc
 import { URI } from '../../../../../base/common/uri.js';
 import { ITextModel } from '../../../../../editor/common/model.js';
 import { localize } from '../../../../../nls.js';
-import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { EditorInputCapabilities, GroupIdentifier, IRevertOptions, ISaveOptions, IUntypedEditorInput, SaveReason, Verbosity } from '../../../../common/editor.js';
 import { EditorInput, IEditorCloseHandler } from '../../../../common/editor/editorInput.js';
 import { NyalaQueryContext } from './nyalaQueryContext.js';
@@ -54,8 +53,8 @@ export class NyalaQueryEditorInput extends EditorInput {
 	}
 
 	override readonly closeHandler: IEditorCloseHandler = {
-		showConfirm: () => this.isDirty(),
-		confirm: editors => this.dialogs.showSaveConfirm(editors.map(({ editor }) => editor.getName())),
+		showConfirm: () => this.documentService.shouldConfirmClose(this.document),
+		confirm: editors => this.documentService.confirmClose(editors.flatMap(({ editor }) => editor instanceof NyalaQueryEditorInput ? [editor.document] : [])),
 	};
 
 	private readonly documentListeners = this._register(new DisposableStore());
@@ -65,7 +64,6 @@ export class NyalaQueryEditorInput extends EditorInput {
 		readonly queryId: string,
 		label: string | undefined,
 		@INyalaQueryDocumentService private readonly documentService: INyalaQueryDocumentService,
-		@IFileDialogService private readonly dialogs: IFileDialogService,
 	) {
 		super();
 		this.document = documentService.get(queryId, label);
@@ -156,7 +154,9 @@ export class NyalaQueryEditorInput extends EditorInput {
 
 	/** Restores the text the tab had when it was opened (or last marked saved). */
 	override async revert(group: GroupIdentifier, options?: IRevertOptions): Promise<void> {
-		this.document.revert();
+		if (this.isDirty()) {
+			this.document.revert();
+		}
 	}
 
 	override matches(otherInput: EditorInput | IUntypedEditorInput): boolean {

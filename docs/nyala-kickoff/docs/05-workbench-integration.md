@@ -52,7 +52,7 @@ interface QueryEditorState {
 ## 生命周期检查表
 
 - UI `dispose()` 时释放 Event/DOM/ResizeObservers、定时器、Grid 内存；不误杀其他 Tab 的 Query。
-- 查询仍运行时关闭 Editor，按照设置询问取消/后台继续，不默默取消或重定向。
+- 关闭运行中查询的最后一个视图或退出窗口时询问用户。默认保留原视图和执行，不将查询转入后台。见 [ADR 0008](../../adr/0008-n203-query-execution.md)。
 - 同一 Profile 可以创建多个 Session，事务专有 Session 不进入普通连接池。
 - window reload/restart 时 IPC 断开必须将 in-flight 任务标为 `unknown/interrupted` 并尽量释放资源。
 

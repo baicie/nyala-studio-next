@@ -34,6 +34,7 @@ import { INyalaQueryContextService } from '../../query/common/nyalaQueryContext.
 import { NyalaQueryContextService } from '../../query/common/nyalaQueryContextService.js';
 import { NyalaQueryEditorInput } from '../../query/common/nyalaQueryEditorInput.js';
 import { INyalaQueryDocumentService, NyalaQueryDocumentService } from '../../query/common/nyalaQueryDocumentService.js';
+import { INyalaQueryExecutionService } from '../../query/common/nyalaQueryExecutionService.js';
 import { NyalaQueryDrafts } from '../../query/common/nyalaQueryDrafts.js';
 import { NYALA_QUERY_SCHEME, nyalaQueryResource, queryIdOf } from '../../query/common/nyalaQueryResource.js';
 import { INyalaCatalog, INyalaConnectionHandle, INyalaConnectionService, INyalaConnectionState, INyalaRuntimeBridge } from '../../connections/common/nyalaConnectionService.js';
@@ -165,6 +166,10 @@ suite('Nyala query editor', () => {
 		instantiationService = workbenchInstantiationService(undefined, store);
 		instantiationService.stub(INyalaConnectionService, connections);
 		instantiationService.stub(INyalaQueryContextService, contextService);
+		instantiationService.stub(INyalaQueryExecutionService, new class extends mock<INyalaQueryExecutionService>() {
+			override get executions() { return []; }
+			override getExecution() { return undefined; }
+		}());
 		dialogs = instantiationService.invokeFunction(accessor => accessor.get(IFileDialogService));
 		files = instantiationService.invokeFunction(accessor => accessor.get(ITextFileService));
 		// The built-in `sql` language comes from an extension, which this suite does not load;
@@ -1221,13 +1226,29 @@ suite('Nyala query editor', () => {
 		assert.strictEqual(input.capabilities, EditorInputCapabilities.Untitled);
 		input.getModel().setValue('SELECT 1;');
 		assert.strictEqual(handler.showConfirm(), true);
-		for (const choice of [ConfirmResult.SAVE, ConfirmResult.DONT_SAVE, ConfirmResult.CANCEL]) {
+		for (const choice of [ConfirmResult.CANCEL, ConfirmResult.DONT_SAVE]) {
 			dialogs.showSaveConfirm = async names => {
 				assert.deepStrictEqual(names, ['Query 1']);
 				return choice;
 			};
 			assert.strictEqual(await handler.confirm([{ editor: input, groupId: 1 }]), choice);
 		}
+		dialogs.showSaveConfirm = async () => ConfirmResult.SAVE;
+		dialogs.showSaveDialog = async () => undefined;
+		assert.strictEqual(await handler.confirm([{ editor: input, groupId: 1 }]), ConfirmResult.CANCEL);
+		assert.strictEqual(input.isDirty(), true);
+		const target = URI.file('/tmp/on-close.sql');
+		dialogs.showSaveDialog = async () => target;
+		let writes = 0;
+		files.write = async (resource, value) => {
+			assert.strictEqual(resource.toString(), target.toString());
+			assert.strictEqual(value, 'SELECT 1;');
+			writes++;
+			return createFileStat(resource);
+		};
+		assert.strictEqual(await handler.confirm([{ editor: input, groupId: 1 }]), ConfirmResult.DONT_SAVE);
+		assert.strictEqual(writes, 1);
+		assert.strictEqual(handler.showConfirm(), false);
 	});
 
 	test('shutdown prompts once per dirty document and vetoes cancelled, failed or incomplete saves', async () => {

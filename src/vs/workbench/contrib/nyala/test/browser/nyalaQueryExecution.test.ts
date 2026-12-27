@@ -10,7 +10,7 @@
 // run.
 
 import assert from 'assert';
-import { DeferredPromise } from '../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { Event } from '../../../../../base/common/event.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
@@ -22,10 +22,13 @@ import { Selection } from '../../../../../editor/common/core/selection.js';
 import { IEditorOptions as ICodeEditorOptions } from '../../../../../editor/common/config/editorOptions.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
+import { ConfirmResult, IDialogService, IFileDialogService, IPrompt, IPromptResultWithCancel } from '../../../../../platform/dialogs/common/dialogs.js';
+import { TestDialogService } from '../../../../../platform/dialogs/test/common/testDialogService.js';
 import { KeybindingWeight, KeybindingsRegistry } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { INyalaRuntimeCallResult, INyalaRuntimeState, NyalaRuntimeCommand } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeIpc.js';
-import { workbenchInstantiationService, ITestInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
+import { workbenchInstantiationService, ITestInstantiationService, TestBeforeShutdownEvent, TestLifecycleService } from '../../../../test/browser/workbenchTestServices.js';
+import { ILifecycleService, ShutdownReason } from '../../../../services/lifecycle/common/lifecycle.js';
 import { IEditorGroup } from '../../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IVisibleEditorPane } from '../../../../common/editor.js';
@@ -112,6 +115,8 @@ suite('Nyala query execution commands', () => {
 	let executionService: NyalaQueryExecutionService;
 	let instantiationService: ITestInstantiationService;
 	let notifications: string[];
+	let button: number;
+	let prompts: string[];
 
 	setup(() => {
 		bridge = new FakeBridge();
@@ -128,10 +133,20 @@ suite('Nyala query execution commands', () => {
 			override info(message: unknown): void { notifications.push(String(message)); }
 			override warn(message: unknown): void { notifications.push(String(message)); }
 		}());
-		documentService = store.add(instantiationService.createInstance(NyalaQueryDocumentService));
-		instantiationService.stub(INyalaQueryDocumentService, documentService);
+		button = 0;
+		prompts = [];
+		instantiationService.stub(IDialogService, new class extends TestDialogService {
+			override async prompt<T>(prompt: IPrompt<T>): Promise<IPromptResultWithCancel<T>> {
+				const choice = prompt.buttons?.[button];
+				assert.ok(choice);
+				prompts.push(`${prompt.message} ${prompt.detail} ${choice.label}`);
+				return { result: await choice.run({}) };
+			}
+		}());
 		executionService = store.add(new NyalaQueryExecutionService(bridge, contextService, connections, new NullLogService()));
 		instantiationService.stub(INyalaQueryExecutionService, executionService);
+		documentService = store.add(instantiationService.createInstance(NyalaQueryDocumentService));
+		instantiationService.stub(INyalaQueryDocumentService, documentService);
 	});
 
 	function createPane(): { pane: TestNyalaQueryEditorPane; container: HTMLElement } {
@@ -205,12 +220,162 @@ suite('Nyala query execution commands', () => {
 		request!.answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId, state: 'queued', sequence: 1 } });
 	}
 
+	async function shutdown(reason: ShutdownReason): Promise<boolean | undefined> {
+		const lifecycle = instantiationService.invokeFunction(accessor => accessor.get(ILifecycleService));
+		assert.ok(lifecycle instanceof TestLifecycleService);
+		const event = new TestBeforeShutdownEvent();
+		event.reason = reason;
+		lifecycle.fireBeforeShutdown(event);
+		return event.value;
+	}
+
+	test('a clean query is protected even before it gets an execution ID, and consent alone never cancels it', async () => {
+		const { input } = await openTab('q_1', 'SELECT 12345;');
+		input.markSaved();
+		const pending = startCommand(NYALA_EXECUTE_COMMAND_ID);
+		await flushUntilExecuteRequest();
+		const editors = [{ editor: input, groupId: 1 }];
+		assert.strictEqual(input.closeHandler.showConfirm(), true);
+		assert.strictEqual(await input.closeHandler.confirm(editors), ConfirmResult.CANCEL);
+		assert.strictEqual(await shutdown(ShutdownReason.RELOAD), true);
+		assert.match(prompts[0], /Keep Running/);
+		button = 1;
+		assert.strictEqual(await input.closeHandler.confirm(editors), ConfirmResult.DONT_SAVE);
+		assert.strictEqual(await shutdown(ShutdownReason.RELOAD), false);
+		assert.match(prompts[3], /Stop and Reload/);
+		assert.doesNotMatch(prompts.join(' '), /12345|p_a|s_a|q_1|sqlite/);
+		answerExecute();
+		await pending;
+		assert.deepStrictEqual(bridge.requests.map(r => r.command), [NyalaRuntimeCommand.QueryExecute]);
+	});
+
+	test('window confirmation counts active runs once and ignores finished results and other tabs on single close', async () => {
+		const { input: a } = await openTab('q_a', 'SELECT 1;');
+		a.markSaved();
+		const { input: b } = await openTab('q_b', 'SELECT 2;');
+		b.markSaved();
+		for (const tab of [a, b]) {
+			const pending = executionService.execute(tab.queryId, 'SELECT 1;', 'statement');
+			await Promise.resolve();
+			answerExecute(tab.queryId);
+			await pending;
+		}
+		const first = executionService.getExecution(a.queryId)!;
+		const second = executionService.getExecution(b.queryId)!;
+		first.state = 'streaming';
+		second.state = 'cancel_requested';
+		assert.strictEqual(await shutdown(ShutdownReason.QUIT), true);
+		assert.strictEqual(prompts.length, 1);
+		assert.match(prompts[0], /2 SQL queries/);
+		first.state = 'completed';
+		first.resultIds.push('result');
+		assert.strictEqual(a.closeHandler.showConfirm(), false);
+		for (const reason of [ShutdownReason.LOAD, ShutdownReason.CLOSE]) {
+			assert.strictEqual(await shutdown(reason), true);
+		}
+		second.state = 'unknown';
+		assert.strictEqual(await shutdown(ShutdownReason.CLOSE), false);
+		assert.strictEqual(prompts.length, 3);
+	});
+
+	test('cancelling save after exit consent keeps the same running query and asks again on retry', async () => {
+		const { input } = await openTab('q_1', 'SELECT 1;');
+		const pending = startCommand(NYALA_EXECUTE_COMMAND_ID);
+		await flushUntilExecuteRequest();
+		answerExecute();
+		await pending;
+		const record = executionService.getExecution(input.queryId)!;
+		record.state = 'running';
+		button = 1;
+		const dialogs = instantiationService.invokeFunction(accessor => accessor.get(IFileDialogService));
+		dialogs.showSaveConfirm = async () => ConfirmResult.CANCEL;
+		assert.strictEqual(await shutdown(ShutdownReason.CLOSE), true);
+		assert.ok(input.isDirty());
+		button = 0;
+		assert.strictEqual(await shutdown(ShutdownReason.CLOSE), true);
+		assert.strictEqual(prompts.length, 2);
+		assert.strictEqual(executionService.getExecution(input.queryId), record);
+		assert.strictEqual(bridge.requests.length, 1);
+	});
+
+	test('Close All deduplicates splits and only skips the immediate group recheck for an approved run', async () => {
+		const { input } = await openTab('q_1', 'SELECT 1;');
+		const split = store.add(instantiationService.createInstance(NyalaQueryEditorInput, input.queryId, undefined));
+		const pending = startCommand(NYALA_EXECUTE_COMMAND_ID);
+		await flushUntilExecuteRequest();
+		answerExecute();
+		await pending;
+		const other = store.add(instantiationService.createInstance(NyalaQueryEditorInput, 'q_2', undefined));
+		other.getModel().setValue('SELECT 2;');
+		const editors = [input, split, other].map((editor, groupId) => ({ editor, groupId }));
+		const dialogs = instantiationService.invokeFunction(accessor => accessor.get(IFileDialogService));
+		dialogs.showSaveConfirm = async names => {
+			assert.deepStrictEqual(names, [input.getName(), other.getName()]);
+			return ConfirmResult.DONT_SAVE;
+		};
+		button = 1;
+		assert.strictEqual(await input.closeHandler.confirm(editors), ConfirmResult.DONT_SAVE);
+		assert.strictEqual(prompts.length, 1);
+		assert.match(prompts[0], /A SQL query is still running/);
+		await input.revert(0);
+		await other.revert(2);
+		assert.strictEqual(input.closeHandler.showConfirm(), false);
+		assert.strictEqual(input.closeHandler.showConfirm(), true);
+		assert.strictEqual(await input.closeHandler.confirm(editors), ConfirmResult.DONT_SAVE);
+		await timeout(0);
+		assert.strictEqual(input.closeHandler.showConfirm(), true);
+		assert.strictEqual(bridge.requests.length, 1);
+	});
+
+	test('saving an idle tab on close cannot discard a query started during the write', async () => {
+		const { input } = await openTab('q_1', 'SELECT 1;');
+		const dialogs = instantiationService.invokeFunction(accessor => accessor.get(IFileDialogService));
+		dialogs.showSaveConfirm = async () => ConfirmResult.SAVE;
+		documentService.save = async document => {
+			const pending = executionService.execute(input.queryId, 'SELECT 1;', 'statement');
+			await Promise.resolve();
+			answerExecute('during-save');
+			await pending;
+			document.markSaved();
+			return true;
+		};
+		assert.strictEqual(await input.closeHandler.confirm([{ editor: input, groupId: 1 }]), ConfirmResult.CANCEL);
+		assert.strictEqual(input.isDirty(), false);
+		assert.strictEqual(executionService.getExecution(input.queryId)?.executionId, 'during-save');
+		assert.strictEqual(input.closeHandler.showConfirm(), true);
+	});
+
+	test('saving a running query cannot authorize closing a replacement execution', async () => {
+		const { input } = await openTab('q_1', 'SELECT 1;');
+		const run = async (id: string) => {
+			const pending = executionService.execute(input.queryId, 'SELECT 1;', 'statement');
+			await Promise.resolve();
+			answerExecute(id);
+			await pending;
+		};
+		await run('first');
+		button = 1;
+		const dialogs = instantiationService.invokeFunction(accessor => accessor.get(IFileDialogService));
+		dialogs.showSaveConfirm = async () => ConfirmResult.SAVE;
+		documentService.save = async document => {
+			executionService.getExecution(input.queryId)!.state = 'completed';
+			await run('second');
+			document.markSaved();
+			return true;
+		};
+		assert.strictEqual(await input.closeHandler.confirm([{ editor: input, groupId: 1 }]), ConfirmResult.CANCEL);
+		assert.strictEqual(executionService.getExecution(input.queryId)?.executionId, 'second');
+		assert.strictEqual(input.closeHandler.showConfirm(), true);
+	});
+
 	test('transaction commands expose the owner and connection, then distinguish rollback from uncertain commit', async () => {
 		const { input, container } = await openTab('q_transaction', 'SELECT 1;');
 		const badge = container.querySelector<HTMLElement>('.nyala-query-transaction')!;
 		const begin = async () => {
 			const pending = startCommand(NYALA_BEGIN_TRANSACTION_COMMAND_ID);
 			assert.strictEqual(badge.dataset.state, 'beginning');
+			assert.strictEqual(await shutdown(ShutdownReason.QUIT), true);
+			assert.strictEqual(prompts.length, 0);
 			bridge.requests.at(-1)!.answer.complete({ ok: true, runtimeGeneration: 1, result: { transactionId: 'tx_a', state: 'active' } });
 			await pending;
 		};

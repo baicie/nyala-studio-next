@@ -73,7 +73,7 @@ export function installWindows(open: boolean, evidence?: string): void {
 	verifyInstalled(app, expected);
 	console.log('PASS  Installed Windows x64 product, runtime and Workbench match', commit);
 	run(process.execPath, ['--experimental-strip-types', 'scripts/nyala/smoke-sqlite.ts', '--app', app,
-		...(evidence ? ['--evidence', evidence, '--transactions', '--history', '--large-catalog'] : [])]);
+		...(evidence ? ['--evidence', evidence, '--transactions', '--history', '--large-catalog', '--running-close'] : [])]);
 	verifyInstalled(app, expected);
 	if (open) {
 		const child = spawn(join(app, 'Nyala Studio.exe'), [], { cwd: app, stdio: 'ignore', detached: true });
