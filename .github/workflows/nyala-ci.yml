@@ -10,6 +10,14 @@ on:
       - nyala/main
       - 'release/*'
   workflow_dispatch:
+    inputs:
+      suite:
+        description: Additional checks alongside all four baseline jobs
+        type: choice
+        default: full
+        options:
+          - full
+          - sync
 
 permissions:
   contents: read
@@ -176,6 +184,62 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
+  sync-checks:
+    name: Code OSS sync rehearsal
+    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'sync'
+    runs-on: macos-15
+    timeout-minutes: 75
+    env:
+      GOMAXPROCS: '3'
+      CARGO_BUILD_JOBS: '3'
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      PNPM_CONFIG_FROZEN_LOCKFILE: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+
+      - uses: ./.github/actions/setup-pnpm
+
+      - name: Install locked dependencies
+        run: |
+          pnpm run preinstall
+          pnpm install --frozen-lockfile
+
+      - name: Compile client and extensions
+        run: |
+          pnpm run compile
+          cargo build --manifest-path rust/Cargo.toml --locked -p nyala-runtime
+
+      - name: Test extension management and Nyala services
+        env:
+          NYALA_RUNTIME_REQUIRED: '1'
+        run: |
+          pnpm run test-node --runGlob 'vs/platform/extensionManagement/**/*.test.js'
+          pnpm run test-node --runGlob 'vs/{platform/nyalaRuntime/test/node,workbench/contrib/nyala/test/common}/*.test.js'
+
+      - name: Test the Chromium workbench
+        run: |
+          pnpm exec playwright install chromium
+          pnpm run test-browser-no-install --browser chromium --runGlob 'vs/workbench/contrib/nyala/test/{browser,common}/*.test.js'
+
+      - name: Exercise Electron, Webview and runtime recovery
+        run: |
+          # Keep Electron's per-profile IPC socket below Darwin's path limit.
+          root="$(mktemp -d /private/tmp/nyala-sync.XXXXXXXX)"
+          node --experimental-strip-types scripts/nyala/smoke-electron.ts --evidence "$root/desktop" --reloads 2
+          node --experimental-strip-types scripts/nyala/smoke-runtime.ts --evidence "$root/runtime"
+
+      - name: Exercise the web workbench with a disposable workspace
+        run: |
+          pnpm run gulp node
+          pnpm run smoketest --web --browser chromium --headless --skip-stable-build --test-repo "$(mktemp -d)" --fail-zero -g 'Preferences turns off editor line numbers|Settings editor shows a modified indicator'
+          git diff --check
+
   full-tests:
     name: Full test suites (manual)
     # Mirrors the upstream Code OSS Linux test job (`pnpm run test-node`,
@@ -183,7 +247,7 @@ jobs:
     # 1ES pools this fork does not have. It also covers the Nyala workbench bootstrap test, which
     # lives under test/browser and therefore cannot run in the node runner. Manual only: a Chromium
     # download plus the full suites would add well over ten minutes to every PR.
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.suite != 'sync'
     runs-on: ubuntu-latest
     # Measured 2026-10-30: the upstream full node suite did not finish within 45 minutes on a
     # GitHub-hosted 2-core runner (upstream runs it on self-hosted 1ES pools). 120 keeps a single
