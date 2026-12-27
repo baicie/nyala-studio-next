@@ -1,6 +1,6 @@
 # 19 · 详细路线图与阶段出口条件
 
-> 2026-12-26 更新 · [当前试用版](../PROGRESS.md) · [可勾选的 TODO](20-backlog.md#todo) · [验证记录](15-testing-performance.md)
+> 2026-12-27 更新 · [当前试用版](../PROGRESS.md) · [可勾选的 TODO](20-backlog.md#todo) · [验证记录](15-testing-performance.md)
 
 ## 路线摘要
 
@@ -25,6 +25,7 @@
 | P4 · 本机预览 | [N-403 本地查询历史](../../adr/0015-query-history.md) | 支持检索、收藏和删除，默认关闭。仅记录执行信息或脱敏结构，清空后旧查询不再出现 |
 | P4 · 本机预览 | [N-404 安装升级与恢复](../../adr/0016-macos-upgrade-recovery.md) | macOS arm64 分步打包安装、失败回滚、上一版切换、中断恢复与保留数据卸载 |
 | P4 · 安装验证 | [N-405 原生打包](../../adr/0017-native-preview-packaging.md) | Windows x64 和 macOS arm64 分别验证当前构建的安装、启动、查询、退出与卸载 |
+| P4 · 同步演练 | [N-406 Code OSS 1.151.1](../../../nyala/upstream-compatibility.md) | 保留上游祖先，核对冲突、扩展 API、服务来源、安装包和三库回归 |
 | P5 · 可选 | 数据库 AI 与 Codex 接入 | 用一条慢 SQL 核对索引建议，能追溯到表定义和执行计划节点，能拒绝建议或修改草稿 |
 | P6 | 1.0 发布候选 | macOS 和 Windows 均验证签名、安装、升级与回滚。同步 Code OSS 正式版本后复测核心查询流程 |
 

@@ -309,3 +309,16 @@ P0：官方 Code OSS 可启动 Smoke（手工/自动）、TS lint、产品清单
 - 10 万行结果无需 10 万 DOM 行、缓存内存有上限。
 - Query/Transaction 资源按所有权清理，关闭窗口不留 Sidecar 孤儿进程。
 - 只读模式驱动/数据库层测试覆盖；无法确保时在 UI 明确标注限制。
+
+## N-406
+
+从已验证的 `nyala/main` 建立同步分支，记录上游标签、两个父提交、工具链差异、冲突及解决工时。按[同步报告](../../../nyala/upstream-compatibility.md)核对产品身份、外部服务、扩展宿主和 Electron 来源。以下两次手动运行须指向同一提交。
+
+```sh
+gh workflow run nyala-ci.yml --ref sync/code-oss-1.151.1 -f suite=sync
+gh workflow run nyala-native.yml --ref sync/code-oss-1.151.1
+```
+
+1. 基线四项检查覆盖产品与 RPC、类型和全仓规范、Node 以及 Rust。手动选择 `sync` 时追加冻结安装、完整编译、扩展管理、Nyala Node 与 Chromium、Electron/Webview、运行时恢复和 Web 工作台设置交互。自动触发条件和默认手动 `full` 套件不变。
+2. Windows x64 与 macOS arm64 都要核验安装、真实查询、退出和隔离卸载。核对下载摘要、安装收据与实际应用的提交和 API 版本。不得从编译成功推定安装成功。
+3. 本机复查已安装应用及上一版备份，覆盖 SQLite 大目录、大结果和复制，PostgreSQL 与 MySQL 真库、连接器开关、事务与查询历史。清理临时实例，按提交归档结果和未运行项。演练不做正式签名、公证或旧版兼容。

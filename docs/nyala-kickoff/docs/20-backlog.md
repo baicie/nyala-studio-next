@@ -59,7 +59,7 @@
 - [x] **N-403 本地查询历史。** 验证检索、收藏、删除、隐私设置、关闭与清空。
 - [x] **N-404 macOS arm64 本机升级。** [操作与恢复](../../adr/0016-macos-upgrade-recovery.md)覆盖分步打包、失败回滚、中断恢复和保留数据卸载。
 - [x] **[N-405 原生打包](../../adr/0017-native-preview-packaging.md)** 提供 Windows x64 用户安装器与双平台安装、启动、查询、退出和卸载验证流程。按[每次构建结果](../PROGRESS.md)验收。正式签名和公证暂缓。
-- [ ] **N-406** 按正式标签演练 Code OSS 同步，记录冲突和当前构建的回归结果。无需适配旧预览版。
+- [x] **[N-406 同步演练](../../../nyala/upstream-compatibility.md)** 合入 Code OSS 1.151.1 正式标签，保留上游祖先，登记冲突。当前构建按[同步矩阵](15-testing-performance.md#n-406)和分提交报告验收。
 - [ ] **P5 可选** 用真实慢 SQL 复查索引建议的依据。由 Codex 调用 Nyala 的本地 MCP 工具，验证越权请求被拒绝，生成草稿不执行。
 - [ ] **P6** 完成 macOS、Windows 安装升级回滚、上游同步回归、安全与许可审查、签名和发行文档。此项不依赖 P5。
 
@@ -141,7 +141,7 @@
 | N-405 | P1 | N-404 | Windows/macOS native packaging | [Windows x64 与 macOS arm64 原生构建](../../adr/0017-native-preview-packaging.md)以当前提交两项安装任务及产物核验为准 |
 | N-406 | P1 | N-405 | Upstream bump rehearsal | 记录上游标签、冲突、工时和当前构建回归结果 |
 
-> 2026-12-16 已在 `sync/code-oss-1.151.0` 从 1.143.0 直接同步并验证 pnpm，见[同步报告](../../../nyala/upstream-compatibility.md)。尚未完成 N-405 的双平台打包，N-406 保持开放。
+> 2026-12-16 已在 `sync/code-oss-1.151.0` 从 1.143.0 直接同步并验证 pnpm，见[同步报告](../../../nyala/upstream-compatibility.md)。N-405 已在[主线 e9487a0c19e](https://github.com/baicie/nyala-studio-next/actions/runs/52040101094)完成双平台打包验证。N-406 在独立同步分支演练，合入主线须另走受审 PR。
 
 ## 延迟/实验（明确不纳入 MVP）
 

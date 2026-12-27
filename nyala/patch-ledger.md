@@ -1,7 +1,25 @@
 # Nyala P0 Patch Ledger
 
-2026-12-17 更新。同步分支基线为 Code OSS `1.151.0`（`b0a88f1ae0e77a6c2f8c67a67ff4f514ab307a97`），
-直接来自 `1.143.0`（`2d0b7506a36c1d6db9a466440131a8e01eab2289`）。详见[同步报告](upstream-compatibility.md)。
+2026-12-27 更新。同步演练从 Code OSS `1.151.0`（`b0a88f1ae0e77a6c2f8c67a67ff4f514ab307a97`）到 `1.151.1`（`5333c1dd678257d8b3d71cbd683e0923ad2d3d0d`）。见[冲突和回归记录](upstream-compatibility.md)。
+
+## N-406 补丁复核
+
+`patchCount` 为 **130**。从 N-405 的首父树重新统计，两个标签间没有新增产品补丁路径。已跟踪的上游文件修改 75 个，含空白和上游测试。新增产品源文件 50 个（Workbench 42、运行时适配 8），另计 Windows 安装定义 1 个、两个连接器实际加载的清单和本地化清单共 4 个。排除自有测试、README、合同、Rust 工作区、脚本、文档和 Nyala 自有 CI。上次同步的 89 是当时树的数字。
+
+```sh
+git diff --no-renames --name-status 1.151.1 HEAD | awk '
+  $1=="M" {m++}
+  $1=="A" && $2~/^src\/vs\/(workbench\/contrib\/nyala|platform\/nyalaRuntime)\// && $2!~/\/test\// && $2~/\.(ts|css)$/ {s++}
+  $1=="A" && $2~/^build\// {b++}
+  $1=="A" && $2~/^extensions\/nyala-[^\/]+\/package(\.nls)?\.json$/ {e++}
+  END {print m, s, b+0, e+0, m+s+b+e}'
+```
+
+- `package.json` 和 `extensions/copilot/package.json` 继续保留开发版产品身份，复查安装、编译和禁用聊天的启动日志。上游允许完全独立配置产品身份时再移除此差异。
+- `product.json` 与 `src/vs/platform/product/common/product.ts` 保留独立 Extension API 版本，跟随正式标签。用产品校验、扩展管理测试和 Webview 激活验证。移除条件沿用 ADR 0003。
+- `build/win32/nyala-studio.iss` 和两个连接器的运行清单随 N-405 基线纳入统计。前者由 Windows 用户安装及保留数据卸载验证，后者由连接器启停及三库测试验证。对应功能撤销后同步移除。
+
+## 早期交付记录
 
 此 ledger 只登记产品差异；SQL Runtime 已有 `rust/` 下的 stdio 分帧、hello/health（N-101/N-102）、SQLite Profile/Session（N-104，PR #33，`195475b84b3`）、metadata、查询执行 + 结果句柄与只读强制（N-105/N-106/N-109），均不改上游文件；N-110 的 TS/Rust 生成声明同样不改上游文件（TS 侧新增 1 个 Nyala 源文件）。N-103 Supervisor 已随 PR #35（`24c3cc7aa23`）合入；P1 的 SQL 正确性加固随 PR #45（`673f8e4c6a0`）合入；P2 的 Runtime Bridge 与 N-201 Connections 随 PR #46（`4532c084134`）合入；PR #49（`563fc665f16`）补上会话所有权、Profile 身份与 `executionRollback` 语义；PR #50（`e6f94e042bc`）交付 N-202 查询编辑器与每查询上下文。Renderer 已能打开只读 SQLite 会话、浏览 schema 并编辑/绑定 SQL 标签页；执行命令与结果网格仍未交付（N-203/N-204）。
 
@@ -19,9 +37,9 @@ N-204 在 `src/vs/workbench/contrib/output/browser/outputView.ts` 增加视图�
 
 2026-12-17 · [ADR 0005](../docs/adr/0005-disabled-chat-runtime-egress.md) 补充修复。试用分支在 `src/vs/workbench/contrib/chat/browser/chat.shared.contribution.ts` 注册 Copilot CLI 插件发现前核对产品是否配置了默认聊天代理。上游能自行跳过不可用的本地宿主后移除这处判断。同步时复跑 SQLite 冒烟中的启动日志检查。
 
-## 计数口径
+## 历史计数口径
 
-`nyala/upstream-base.json` 的 `patchCount` 为 `89`，其中 66 个已跟踪的上游文件发生修改，另有 23
+1.151.0 同步时的 `patchCount` 为 `89`，其中 66 个已跟踪的上游文件发生修改，另有 23
 个 Nyala 源文件新增（15 个在 `src/vs/workbench/contrib/nyala/`，8 个在 `src/vs/platform/nyalaRuntime/`）。与运行或打包有关的 `build/` 输入也计入补丁数；`docs/`、
 `.github/workflows/nyala-ci.yml`、`scripts/nyala/`、`nyala/` 元数据和 Nyala 自有的 `rust/`
 Cargo workspace（不在上游树内，见 [ADR 0002](../docs/adr/0002-rust-runtime-workspace.md)）不计入

@@ -1,5 +1,28 @@
 # Nyala · Code OSS 同步兼容性报告
 
+## 2026-12-27 · N-406 同步演练
+
+在 `sync/code-oss-1.151.1` 上直接合入[正式标签 1.151.1](https://github.com/microsoft/vscode/releases/tag/1.151.1)，[上游发布说明](https://code.visualstudio.com/updates/v1_151)标注了安全更新。双亲合并提交 `8eb68482bdb7f0b2d4f463091d3969deb2c06bc2` 保留了上游历史。演练不更新产品主线。后续如通过 PR 合入，必须选 Create a merge commit。
+
+| 核对项 | 同步前 | 同步后 |
+|---|---|---|
+| Code OSS 与 Extension API | `1.151.0` | `1.151.1` |
+| 上游 SHA | `b0a88f1ae0e77a6c2f8c67a67ff4f514ab307a97` | `5333c1dd678257d8b3d71cbd683e0923ad2d3d0d` |
+| Node / pnpm / Electron | 24.22.3 / 12.26.0 / 43.8.13 | 不变 |
+| Nyala / RPC | 0.0.1-dev.0 / 1.5 | 不变 |
+| 产品差异数 | 130（按 N-405 实际树重算） | 130，见[补丁登记](patch-ledger.md) |
+
+**冲突与语义复核。** 上游共 3 个提交，2 个清单文件。2026-12-27 北京时间 11:17:42 至 11:18:08，合并到冲突暂存用时 26 秒，不含审查、编译与测试。U 类纯上游冲突 0 个，N 类产品冲突 2 个。
+
+- `package.json` 保留 Nyala 名称、作者、版本与脚本，接收上游 `distro` 和 `nativeBuild.msBuildId`（16141353 → 16373930）。锁文件、原生依赖版本和校验和均未变。
+- `extensions/copilot/package.json` 保留本地开发引擎约束 `^0.0.1-dev.0`。不启用 Copilot、Agent Host、遥测、微软更新或 Marketplace。内置扩展名单和摘要无变化，js-debug 仍为独立的 1.151.0。
+- S 类语义复核包括扩展宿主和 Electron 来源。`product.json` 与源码回退值同步到 1.151.1，三个扩展宿主继续按 [ADR 0003](../docs/adr/0003-extension-api-version.md) 报告 API 版本。除该版本外，产品配置与首父一致。
+- **范围限制**　上游提交 `5333c1dd678` 更新了微软构建标识。`build/lib/electron.ts` 在 Nyala 的空 `electronArtifactFeed` 下仍使用公开版 Electron 43.8.13 与既有固定校验和。本次同步不能证明该二进制包含微软构建的 V8 修补，正式分发前须单独核实。
+
+**验收和回退。** PASS，首父 `e9487a0c19e3ca58ba1916604f3b082825d99542` 与正式标签均为合并提交祖先，产品校验通过。按[同步矩阵](../docs/nyala-kickoff/docs/15-testing-performance.md#n-406)核对同一提交的[基线检查](https://github.com/baicie/nyala-studio-next/actions/workflows/nyala-ci.yml?query=branch%3Async%2Fcode-oss-1.151.1)和[双平台安装](https://github.com/baicie/nyala-studio-next/actions/workflows/nyala-native.yml?query=branch%3Async%2Fcode-oss-1.151.1)，本机安装和三库实测另按提交归档。正式签名、公证和旧预览兼容不在本次矩阵内。
+
+首父即回滚点。演练期间可继续使用原主线，安装版用 `scripts/nyala/install-macos.sh --rollback` 切回已核验备份。若将来已合入主线，通过独立 PR 对主线合并提交执行 `git revert -m 1`，不重写主线历史。
+
 ## 2026-12-17 · SQLite 试用分支
 
 在 1.151.0 上，Copilot CLI 插件发现会隐式请求已禁用的 Agent Host。见[补丁记录](patch-ledger.md)和 [ADR 0005](../docs/adr/0005-disabled-chat-runtime-egress.md)。上游版本和同步基线计数不变。PASS，旧安装版的新增日志检查检出 18 条记录，修复后的隐藏开发实例 31/31，未请求宿主。
