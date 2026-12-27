@@ -1,0 +1,172 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.nyala-assistant {
+	box-sizing: border-box;
+	overflow: auto;
+	background: var(--vscode-editor-background);
+	color: var(--vscode-foreground);
+}
+
+.nyala-assistant-body {
+	max-width: 900px;
+	margin: auto;
+	padding: 24px clamp(16px, 4%, 42px) 40px;
+}
+
+.nyala-assistant .actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	margin: 12px 0;
+}
+
+.nyala-assistant h2 {
+	font-weight: 500;
+	font-size: 1.52em;
+	margin: 0 auto 0 0;
+}
+
+.nyala-assistant h3 {
+	font-weight: 600;
+	font-size: 1.05em;
+	margin: 16px 0 10px;
+}
+
+.nyala-assistant .actions h3 {
+	margin: 0 auto 0 0;
+}
+
+.nyala-assistant .dialect {
+	color: var(--vscode-textLink-foreground);
+}
+
+.nyala-assistant p,
+.nyala-assistant .names {
+	line-height: 1.55;
+	overflow-wrap: anywhere;
+	margin: 10px 0;
+}
+
+.nyala-assistant .hint,
+.nyala-assistant .names {
+	color: var(--vscode-descriptionForeground);
+}
+
+.nyala-assistant .status {
+	border-left: 3px solid var(--vscode-focusBorder);
+	padding: 6px 12px;
+	background: var(--vscode-textBlockQuote-background);
+	user-select: text;
+}
+
+.nyala-assistant button,
+.nyala-assistant select,
+.nyala-assistant textarea {
+	font: inherit;
+	border-radius: 4px;
+	box-sizing: border-box;
+	max-width: 100%;
+	padding: 6px 12px;
+}
+
+.nyala-assistant button {
+	cursor: pointer;
+	border: 1px solid var(--vscode-button-border, transparent);
+	background: var(--vscode-button-secondaryBackground);
+	color: var(--vscode-button-secondaryForeground);
+	text-overflow: ellipsis;
+	overflow: hidden;
+	white-space: nowrap;
+}
+
+.nyala-assistant button:hover {
+	background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.nyala-assistant button.primary {
+	background: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+}
+
+.nyala-assistant button.primary:hover {
+	background: var(--vscode-button-hoverBackground);
+}
+
+.nyala-assistant select,
+.nyala-assistant textarea {
+	background: var(--vscode-input-background);
+	border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, transparent));
+	color: var(--vscode-input-foreground);
+}
+
+.nyala-assistant textarea {
+	display: block;
+	width: 100%;
+	resize: vertical;
+	line-height: 1.55;
+}
+
+.nyala-assistant :focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 2px;
+}
+
+.nyala-assistant pre,
+.nyala-assistant .drafts textarea {
+	font-family: var(--monaco-monospace-font);
+	line-height: 1.6;
+	user-select: text;
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+
+.nyala-assistant pre {
+	background: var(--vscode-textCodeBlock-background);
+	padding: 12px;
+	border-radius: 4px;
+	margin: 0;
+}
+
+.nyala-assistant .evidence {
+	max-height: 260px;
+	overflow: auto;
+}
+
+.nyala-assistant .drafts {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
+	gap: 12px;
+}
+
+.nyala-assistant .plan-metrics {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr));
+	gap: 16px;
+	margin: 16px 0;
+}
+
+.nyala-assistant .metric {
+	display: grid;
+	grid-template-columns: 1fr auto;
+	align-items: baseline;
+	gap: 6px;
+}
+
+.nyala-assistant .metric strong {
+	font-size: 1.25em;
+	font-variant-numeric: tabular-nums;
+}
+
+.nyala-assistant .scale {
+	grid-column: 1 / -1;
+	background: var(--vscode-textCodeBlock-background);
+}
+
+.nyala-assistant .scale > div {
+	height: 4px;
+	background: var(--vscode-progressBar-background);
+}

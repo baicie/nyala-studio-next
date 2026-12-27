@@ -9,7 +9,7 @@
 // through the smoke-only hook. Values are verified in the rendered table,
 // without an extra cursor read or a second execution path.
 //
-// Usage: node --experimental-strip-types scripts/nyala/smoke-sqlite.ts [--app <installation directory>] [--evidence <dir>] [--port <n>] [--show-window] [--transactions] [--history] [--large-grid] [--large-catalog] [--grid-copy] [--running-close]
+// Usage: node --experimental-strip-types scripts/nyala/smoke-sqlite.ts [--app <installation directory>] [--evidence <dir>] [--port <n>] [--show-window] [--transactions] [--history] [--large-grid] [--large-catalog] [--grid-copy] [--running-close] [--assistant]
 // --grid-copy is opt-in on macOS and overwrites the system clipboard.
 
 import { execSync, spawnSync, type ChildProcess } from 'node:child_process';
@@ -24,12 +24,14 @@ import { api, check, checkWorkbench, closeWindow, connect, connectionRow, execut
 
 const root = resolve(import.meta.dirname, '..', '..');
 const flag = { type: 'boolean' } as const;
-const { values } = parseArgs({ options: {
-	app: { type: 'string' }, port: { type: 'string' }, evidence: { type: 'string' },
-	help: flag, 'show-window': flag, transactions: flag, history: flag, 'large-grid': flag, 'large-catalog': flag, 'grid-copy': flag, 'running-close': flag
-} });
+const { values } = parseArgs({
+	options: {
+		app: { type: 'string' }, port: { type: 'string' }, evidence: { type: 'string' },
+		help: flag, 'show-window': flag, transactions: flag, history: flag, 'large-grid': flag, 'large-catalog': flag, 'grid-copy': flag, 'running-close': flag, assistant: flag
+	}
+});
 if (values.help) {
-	console.log('Usage: smoke-sqlite.ts [--app <installation directory>] [--evidence <dir>] [--port <n>] [--show-window] [--transactions] [--history] [--large-grid] [--large-catalog] [--grid-copy] [--running-close]');
+	console.log('Usage: smoke-sqlite.ts [--app <installation directory>] [--evidence <dir>] [--port <n>] [--show-window] [--transactions] [--history] [--large-grid] [--large-catalog] [--grid-copy] [--running-close] [--assistant]');
 	console.log('Use the Windows directory containing Nyala Studio.exe or the macOS .app. Evidence requires a new or empty directory.');
 	console.log('--large-grid and --grid-copy require macOS. --grid-copy overwrites the system clipboard.');
 	process.exit(0);
@@ -249,6 +251,72 @@ async function checkRunningClose(page: Page, database: string): Promise<string> 
 	return 'Escape kept the tab, Enter kept the same read, explicit reload restored the binding without replay';
 }
 
+/** Drive only local preview and review. The assistant must never submit its draft. */
+async function checkAssistant(page: Page, database: string): Promise<string> {
+	const queryId = await newQuery(page);
+	await selectConnection(page, database);
+	const contexts = () => api<ISmokeContext[]>(page, 'contexts');
+	const known = new Set((await contexts()).map(context => context.queryId));
+	const requests = async () => (await api<ISmokeExecution[]>(page, 'executions')).map(record => record.requestId).sort().join();
+	const assistant = page.locator('.nyala-assistant:visible');
+	const action = (name: string) => assistant.locator(`[data-action="${name}"]`);
+	const openPlan = async (sql: string, expected: RegExp) => {
+		const previous = await api<ISmokeExecution | undefined>(page, 'execution', [queryId]);
+		await replaceEditorText(page, sql);
+		const execution = await executeAndWait(page, queryId, previous?.requestId, `${modifier}+Enter`);
+		check(execution.sql === sql && execution.profileName === database && execution.state === 'completed', 'SQLite EXPLAIN QUERY PLAN failed');
+		await until('the SQLite plan in the results grid', async () => (await texts(page, '.nyala-results-cell')).some(cell => expected.test(cell)), 10_000);
+		const before = await requests();
+		await page.locator('.part.editor .title .codicon-sparkle:visible').first().click({ timeout: 8_000 });
+		await assistant.waitFor({ timeout: 8_000 });
+		check(await action('task').inputValue() === 'optimize', 'Expected local plan analysis');
+		return before;
+	};
+
+	const baseline = await openPlan('EXPLAIN QUERY PLAN SELECT label FROM source_marker WHERE rowid = 1;', /^SEARCH source_marker/);
+	await action('preview').click();
+	await action('baseline').click({ timeout: 8_000 });
+	check(await requests() === baseline, 'Saving the baseline ran SQL');
+	await action('source').click();
+	await assistant.waitFor({ state: 'hidden', timeout: 8_000 });
+	const before = await openPlan('EXPLAIN QUERY PLAN SELECT label FROM source_marker WHERE label = \'withheld_literal\';', /^SCAN source_marker$/);
+	await action('tables').click();
+	const picker = page.locator('.quick-input-widget');
+	await picker.locator('.quick-input-list .monaco-list-row').filter({ hasText: 'source_marker' }).locator('.monaco-checkbox').click({ timeout: 10_000 });
+	await picker.locator('.quick-input-action .monaco-button').filter({ hasText: /^OK$/ }).click({ timeout: 5_000 });
+	await picker.waitFor({ state: 'hidden', timeout: 5_000 });
+	await assistant.locator('.names').filter({ hasText: 'source_marker' }).waitFor({ timeout: 5_000 });
+
+	const draft = action('draft');
+	const expected = 'CREATE INDEX "idx_source_marker_label" ON "source_marker" ("label");';
+	const preview = async () => {
+		await action('preview').click({ timeout: 8_000 });
+		await until('the proposed index', async () => await draft.isVisible() && (await draft.inputValue()).trim() === expected, 10_000);
+	};
+	await preview();
+	const evidence = await action('evidence').textContent() ?? '';
+	const findings = await action('findings').textContent() ?? '';
+	check(/P1.*SCAN/.test(evidence) && /source_marker/.test(evidence) && /label/.test(evidence), 'Expected the selected table and a numbered scan');
+	check(/P1/.test(findings) && !/withheld_literal/.test(evidence + findings), 'Missing node reference or a leaked SQL literal');
+	check(/Full table scans 0 → 1.*Index accesses 1 → 0/.test(await action('comparison').textContent({ timeout: 5_000 }) ?? ''), 'Expected a scan and index comparison with the pinned plan');
+	await action('comparison').scrollIntoViewIfNeeded();
+	await capture(page, 'assistant-plan.png');
+	await action('discard').click();
+	await until('the rejected draft to clear', async () => !await draft.isVisible() || !await draft.inputValue(), 5_000);
+	check((await contexts()).length === known.size && await requests() === before, 'Rejecting the recommendation opened an editor or ran SQL');
+
+	await preview();
+	const edited = expected.replace('idx_source_marker_label', 'review_marker');
+	await draft.fill(edited);
+	await action('open-draft').click();
+	const opened = await until('a new review tab', async () => (await contexts()).find(context => !known.has(context.queryId)), 10_000);
+	check(!opened.profileId && !opened.connectionName && !opened.canExecute, 'Review tab acquired a database binding');
+	await until('the edited draft in the SQL editor', async () =>
+		(await texts(page, '.part.editor .monaco-editor:visible .view-line')).join('').replaceAll('\u00a0', ' ').includes(edited), 8_000);
+	check(await requests() === before, 'Preview or review ran SQL');
+	return 'SQLite lookup and scan compared, table selected, literal withheld, draft rejected then edited in an unbound tab, no extra execution';
+}
+
 function createFixture(name: string, label: string): string {
 	const path = join(evidenceDir, 'fixtures', name);
 	const db = new DatabaseSync(path);
@@ -403,7 +471,7 @@ async function checkLargeGrid(page: Page, launcher: ChildProcess, query: string,
 			let maxCached = 0;
 			const started = performance.now();
 			const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
-			for (;;) {
+			for (; ;) {
 				await frame();
 				const summary = document.querySelector('.nyala-results-status')?.textContent ?? '';
 				if (performance.now() - started > 150_000 || document.querySelector('.nyala-results-message')) {
@@ -970,6 +1038,10 @@ async function main(): Promise<void> {
 
 		if (values['running-close']) {
 			await step('P4.2 confirm closing a running query and reloading the window', page => checkRunningClose(page, basename(databaseA)));
+		}
+
+		if (values.assistant) {
+			await step('P5 analyze a local SQLite plan and review a draft without executing', page => checkAssistant(page, basename(databaseA)));
 		}
 
 		if (values['large-catalog']) {

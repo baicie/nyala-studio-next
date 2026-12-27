@@ -1,5 +1,11 @@
 # Nyala Studio · 项目进度快照
 
+## 2026-12-27 · P5.1 至 P5.6 SQL 助手
+
+在已连接的查询标签打开 **SQL Assistant**。先在本机分析计划、对比基线或检查当前结果。需要 Codex 时预览证据，明确授权后自行在终端运行复制的命令。回到助手检查答复、引用和风险。可拒绝建议，或编辑后打开未绑定的 SQL 草稿。现有查询不被替换，也不会自动执行。
+
+本轮按调整后的范围一次实现六项，属于 `feat/sql-assistant`。设计与限制见 [ADR 0018](../adr/0018-sql-assistant.md)，[验收矩阵](docs/15-testing-performance.md#p5-sql-助手) 将本地分析、MCP 进程、真实模型、桌面与安装分开验证。实际交付以同一提交的包和独立验收记录为准。P6、正式签名、公证与旧版本兼容均不在本轮。
+
 ## 2026-12-27 · N-406 主线验收与 P4.2 退出确认
 
 [PR #59](https://github.com/baicie/nyala-studio-next/pull/59) 以合并提交 `0537c002419` 保留 Code OSS 1.151.1 标签祖先。[主线同步专项](https://github.com/baicie/nyala-studio-next/actions/runs/52061251058)和[双平台安装](https://github.com/baicie/nyala-studio-next/actions/runs/52060955587)均通过。Windows x64 37/37，macOS arm64 31/31。本机 SQLite 扩展 40/40，PostgreSQL 和 MySQL 各 25/25。

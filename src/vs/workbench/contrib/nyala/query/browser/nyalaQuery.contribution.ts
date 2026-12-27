@@ -48,6 +48,7 @@ import { NYALA_QUERY_LANGUAGE_ID, NYALA_QUERY_SCHEME, nyalaQueryResource, queryI
 import { NyalaQueryEditorPane } from './nyalaQueryEditorPane.js';
 import { NyalaWorkspaceConnections } from './nyalaWorkspaceConnections.js';
 // The execution commands register themselves; this import keeps them in the same contribution.
+import './nyalaAssistant.contribution.js';
 import './nyalaQueryDrafts.contribution.js';
 import './nyalaQueryExecution.contribution.js';
 import './nyalaQueryHistory.contribution.js';
