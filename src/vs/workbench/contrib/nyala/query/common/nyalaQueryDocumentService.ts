@@ -140,8 +140,8 @@ export class NyalaQueryDocumentService extends Disposable implements INyalaQuery
 		}
 		const stop = reason === ShutdownReason.RELOAD ? localize('nyala.query.stopReload', "Stop and Reload")
 			: reason === ShutdownReason.QUIT ? localize('nyala.query.stopQuit', "Stop and Quit")
-			: reason === ShutdownReason.LOAD ? localize('nyala.query.stopSwitch', "Stop and Switch Workspace")
-			: localize('nyala.query.stopClose', "Stop and Close");
+				: reason === ShutdownReason.LOAD ? localize('nyala.query.stopSwitch', "Stop and Switch Workspace")
+					: localize('nyala.query.stopClose', "Stop and Close");
 		const { result } = await this.dialogService.prompt({
 			type: 'warning',
 			custom: true,
