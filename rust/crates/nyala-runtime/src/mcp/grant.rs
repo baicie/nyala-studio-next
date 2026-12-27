@@ -85,7 +85,11 @@ fn valid_request(value: &Value, id: &str) -> bool {
 		} else {
 			value.get("target").is_none()
 		})
-		&& text(&value["question"], 2000, true)
+		&& text(
+			&value["question"],
+			2000,
+			!allowed(&value["task"], &["generate", "schema"]),
+		)
 		&& value["evidence"].as_array().is_some_and(|items| {
 			(1..=64).contains(&items.len())
 				&& items.iter().enumerate().all(|(i, item)| {

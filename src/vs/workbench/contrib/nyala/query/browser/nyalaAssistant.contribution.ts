@@ -101,6 +101,16 @@ class NyalaAssistantPane extends EditorPane {
 		this.controls.add(dom.addDisposableListener(select, 'change', () => change(select.value)));
 	}
 
+	private bindText(input: NyalaAssistantInput, field: 'question' | 'draft', control: HTMLTextAreaElement): void {
+		control.value = input[field] ?? '';
+		this.controls.add(dom.addDisposableListener(control, 'input', () => input.editText(field, control.value)));
+		this.controls.add(input.onDidChangeText(changed => {
+			if (field === changed && control.value !== input[field]) {
+				control.value = input[field] ?? '';
+			}
+		}));
+	}
+
 	private render(input: NyalaAssistantInput): void {
 		this.controls.clear();
 		dom.clearNode(this.root);
@@ -135,9 +145,8 @@ class NyalaAssistantPane extends EditorPane {
 			rows: 2, maxLength: 2000, spellcheck: false,
 			placeholder: localize('nyala.assistant.prompt', "Ask a question. Leave out secrets and sensitive values.")
 		}));
-		question.value = input.question;
 		question.readOnly = !!input.review || input.busy;
-		this.controls.add(dom.addDisposableListener(question, 'input', () => input.question = question.value));
+		this.bindText(input, 'question', question);
 		const actions = append(page, $('.actions'));
 		if (input.busy) {
 			this.button(actions, 'cancel', localize('nyala.assistant.cancel', "Cancel"), () => input.invalidate());
@@ -208,8 +217,7 @@ class NyalaAssistantPane extends EditorPane {
 				append(split, $('pre.original', { 'aria-label': localize('nyala.assistant.original', "Redacted source") }, original.text));
 			}
 			const draft = append(split, $<HTMLTextAreaElement>('textarea', { 'aria-label': localize('nyala.assistant.draft', "Editable SQL draft"), 'data-action': 'draft', rows: 5, spellcheck: false, maxLength: 16384 }));
-			draft.value = input.draft;
-			this.controls.add(dom.addDisposableListener(draft, 'input', () => input.draft = draft.value));
+			this.bindText(input, 'draft', draft);
 			const buttons = append(page, $('.actions'));
 			this.button(buttons, 'open-draft', localize('nyala.assistant.open', "Open Unbound Draft"), () => input.openDraft(), true);
 			this.button(buttons, 'discard', localize('nyala.assistant.discard', "Discard"), () => input.discard());

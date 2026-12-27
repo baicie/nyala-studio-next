@@ -11,7 +11,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
 import { localize } from '../../../../../nls.js';
 import { IEnvironmentService, INativeEnvironmentService } from '../../../../../platform/environment/common/environment.js';
-import { IFileService } from '../../../../../platform/files/common/files.js';
+import { FileOperationResult, IFileService, toFileOperationResult } from '../../../../../platform/files/common/files.js';
 import { assistantCodexCommand, INyalaAssistantRequest, INyalaProposal, parseAssistantProposal } from '../common/nyalaAssistant.js';
 
 /** A private, short-lived exchange outside the project. Only this instance knows its directory. */
@@ -86,12 +86,24 @@ export class NyalaAssistantGrant {
 	}
 
 	private async remove(): Promise<void> {
-		if (this.pending) {
-			// A close during createFile must still remove the grant after the write settles.
-			await this.pending.catch(() => undefined);
-			if (await this.files.exists(this.directory)) {
-				await this.files.del(this.directory, { recursive: true });
+		if (!this.pending) {
+			return;
+		}
+		// A close during createFile must still remove the grant after the write settles.
+		await this.pending.catch(() => undefined);
+		try {
+			await this.files.del(this.directory, { recursive: true });
+		} catch (error) {
+			// Delete validation can report any failed stat as FILE_NOT_FOUND. Confirm absence directly.
+			try {
+				await this.files.stat(this.directory);
+			} catch (statError) {
+				if (toFileOperationResult(statError) === FileOperationResult.FILE_NOT_FOUND) {
+					return;
+				}
+				throw statError;
 			}
+			throw error;
 		}
 	}
 }

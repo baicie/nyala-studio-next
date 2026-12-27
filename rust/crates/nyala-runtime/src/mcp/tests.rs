@@ -200,7 +200,7 @@ fn invalid_bodies_and_unapproved_evidence_are_rejected() {
 }
 
 #[test]
-fn task_contract_accepts_analysis_and_requires_sql_for_generation_and_translation() {
+fn task_contract_enforces_question_and_draft_requirements() {
 	for task in [
 		"generate",
 		"translate",
@@ -214,6 +214,16 @@ fn task_contract_accepts_analysis_and_requires_sql_for_generation_and_translatio
 		value["task"] = json!(task);
 		if task == "translate" {
 			value["target"] = json!("mysql");
+		}
+		let mut blank = value.clone();
+		for question in ["", " \t\n"] {
+			blank["question"] = json!(question);
+			fs::write(&fixture.request, blank.to_string()).unwrap();
+			assert_eq!(
+				Grant::open(fixture.request.clone()).is_none(),
+				matches!(task, "generate" | "schema"),
+				"{task}: {question:?}"
+			);
 		}
 		fs::write(&fixture.request, value.to_string()).unwrap();
 		let mut g = fixture.open();

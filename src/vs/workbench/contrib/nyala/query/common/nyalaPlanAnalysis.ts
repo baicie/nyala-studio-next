@@ -197,14 +197,10 @@ function knownIndex(table: INyalaPlanTable, key: string): boolean {
 	return table.indexes.some(index => index.toLowerCase() === plain || index.toLowerCase() === qualified);
 }
 
-/**
- * Match a narrow subset of the canonical history grammar. Reject joins, functions on keys,
- * disjunctions and ambiguous aliases. A scan alone cannot establish a missing index.
- */
-function indexCandidate(dialect: NyalaSqlDialect, sql: string, table: INyalaPlanTable, scan: IOperation, sorted: boolean): { sql: string; keys: string } | undefined {
-	if (!approved(table.name, dialect) || (table.schema !== undefined && !approved(table.schema, dialect)) || scan.key || scan.alternateKeys || (scan.schema !== undefined && scan.schema !== table.schema)) {
-		return undefined;
-	}
+const reference = /^(?:(?<owner>[a-z_]\w*)\.)?(?<field>[a-z_]\w*)$/i;
+
+/** Only a single, unambiguous FROM can supply a schema omitted by EXPLAIN. */
+function selectSource(dialect: NyalaSqlDialect, sql: string) {
 	const text = historySql(sql, dialect)?.text;
 	if (!text || text !== sql) {
 		return undefined;
@@ -215,24 +211,34 @@ function indexCandidate(dialect: NyalaSqlDialect, sql: string, table: INyalaPlan
 		return undefined;
 	}
 	const projection = words.slice(1, next).join(' ');
-	const reference = /^(?:(?<owner>[a-z_]\w*)\.)?(?<field>[a-z_]\w*)$/i;
 	const fold = (id: string | undefined) => dialect === 'postgresql' ? id?.toLowerCase() : id;
 	const relation = reference.exec(words[++next] ?? '')?.groups;
-	if (!relation || fold(relation.field) !== table.name || (relation.owner && fold(relation.owner) !== table.schema)) {
+	if (!relation) {
 		return undefined;
 	}
 	next++;
-	let owner = table.name;
-	if (next < words.length && !['WHERE', 'ORDER', 'LIMIT'].includes(words[next])) {
+	const clauses = ['WHERE', 'ORDER', 'LIMIT'];
+	let owner = fold(relation.field);
+	if (next < words.length && !clauses.includes(words[next])) {
 		if (words[next] === 'AS') {
 			next++;
 		}
 		const alias = name(fold(words[next++]));
-		if (!alias) {
+		if (!alias || (next < words.length && !clauses.includes(words[next]))) {
 			return undefined;
 		}
 		owner = alias;
 	}
+	return { words, next, projection, fold, owner, table: fold(relation.field), schema: fold(relation.owner) };
+}
+
+/** A scan alone cannot establish a missing index. Reject functions on keys and disjunctions. */
+function indexCandidate(dialect: NyalaSqlDialect, source: NonNullable<ReturnType<typeof selectSource>>, table: INyalaPlanTable, scan: IOperation, sorted: boolean): { sql: string; keys: string } | undefined {
+	if (!approved(table.name, dialect) || (table.schema !== undefined && !approved(table.schema, dialect)) || scan.key || scan.alternateKeys || source.table !== table.name || (source.schema && source.schema !== table.schema)) {
+		return undefined;
+	}
+	const { words, projection, fold, owner } = source;
+	let next = source.next;
 	if (scan.table !== table.name && !(dialect !== 'postgresql' && scan.table === owner)) {
 		return undefined;
 	}
@@ -302,6 +308,18 @@ export function analyzePlan(dialect: NyalaSqlDialect, plan: NyalaPlanInput, reda
 	const scans = operations.filter(op => op.access === 'scan');
 	const indexes = operations.filter(op => op.access === 'index' || op.access === 'indexScan');
 	const sorted = operations.filter(op => op.sort);
+	const source = table && redactedSql ? selectSource(dialect, redactedSql) : undefined;
+	// PostgreSQL resolves unqualified names via search_path. Picking a table does not establish
+	// which schema was scanned. Only infer it from SQL for a single relation in the plan.
+	const singleRelation = operations.filter(op => op.table).length === 1;
+	const matchesSchema = (op: IOperation) => dialect !== 'postgresql' || (
+		!!table?.schema && op.table === table.name &&
+		(!source?.schema || source.schema === table.schema) &&
+		(op.schema !== undefined ? op.schema === table.schema : singleRelation && source?.table === table.name && source.schema === table.schema)
+	);
+	if (dialect === 'postgresql' && table && (!operations.some(matchesSchema) || operations.some(op => op.table === table.name && !matchesSchema(op)))) {
+		limitations.push(localize('nyala.analysis.schema', 'The selected schema could not be confirmed for every matching plan relation. Verify the schema before applying table-specific advice.'));
+	}
 	const id = (op: IOperation) => 'P' + (operations.indexOf(op) + 1);
 	const nodes = operations.map((op, i) => {
 		const parts = ['P' + (i + 1) + (op.parent ? ' ← P' + op.parent : ''), op.operator];
@@ -312,10 +330,15 @@ export function analyzePlan(dialect: NyalaSqlDialect, plan: NyalaPlanInput, reda
 		if (op.sort && dialect === 'mysql') {
 			parts.push('using_filesort');
 		}
-		if (table && op.table === table.name && approved(op.table, dialect)) {
+		if (table && op.table === table.name && matchesSchema(op) && approved(op.table, dialect)) {
 			parts.push(op.table);
 		}
-		if (table && approved(op.key, dialect) && knownIndex(table, op.key)) {
+		// A PostgreSQL bitmap index belongs to the enclosing heap scan.
+		let relation = op;
+		while (relation.parent && !relation.table && !relation.schema && ['Bitmap Index Scan', 'BitmapAnd', 'BitmapOr'].includes(relation.operator)) {
+			relation = operations[relation.parent - 1];
+		}
+		if (table && matchesSchema(relation) && approved(op.key, dialect) && knownIndex(table, op.key)) {
 			parts.push(op.key);
 		}
 		if (op.rows !== undefined) {
@@ -339,7 +362,7 @@ export function analyzePlan(dialect: NyalaSqlDialect, plan: NyalaPlanInput, reda
 		if (scan.alternateKeys) {
 			findings.push(localize('nyala.analysis.alternatives', '{0} lists possible keys. Check statistics and the leading columns of those indexes before considering another index.', id(scan)));
 		}
-		const candidate = table && redactedSql && scans.length === 1 && !indexes.length && indexCandidate(dialect, redactedSql, table, scan, sorted.length > 0);
+		const candidate = table && source && scans.length === 1 && !indexes.length && matchesSchema(scan) && indexCandidate(dialect, source, table, scan, sorted.length > 0);
 		if (candidate && table) {
 			indexSql = candidate.sql;
 			findings.push(localize('nyala.analysis.candidate', '{0} and the approved query shape suggest testing an index on {1} ({2}). Check existing index prefixes, selectivity and write overhead before any change.', id(scan), table.name, candidate.keys));

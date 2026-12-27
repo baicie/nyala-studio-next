@@ -85,6 +85,39 @@ suite('Nyala assistant grants', () => {
 		assert.strictEqual(await files.exists(grants), false);
 	});
 
+	test('revocation succeeds when the grant directory has already been removed', async () => {
+		const { directory } = await issue();
+		await files.del(directory, { recursive: true });
+		await grant.revoke();
+		assert.strictEqual((await files.resolve(grants)).children?.length, 0);
+	});
+
+	test('revocation reports a transient stat failure if the snapshot still exists', async () => {
+		const { snapshot } = await issue();
+		const provider = files.getProvider(Schemas.file);
+		assert.ok(provider);
+		sandbox.stub(provider, 'stat').callThrough().onFirstCall().rejects(new Error('stat unavailable'));
+		await assert.rejects(grant.revoke());
+		assert.ok(await files.exists(snapshot));
+	});
+
+	test('revocation reports a persistent failure to verify removal', async () => {
+		await issue();
+		const provider = files.getProvider(Schemas.file);
+		assert.ok(provider);
+		sandbox.stub(provider, 'stat').rejects(new Error('stat unavailable'));
+		await assert.rejects(grant.revoke(), /stat unavailable/);
+	});
+
+	test('revocation propagates a failed delete while the grant remains on disk', async () => {
+		const { snapshot } = await issue();
+		const provider = files.getProvider(Schemas.file);
+		assert.ok(provider);
+		sandbox.stub(provider, 'delete').rejects(new Error('delete failed'));
+		await assert.rejects(grant.revoke(), /delete failed/);
+		assert.ok(await files.exists(snapshot));
+	});
+
 	test('rejects a different grant ID, invalid citations and changes to the approved bytes', async () => {
 		const { id, response, snapshot, reply } = await issue();
 		for (const change of [{ id: 'different' }, { citations: ['E2'] }]) {

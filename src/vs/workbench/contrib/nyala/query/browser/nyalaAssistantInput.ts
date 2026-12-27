@@ -37,6 +37,8 @@ export class NyalaAssistantInput extends EditorInput {
 
 	private readonly changed = this._register(new Emitter<void>());
 	readonly onDidChange = this.changed.event;
+	private readonly textChanged = this._register(new Emitter<'question' | 'draft'>());
+	readonly onDidChangeText = this.textChanged.event;
 	private operation = new CancellationTokenSource();
 	private grant: NyalaAssistantGrant | undefined;
 	private readonly expiry = this._register(new RunOnceScheduler(() => this.revoke(localize('nyala.assistant.expired', "Authorization expired.")), 0));
@@ -109,6 +111,14 @@ export class NyalaAssistantInput extends EditorInput {
 		this.baseline = undefined;
 		this.target = this.dialect === 'postgresql' ? 'sqlite' : 'postgresql';
 		this.invalidate();
+	}
+
+	/** Update split views without re-rendering or moving the caret in the active pane. */
+	editText(field: 'question' | 'draft', value: string): void {
+		if (this[field] !== value) {
+			this[field] = value;
+			this.textChanged.fire(field);
+		}
 	}
 
 	select(text: string): void {

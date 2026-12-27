@@ -32,11 +32,45 @@ suite('Nyala static plan analysis', () => {
 		assert.strictEqual(planBadge(scan), 'Full scan');
 	});
 
+	test('PostgreSQL withholds names and drafts when the selected schema is unverified or conflicts', () => {
+		const archive = { ...table, schema: 'archive' };
+		for (const [text, node] of [
+			[sql, scan],
+			[sql, { ...scan, Schema: 'public' }],
+			['SELECT id FROM public.orders WHERE status = ?', scan],
+			['SELECT id FROM archive.orders WHERE status = ?', { ...scan, Schema: 'public' }],
+			['SELECT id FROM archive.orders JOIN public.orders AS other ON orders.id = other.id', scan]
+		] as const) {
+			const result = analyzePlan('postgresql', pg(node), text, archive);
+			assert.strictEqual(result.indexSql, undefined, text);
+			assert.match(result.nodes[0], /Seq Scan.*42/);
+			assert.match(result.findings.join(' '), /P1 scans a table/);
+			assert.match(result.limitations.join(' '), /schema/);
+			const indexed = analyzePlan('postgresql', pg({ ...node, 'Node Type': 'Index Scan', 'Index Name': 'by_status' }), text, archive);
+			assert.doesNotMatch([...result.nodes, ...indexed.nodes].join(' '), /orders|by_status/);
+		}
+	});
+
+	test('PostgreSQL accepts a matching schema from the plan or a single qualified source', () => {
+		const archive = { ...table, schema: 'archive' };
+		for (const [text, node] of [
+			[sql, { ...scan, Schema: 'archive' }],
+			['SELECT id FROM archive.orders WHERE status = ?', scan]
+		] as const) {
+			const result = analyzePlan('postgresql', pg(node), text, archive);
+			assert.strictEqual(result.indexSql, 'CREATE INDEX "idx_orders_status" ON "archive"."orders" ("status");');
+			const indexed = analyzePlan('postgresql', pg({ ...node, 'Node Type': 'Index Scan', 'Index Name': 'by_status' }), text, archive);
+			assert.match(indexed.nodes[0], /orders.*by_status/);
+		}
+	});
+
 	test('comparison counts index accesses and reports only static costs across the same engine', () => {
 		const before = analyzePlan('postgresql', pg({ ...scan, 'Total Cost': 56 }), sql);
-		const after = analyzePlan('postgresql', pg({ 'Node Type': 'Bitmap Heap Scan', 'Total Cost': 4, Plans: [{ 'Node Type': 'Bitmap Index Scan', 'Index Name': 'by_status' }] }), sql, table);
+		const bitmap = pg({ 'Node Type': 'Bitmap Heap Scan', 'Relation Name': 'orders', Schema: 'public', 'Total Cost': 4, Plans: [{ 'Node Type': 'Bitmap Index Scan', 'Index Name': 'by_status' }] });
+		const after = analyzePlan('postgresql', bitmap, sql, { ...table, schema: 'public' });
 		assert.strictEqual(after.indexSql, undefined);
 		assert.match(after.nodes[1], /by_status/);
+		assert.doesNotMatch(analyzePlan('postgresql', bitmap, sql, { ...table, schema: 'archive' }).nodes.join(' '), /orders|by_status/);
 		assert.match(comparePlans(before, after).join(' '), /1 → 0.*0 → 1.*estimated cost 56 → 4.*runtime/);
 		assert.doesNotMatch(comparePlans(before, analyzePlan('mysql', mysql({ select_id: 1 }), sql)).join(' '), /→/);
 		assert.doesNotMatch(comparePlans(before, analyzePlan('postgresql', '{}', sql)).join(' '), /→/);
@@ -88,14 +122,15 @@ suite('Nyala static plan analysis', () => {
 	});
 
 	test('rejects ambiguous query shapes, mismatched metadata, primary keys and conflicting names', () => {
+		const plan = pg({ ...scan, Schema: 'public' });
 		for (const text of [undefined, sql + '; SELECT ?', sql + ' OR id = ?', sql + ' ORDER BY created', 'SELECT * FROM orders',
 			'SELECT * FROM orders WHERE id = ?', 'SELECT * FROM orders WHERE absent = ?', 'SELECT * FROM orders WHERE x.status = ?',
 			'SELECT * FROM orders JOIN other ON orders.id = other.id WHERE status = ?', 'SELECT * FROM orders WHERE lower(status) = ?',
 			'SELECT * FROM other.orders WHERE status = ?', 'SELECT * FROM orders WHERE status = \'sensitive\'']) {
-			assert.strictEqual(analyzePlan('postgresql', pg(scan), text, table).indexSql, undefined, text);
+			assert.strictEqual(analyzePlan('postgresql', plan, text, { ...table, schema: 'public' }).indexSql, undefined, text);
 		}
 		for (const metadata of [{ ...table, schema: 'x"; DROP TABLE orders; --' }, { ...table, name: 'other' }, { ...table, indexes: ['idx_orders_status'] }]) {
-			assert.strictEqual(analyzePlan('postgresql', pg(scan), sql, metadata).indexSql, undefined);
+			assert.strictEqual(analyzePlan('postgresql', plan, sql, { schema: 'public', ...metadata }).indexSql, undefined);
 		}
 		assert.strictEqual(analyzePlan('postgresql', pg({ ...scan, Schema: 'another' }), sql, { ...table, schema: 'public' }).indexSql, undefined);
 		assert.strictEqual(analyzePlan('postgresql', pg(scan), sql).indexSql, undefined);
