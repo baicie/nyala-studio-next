@@ -85,6 +85,14 @@ test('Windows package binds the installer and extracted files to this commit', t
 	assert.throws(() => verifyInstalled(f.app, expected));
 });
 
+test('reject a missing or stale Extension API version even when the product version and commit match', t => {
+	const f = fixture(t);
+	for (const extensionApiVersion of [undefined, '0.0.0']) {
+		writeFileSync(f.productFile, JSON.stringify({ ...f.product, extensionApiVersion }));
+		assert.throws(() => describePackage(f.app, commit), /extensionApiVersion/);
+	}
+});
+
 test('reject wrong architecture, DLL, malformed header and missing sidecar', t => {
 	const f = fixture(t);
 	for (const [offset, value] of [[132, 0xaa64], [150, 0x2002], [152, 0x10b], [60, 0xffff], [128, 0]]) {

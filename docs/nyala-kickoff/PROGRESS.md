@@ -1,5 +1,11 @@
 # Nyala Studio · 项目进度快照
 
+## 2026-12-27 · N-405 主线验收与 N-406 同步演练
+
+[PR #57](https://github.com/baicie/nyala-studio-next/pull/57) 和 [PR #58](https://github.com/baicie/nyala-studio-next/pull/58) 已合入 `nyala/main`。主线 `e9487a0c19e` 的[双平台原生验收](https://github.com/baicie/nyala-studio-next/actions/runs/52040101094)通过。Windows x64 37/37，macOS arm64 31/31。本机安装后 SQLite 扩展 40/40，PostgreSQL 和 MySQL 各 25/25，两个开关各 9/9，三库并行会话 10/10。
+
+[N-406](../../nyala/upstream-compatibility.md) 已在同步分支 `99b142c4ca5` 完成 Code OSS 1.151.1 演练。[同步检查](https://github.com/baicie/nyala-studio-next/actions/runs/52052523558)和[双平台安装](https://github.com/baicie/nyala-studio-next/actions/runs/52052519902)均通过。审查时补充了 Windows 包内扩展 API 版本校验。合并后的构建按[同一提交验收](docs/15-testing-performance.md#n-406)，不对旧预览版作兼容承诺。P2 用户体验反馈、日常查询退出确认与正式分发审计保持独立。
+
 ## 2026-12-26 · P4.3 N-405 Windows 与 macOS 原生预览
 
 [打包安装说明](../adr/0017-native-preview-packaging.md) · [测试矩阵](docs/15-testing-performance.md#双平台原生安装) · [分提交验收记录](https://github.com/baicie/nyala-studio-next/actions/workflows/nyala-native.yml)

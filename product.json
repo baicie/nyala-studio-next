@@ -35,7 +35,7 @@
 	"nodejsArtifactFeed": "",
 	"electronArtifactFeed": "",
 	"urlProtocol": "nyala",
-	"extensionApiVersion": "1.151.0",
+	"extensionApiVersion": "1.151.1",
 	"agentsTelemetryAppName": "agents",
 	"builtInExtensions": [
 		{
