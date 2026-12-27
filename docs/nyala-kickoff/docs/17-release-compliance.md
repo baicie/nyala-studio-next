@@ -2,6 +2,10 @@
 
 > 工程实施清单，不构成法律意见；发布前应根据当期产品配置、各许可证/服务条款再审计。
 
+## 本机预览升级
+
+[macOS 安装与恢复](../../adr/0016-macos-upgrade-recovery.md)使用固定产物目录、本地构建记录、应用 CDHash 与运行时 SHA-256，安装时复核签名和产品身份。临时签名不认证发行者，不启用联网更新，不授权外部包。首发前只验收当前构建和应用包回滚。正式签名、公证和分发验证暂缓至对外发行准备阶段。
+
 ## 开源许可
 
 Code OSS `microsoft/vscode` 源码采用 MIT；保留原版权、许可证与 Notice；自有 Nyala 代码许可须确定是否 MIT 或其它兼容许可，依赖含 OSS native/third-party 许可，不能只复制 Code OSS 的 LICENSE 文件就宣称所有资产均授权。官方 Microsoft VS Code 发行版、图标/商标及 Marketplace 服务授权不同于其开源源码。

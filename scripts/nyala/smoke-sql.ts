@@ -6,9 +6,10 @@
 // Shared Playwright driver for the native SQL smoke suites. Each suite uses an isolated profile.
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { release, tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, posix, resolve, win32 } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { startCommitFault } from './commit-fault.ts';
@@ -220,10 +221,51 @@ export async function isPortOpen(port: number): Promise<boolean> {
 	}
 }
 
+// On Darwin the main IPC socket lives under user-data and its absolute path
+// must fit in 103 bytes. Leave room for the per-run name and socket suffix.
+export function smokeTempRoot(parent = tmpdir(), platform = process.platform): string {
+	return platform === 'darwin' && Buffer.byteLength(parent) + 64 > 103 ? '/private/tmp' : parent;
+}
+
+/** Resolve only the packaged desktop and its own sidecar. Portable mode overrides --user-data-dir. */
+export function packagedSmokeApp(app: string, platform = process.platform) {
+	check(platform === 'win32' || platform === 'darwin', 'Expected a macOS or Windows desktop installation');
+	check(lstatSync(resolve(app)).isDirectory(), 'Expected an installed application directory');
+	const root = realpathSync.native(app);
+	const windows = platform === 'win32';
+	const portable = windows ? join(root, 'data') : join(root, '..', 'nyala-studio-portable-data');
+	check(!lstatSync(portable, { throwIfNoEntry: false }), 'Refusing to run smoke with an existing portable profile');
+	const resources = windows ? join(root, 'resources', 'app') : join(root, 'Contents', 'Resources', 'app');
+	const executable = windows ? join(root, 'Nyala Studio.exe') : join(root, 'Contents', 'MacOS', 'Nyala Studio');
+	const runtime = windows ? join(root, 'nyala-runtime.exe') : join(root, 'Contents', 'MacOS', 'nyala-runtime');
+	const workbench = join(resources, 'out', 'vs', 'code', 'electron-browser', 'workbench', 'workbench.html');
+	for (const path of [executable, runtime, workbench, join(resources, 'product.json')]) {
+		check(lstatSync(path, { throwIfNoEntry: false })?.isFile(), `Missing packaged file or unexpected link: ${path}`);
+	}
+	const product = JSON.parse(readFileSync(join(resources, 'product.json'), 'utf8'));
+	const commit: unknown = product.commit;
+	check(product.nameShort === 'Nyala Studio' && product.applicationName === 'nyala-studio' &&
+		(product.portable === undefined || (!windows && product.portable === 'nyala-studio-portable-data')) &&
+		typeof commit === 'string' && /^[a-f0-9]{40}$/.test(commit), 'Invalid Nyala Studio package identity');
+	return { executable, workbench, commit };
+}
+
+/** Reject unrelated CDP targets before sending any commands or keystrokes. */
+export function checkWorkbench(url: string, workbench: string, windows = process.platform === 'win32'): void {
+	const location = new URL(url);
+	check(location.protocol === 'vscode-file:' && location.host === 'vscode-app', 'Unexpected Workbench origin');
+	const loaded = fileURLToPath('file://' + location.pathname, { windows });
+	check((windows ? win32 : posix).relative(loaded, workbench) === '', 'Unexpected Workbench installation');
+}
+
 export function launch(app: string, evidenceDir: string, port: number, entry: string, showWindow = false): ChildProcess {
 	const electronArgs = [
 		// Code OSS only honors hidden windows for test entry points. Keep the workbench alive for the external driver.
 		...(showWindow ? [] : ['--hidden-window', `--extensionTestsPath=${entry}`, '--disable-extension=vscode.vscode-api-tests']),
+		// Keep the hosted Windows desktop responsive while the test window is hidden.
+		...(!showWindow && process.platform === 'win32' && process.env.GITHUB_ACTIONS === 'true'
+			? ['--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows']
+			: []),
 		`--user-data-dir=${join(evidenceDir, 'user-data')}`,
 		`--extensions-dir=${join(evidenceDir, 'extensions')}`,
 		`--logsPath=${join(evidenceDir, 'logs')}`,
@@ -233,6 +275,7 @@ export function launch(app: string, evidenceDir: string, port: number, entry: st
 		'--use-inmemory-secretstorage',
 		`--shared-data-dir=${join(evidenceDir, 'shared-data')}`,
 		'--disable-gpu',
+		'--locale=en',
 		'--skip-welcome',
 		'--skip-release-notes',
 		'--disable-telemetry',
@@ -241,23 +284,26 @@ export function launch(app: string, evidenceDir: string, port: number, entry: st
 		'--disable-workspace-trust',
 	];
 	const output = openSync(join(evidenceDir, 'launcher.log'), 'w');
-	if (app) {
-		const executable = resolve(app, 'Contents', 'MacOS', 'Nyala Studio');
-		check(process.platform === 'darwin' && existsSync(executable), `Expected a macOS Nyala Studio app at ${app}`);
-		const env = { ...process.env };
-		delete env.VSCODE_DEV;
-		delete env.VSCODE_PORTABLE;
-		delete env.VSCODE_APPDATA;
-		delete env.ELECTRON_RUN_AS_NODE;
-		delete env.NYALA_RUNTIME_PATH;
-		return spawn(executable, electronArgs, { cwd: evidenceDir, env, stdio: ['ignore', output, output], detached: true });
+	try {
+		if (app) {
+			const { executable } = packagedSmokeApp(app);
+			const env = { ...process.env };
+			for (const key of Object.keys(env)) {
+				if (['VSCODE_DEV', 'VSCODE_PORTABLE', 'VSCODE_APPDATA', 'ELECTRON_RUN_AS_NODE', 'NYALA_RUNTIME_PATH'].includes(key.toUpperCase())) {
+					delete env[key];
+				}
+			}
+			return spawn(executable, electronArgs, { cwd: evidenceDir, env, stdio: ['ignore', output, output], detached: process.platform !== 'win32', windowsHide: true });
+		}
+		if (process.platform === 'win32') {
+			check(electronArgs.every(arg => !/[\s"]/.test(arg)), `cmd.exe arguments must not contain spaces or quotes: ${evidenceDir}`);
+			const command = [join('scripts', 'code.bat'), ...electronArgs].join(' ');
+			return spawn('cmd.exe', ['/d', '/s', '/c', `"${command}"`], { cwd: root, stdio: ['ignore', output, output], windowsVerbatimArguments: true });
+		}
+		return spawn(join(root, 'scripts', 'code.sh'), electronArgs, { cwd: root, stdio: ['ignore', output, output], detached: true });
+	} finally {
+		closeSync(output);
 	}
-	if (process.platform === 'win32') {
-		check(electronArgs.every(arg => !/[\s"]/.test(arg)), `cmd.exe arguments must not contain spaces or quotes: ${evidenceDir}`);
-		const command = [join('scripts', 'code.bat'), ...electronArgs].join(' ');
-		return spawn('cmd.exe', ['/d', '/s', '/c', `"${command}"`], { cwd: root, stdio: ['ignore', output, output], windowsVerbatimArguments: true });
-	}
-	return spawn(join(root, 'scripts', 'code.sh'), electronArgs, { cwd: root, stdio: ['ignore', output, output], detached: true });
 }
 
 export function stop(launcher: ChildProcess): void {
@@ -460,6 +506,7 @@ export function networkSmoke(driver: 'PostgreSQL' | 'MySQL', entry: string) {
 	} });
 	check(values.fixture, `Supply --fixture <directory created by ${kind}-fixture.sh>`);
 	check(!process.env['DEBUG'] && !process.env['PWDEBUG'], 'Disable debug tracing before running a password smoke');
+	const installed = values.app ? packagedSmokeApp(values.app) : undefined;
 	const fixture = resolve(values.fixture);
 	const read = (name: string) => readFileSync(join(fixture, name), 'utf8').trim();
 	check(read(`.nyala-${kind}-fixture`) === (mysql ? 'nyala-mysql84-fixture-v1' : 'nyala-pg17-fixture-v1'), 'Expected a Nyala test cluster');
@@ -472,7 +519,7 @@ export function networkSmoke(driver: 'PostgreSQL' | 'MySQL', entry: string) {
 	}
 	const port = Number(values.port ?? (mysql ? '9362' : '9361'));
 	check(Number.isInteger(port) && port > 1024 && port < 65536 && port !== Number(dbPort), 'Invalid CDP port');
-	const evidenceDir = resolve(values.evidence ?? join(tmpdir(), `nyala-${kind}-smoke-${Date.now()}`));
+	const evidenceDir = resolve(values.evidence ?? join(smokeTempRoot(), `nyala-${kind}-smoke-${Date.now()}`));
 	mkdirSync(evidenceDir, { mode: 0o700 });
 	const profile = join(evidenceDir, 'user-data', 'User');
 	mkdirSync(profile, { recursive: true });
@@ -761,11 +808,17 @@ export function networkSmoke(driver: 'PostgreSQL' | 'MySQL', entry: string) {
 			const page = await step('Start a hidden workbench with an isolated profile', async () => {
 				const connection = await connect(port);
 				browser = connection.browser;
+				if (installed) {
+					checkWorkbench(connection.page.url(), installed.workbench);
+				}
 				await whenRestored(connection.page);
 				return connection.page;
 			});
 			await exerciseFixture(page, exercise);
-			await step('Quit the isolated app', async () => check(await closeWindow(page, launcher), 'Desktop shutdown timed out'));
+			await step('Quit the isolated app', async () => {
+				check(await closeWindow(page, launcher), 'Desktop shutdown timed out');
+				check(launcher.exitCode === 0 && launcher.signalCode === null, 'Expected a clean desktop shutdown');
+			});
 		} finally {
 			await browser?.close().catch(() => undefined);
 			stop(launcher);
@@ -803,7 +856,7 @@ export function networkSmoke(driver: 'PostgreSQL' | 'MySQL', entry: string) {
 		const result = failed ? 'FAIL' : 'PASS';
 		writeFileSync(join(evidenceDir, 'result.json'), JSON.stringify({
 			result, platform: `${process.platform} ${release()} ${process.arch}`, node: process.version, app: values.app ?? 'development',
-			commit: spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim(), steps,
+			commit: installed?.commit ?? spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim(), steps,
 		}, null, 2));
 		console.log(`${result}  ${steps.filter(step => step.result === 'PASS').length}/${steps.length} steps, evidence in ${evidenceDir}`);
 		process.exitCode = failed ? 1 : 0;

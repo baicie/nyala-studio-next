@@ -384,6 +384,37 @@ suite('Nyala runtime executable', () => {
 		}
 	});
 
+	test('a Windows package uses only the bundled runtime beside the desktop executable', async () => {
+		const dir = getRandomTestPath(tmpdir(), 'vsctests', 'Nyala Studio 测试');
+		const appRoot = join(dir, 'resources', 'app');
+		const runtime = join(dir, 'nyala-runtime.exe');
+		const dev = join(appRoot, 'rust', 'target', 'release', 'nyala-runtime.exe');
+		const env = { [NYALA_RUNTIME_PATH_ENV]: process.execPath, VSCODE_DEV: '1' };
+		const resolve = (built: boolean) => findNyalaRuntimeExecutable(appRoot, built, env, 'win32');
+		try {
+			await fs.mkdir(dirname(dev), { recursive: true });
+			await fs.writeFile(dev, 'dev');
+			assert.strictEqual(await resolve(true), undefined);
+			assert.strictEqual(await resolve(false), undefined);
+			assert.strictEqual(await findNyalaRuntimeExecutable(appRoot, false, {}, 'win32'), undefined);
+			await fs.mkdir(runtime);
+			assert.strictEqual(await resolve(true), undefined);
+			await fs.rmdir(runtime);
+			// Windows may require administrator privileges to create a file symlink.
+			if (process.platform !== 'win32') {
+				await fs.symlink(dev, runtime);
+				assert.strictEqual(await resolve(true), undefined);
+				await fs.unlink(runtime);
+			}
+			await fs.writeFile(runtime, 'packaged', { mode: 0o644 });
+			assert.strictEqual(await resolve(true), runtime);
+			assert.strictEqual(await resolve(false), runtime);
+			assert.strictEqual(await findNyalaRuntimeExecutable(dir, true, env, 'win32'), undefined);
+		} finally {
+			await fs.rm(dir, { recursive: true, force: true });
+		}
+	});
+
 	if (process.platform === 'darwin') {
 		test('a macOS bundle uses only its executable runtime, including with inherited development variables', async () => {
 			const dir = getRandomTestPath(tmpdir(), 'vsctests', 'nyalaPackage');

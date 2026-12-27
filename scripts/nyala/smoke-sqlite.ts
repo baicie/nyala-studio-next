@@ -9,32 +9,37 @@
 // through the smoke-only hook. Values are verified in the rendered table,
 // without an extra cursor read or a second execution path.
 //
-// Usage: node --experimental-strip-types scripts/nyala/smoke-sqlite.ts [--app <Nyala Studio.app>] [--evidence <dir>] [--port <n>] [--show-window] [--transactions] [--history] [--large-grid] [--large-catalog] [--grid-copy]
+// Usage: node --experimental-strip-types scripts/nyala/smoke-sqlite.ts [--app <installation directory>] [--evidence <dir>] [--port <n>] [--show-window] [--transactions] [--history] [--large-grid] [--large-catalog] [--grid-copy]
 // --grid-copy is opt-in on macOS and overwrites the system clipboard.
 
 import { execSync, spawnSync, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { release, tmpdir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { EOL, release } from 'node:os';
+import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { parseArgs } from 'node:util';
 import type { Browser, Page } from 'playwright-core';
 import { disableHistory, recordHistory, restoreHistory, verifyHistoryOff } from './smoke-history.ts';
-import { api, check, closeWindow, connect, connectionRow, executeAndWait, expectResult, focusEditor, isPortOpen, launch, modifier, openTreeMenu, pick, pickTreeAction, QUICK_INPUT, replaceEditorText, ROW_LABEL, runCommand, selectConnection, stop, texts, transactionCommand, TREE, TREE_ROW, until, whenRestored, type ISmokeConnection, type ISmokeContext, type ISmokeExecution } from './smoke-sql.ts';
+import { api, check, checkWorkbench, closeWindow, connect, connectionRow, executeAndWait, expectResult, focusEditor, isPortOpen, launch, modifier, openTreeMenu, packagedSmokeApp, pick, pickTreeAction, QUICK_INPUT, replaceEditorText, ROW_LABEL, runCommand, selectConnection, smokeTempRoot, stop, texts, transactionCommand, TREE, TREE_ROW, until, whenRestored, type ISmokeConnection, type ISmokeContext, type ISmokeExecution } from './smoke-sql.ts';
 
 const root = resolve(import.meta.dirname, '..', '..');
-const argv = process.argv.slice(2);
-if (argv.includes('--help')) {
-	console.log('Usage: smoke-sqlite.ts [--app <Nyala Studio.app>] [--evidence <dir>] [--port <n>] [--show-window] [--transactions] [--history] [--large-grid] [--large-catalog] [--grid-copy]');
-	console.log('--grid-copy runs macOS copy checks and overwrites the system clipboard.');
+const flag = { type: 'boolean' } as const;
+const { values } = parseArgs({ options: {
+	app: { type: 'string' }, port: { type: 'string' }, evidence: { type: 'string' },
+	help: flag, 'show-window': flag, transactions: flag, history: flag, 'large-grid': flag, 'large-catalog': flag, 'grid-copy': flag
+} });
+if (values.help) {
+	console.log('Usage: smoke-sqlite.ts [--app <installation directory>] [--evidence <dir>] [--port <n>] [--show-window] [--transactions] [--history] [--large-grid] [--large-catalog] [--grid-copy]');
+	console.log('Use the Windows directory containing Nyala Studio.exe or the macOS .app. Evidence requires a new or empty directory.');
+	console.log('--large-grid and --grid-copy require macOS. --grid-copy overwrites the system clipboard.');
 	process.exit(0);
 }
-const option = (name: string, fallback: string) => {
-	const index = argv.indexOf(`--${name}`);
-	return index >= 0 && argv[index + 1] ? argv[index + 1] : fallback;
-};
-const evidenceDir = resolve(option('evidence', join(tmpdir(), `nyala-sqlite-smoke-${Date.now()}`)));
-const port = Number(option('port', '9334'));
-const app = option('app', '');
+check(values.app !== '' && values.evidence !== '', 'Expected nonempty paths');
+const evidenceDir = resolve(values.evidence ?? join(smokeTempRoot(), `nyala-sqlite-smoke-${Date.now()}`));
+const port = Number(values.port ?? 9334);
+check(Number.isInteger(port) && port > 1024 && port < 65536, 'Invalid CDP port');
+const app = values.app ?? '';
+const installed = app ? packagedSmokeApp(app) : undefined;
 const CONNECTIONS_EMPTY = 'No connections yet. Right-click here to add a database connection.';
 const WARNING_MESSAGE = '.notifications-toasts .notification-list-item-message, .monaco-aria-container [role="alert"]';
 const OUTPUT_PICKER = '.part.panel > .title .nyala-output-picker';
@@ -49,6 +54,20 @@ interface IStepResult {
 const results: IStepResult[] = [];
 let page: Page | undefined;
 
+// A hidden Windows desktop on a hosted runner can stop producing compositor
+// frames even when the DOM is responsive. The checks use the DOM and SQL
+// results. Keep failure diagnostics bounded when no frame is available.
+const hiddenRunner = process.env.GITHUB_ACTIONS === 'true' && !values['show-window'];
+async function capture(page: Page, file: string, disableAnimations = false): Promise<void> {
+	if (page.isClosed() || (hiddenRunner && file !== 'failure.png')) {
+		return;
+	}
+	await page.screenshot({
+		path: join(evidenceDir, 'screenshots', file), scale: 'css',
+		animations: disableAnimations ? 'disabled' : 'allow', timeout: 5_000
+	}).catch(() => console.warn('No diagnostic screenshot available for ' + file));
+}
+
 async function step(name: string, fn: (page: Page) => Promise<string>): Promise<void> {
 	check(page, 'workbench page is not connected');
 	try {
@@ -59,11 +78,11 @@ async function step(name: string, fn: (page: Page) => Promise<string>): Promise<
 		const detail = error instanceof Error ? error.message : String(error);
 		results.push({ name, result: 'FAIL', detail });
 		console.log(`FAIL  ${name}: ${detail}`);
-		await page.screenshot({ path: join(evidenceDir, 'screenshots', 'failure.png'), scale: 'css' }).catch(() => undefined);
+		await capture(page, 'failure.png');
 		await page.keyboard.press('Escape').catch(() => undefined);
 	}
 	const file = `${String(results.length).padStart(2, '0')}-${name.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}.png`;
-	await page.screenshot({ path: join(evidenceDir, 'screenshots', file), scale: 'css' }).catch(() => undefined);
+	await capture(page, file);
 	if (results.at(-1)?.result === 'FAIL') {
 		throw new Error(`Stopped at ${name}`);
 	}
@@ -75,7 +94,7 @@ async function addConnection(page: Page, path: string): Promise<void> {
 	await input.waitFor({ state: 'visible', timeout: 10_000 });
 	await until('the SQLite open dialog', async () =>
 		(await texts(page, '.quick-input-widget .quick-input-title')).some(text => text.includes('SQLite')) ||
-		(await input.inputValue({ timeout: 800 })).startsWith('/'), 12_000);
+		isAbsolute(await input.inputValue({ timeout: 800 })), 12_000);
 	await input.fill(path);
 	await until('the chosen file suggestion', async () =>
 		(await texts(page, ROW_LABEL)).some(text => text === basename(path)), 10_000);
@@ -107,8 +126,11 @@ async function expandConnectionTree(page: Page, database: string): Promise<strin
 }
 
 async function checkQueryTabs(page: Page, expected: string[]): Promise<void> {
-	const names = await texts(page, '.part.editor .tabs-container .tab .label-name');
-	check(JSON.stringify(names) === JSON.stringify(expected), `expected tabs ${JSON.stringify(expected)}, got ${JSON.stringify(names)}`);
+	await until('the expected editor tabs', async () => {
+		const names = await texts(page, '.part.editor .tabs-container .tab .label-name');
+		check(JSON.stringify(names) === JSON.stringify(expected), `expected tabs ${JSON.stringify(expected)}, got ${JSON.stringify(names)}`);
+		return true;
+	}, 15_000);
 }
 
 async function newQuery(page: Page): Promise<string> {
@@ -121,23 +143,40 @@ async function newQuery(page: Page): Promise<string> {
 	return context.queryId;
 }
 
-async function chooseSqlFile(page: Page, key: string, path: string): Promise<void> {
+async function chooseSqlFile(page: Page, key: string, path: string, suggestion?: string): Promise<void> {
 	await page.keyboard.press(`${modifier}+${key}`);
 	const input = page.locator(QUICK_INPUT);
 	await input.waitFor({ state: 'visible', timeout: 7_000 });
-	await until('the file picker default path', async () => (await input.inputValue({ timeout: 800 })).includes('/'), 5_000);
+	// The picker first shows a directory. In Save mode an asynchronous listing
+	// then inserts the suggested file name, overwriting any earlier keystrokes.
+	await until('the file picker default path' + (suggestion ? ' for ' + suggestion : ''), async () => {
+		const value = await input.inputValue({ timeout: 1_000 });
+		return isAbsolute(value) && (!suggestion || basename(value) === suggestion);
+	}, 20_000);
 	await input.fill(path);
 	// The simple picker switches folders asynchronously. Wait for the target directory
 	// before confirming a new file, just as we wait for an existing file to appear.
-	const entry = existsSync(path) ? basename(path) : 'existing.sql';
-	await until('the SQL fixture directory', async () =>
-		await input.inputValue({ timeout: 800 }) === path && (await texts(page, ROW_LABEL)).includes(entry), 6_000);
-	await page.keyboard.press('Enter');
+	const existing = existsSync(path);
+	const entry = existing ? basename(path) : 'existing.sql';
+	await until('the SQL fixture directory', async () => {
+		if (relative(await input.inputValue({ timeout: 1_000 }), path) !== '' || !(await texts(page, ROW_LABEL)).includes(entry)) {
+			return false;
+		}
+		const focused = await texts(page, '.quick-input-widget .quick-input-list .monaco-list-row.focused .label-name');
+		return !focused.length || (existing && focused[0] === entry);
+	}, 20_000);
+	await input.press('Enter');
+	if (!existing || key === 'o') {
+		await input.waitFor({ state: 'hidden', timeout: 20_000 });
+	}
 }
 
 async function expectSavedFile(page: Page, path: string, text: string): Promise<void> {
-	await until(`saved ${basename(path)}`, async () => existsSync(path) && readFileSync(path, 'utf8') === text &&
-		(await texts(page, '.part.editor .tab.active:not(.dirty) .label-name'))[0] === basename(path), 8_000);
+	const name = basename(path);
+	await until('file on disk: ' + name, async () => existsSync(path), 20_000);
+	await until('exact file contents: ' + name, async () => readFileSync(path, 'utf8') === text, 20_000);
+	await until('clean active tab: ' + name, async () =>
+		(await texts(page, '.part.editor .tab.active:not(.dirty) .label-name'))[0] === name, 20_000);
 }
 
 async function checkResultsPanel(page: Page, database: string, rows: string): Promise<string> {
@@ -371,7 +410,7 @@ async function checkLargeGrid(page: Page, launcher: ChildProcess, query: string,
 		const summary = { width, firstMs, ...metrics, runtimeKiB, rendererKiB };
 		const label = width === 20 ? 'large-grid' : 'wide-grid';
 		writeFileSync(join(evidenceDir, label + '.json'), JSON.stringify({ summary, samples }, null, 2));
-		await page.screenshot({ path: join(evidenceDir, 'screenshots', label + '.png'), scale: 'css', animations: 'disabled' });
+		await capture(page, label + '.png', true);
 		return JSON.stringify(summary);
 	} finally {
 		clearInterval(timer);
@@ -380,8 +419,11 @@ async function checkLargeGrid(page: Page, launcher: ChildProcess, query: string,
 
 async function main(): Promise<void> {
 	mkdirSync(join(evidenceDir, 'screenshots'), { recursive: true });
-	if (argv.includes('--grid-copy')) {
-		check(process.platform === 'darwin', '--grid-copy requires macOS and pbpaste');
+	if (hiddenRunner) {
+		console.log('NOT RUN  Routine screenshots on hidden CI desktops. All query and UI checks are enabled.');
+	}
+	check(process.platform === 'darwin' || (!values['grid-copy'] && !values['large-grid']), '--grid-copy and --large-grid require macOS');
+	if (values['grid-copy']) {
 		console.warn('--grid-copy will overwrite the system clipboard.');
 	}
 	mkdirSync(join(evidenceDir, 'fixtures'), { recursive: true });
@@ -394,10 +436,14 @@ async function main(): Promise<void> {
 	const user = join(evidenceDir, 'user-data', 'User');
 	mkdirSync(user, { recursive: true });
 	writeFileSync(join(user, 'settings.json'), JSON.stringify({ 'files.simpleDialog.enable': true, 'window.dialogStyle': 'custom', 'window.menuStyle': 'custom', 'workbench.secondarySideBar.defaultVisibility': 'hidden' }));
-	const launcher = launch(app, evidenceDir, port, import.meta.filename, argv.includes('--show-window'));
+	const launcher = launch(app, evidenceDir, port, import.meta.filename, values['show-window']);
 	let browser: Browser | undefined;
+	let closed = false;
 	try {
 		({ browser, page } = await connect(port));
+		if (installed) {
+			checkWorkbench(page.url(), installed.workbench);
+		}
 		await whenRestored(page);
 
 		await step('Light 2026 on a fresh profile', async page => {
@@ -453,18 +499,19 @@ async function main(): Promise<void> {
 			const actions = await openTreeMenu(page, basename(databaseA));
 			const labels = await actions.allTextContents();
 			check(['New Query', 'Refresh', 'Disconnect', 'Copy Path'].every(label => labels.includes(label)), JSON.stringify(labels));
-			await page.screenshot({ path: join(evidenceDir, 'screenshots', 'connection-menu.png'), scale: 'css', animations: 'disabled' });
+			await capture(page, 'connection-menu.png', true);
 			await page.keyboard.press('Escape');
 			return labels.join(', ');
 		});
 
+		const script = ['SELECT label FROM source_marker;', 'SELECT 42 AS answer;'].join(EOL);
 		let queryA = '';
 		let requestA: string | undefined;
 		await step('A3 bind query A and execute the statement under the cursor', async page => {
 			queryA = await newQuery(page);
 			await checkQueryTabs(page, ['Query 1']);
 			await selectConnection(page, basename(databaseA));
-			await replaceEditorText(page, 'SELECT label FROM source_marker;\nSELECT 42 AS answer;');
+			await replaceEditorText(page, script);
 			await page.keyboard.press('ArrowUp');
 			const execution = await executeAndWait(page, queryA, undefined, `${modifier}+Enter`);
 			requestA = execution.requestId;
@@ -494,7 +541,7 @@ async function main(): Promise<void> {
 		await step('A3 execute the script and preserve result order', async page => {
 			const execution = await executeAndWait(page, queryA, requestA, `Shift+${modifier}+Enter`);
 			requestA = execution.requestId;
-			check(execution.sql === 'SELECT label FROM source_marker;\nSELECT 42 AS answer;', `sql: ${execution.sql}`);
+			check(execution.sql === script, `sql: ${execution.sql}`);
 			check(execution.mode === 'script', `mode: ${execution.mode}`);
 			check(execution.resultIds.length === 2, `result ids: ${JSON.stringify(execution.resultIds)}`);
 			await expectResult(page, 'label', 'A');
@@ -503,7 +550,7 @@ async function main(): Promise<void> {
 			return `${execution.resultIds.length} results in order: A, 42`;
 		});
 
-		if (argv.includes('--transactions')) {
+		if (values.transactions) {
 			await step('N-402 SQLite reads share their owner until explicit commit or rollback', async page => {
 				const tab = (await api<ISmokeContext[]>(page, 'contexts')).find(c => c.queryId === queryA);
 				check(tab, 'Expected the original SQLite tab');
@@ -523,7 +570,7 @@ async function main(): Promise<void> {
 			});
 		}
 
-		if (argv.includes('--history')) {
+		if (values.history) {
 			await step('N-403 opt-in, search redacted SQL, favorite and delete', page => recordHistory(page, queryA));
 		}
 
@@ -595,12 +642,12 @@ async function main(): Promise<void> {
 			return 'unbounded source, 600 rows fetched on demand, retained the previous viewport';
 		});
 
-		if (argv.includes('--large-grid')) {
+		if (values['large-grid']) {
 			await step('N-205 stream 100000 rows by 20 columns through the virtual grid', page => checkLargeGrid(page, launcher, queryB, 20));
 			await step('N-205 enforce byte limits across 100000 rows by 100 columns', page => checkLargeGrid(page, launcher, queryB, 100));
 		}
 
-		if (argv.includes('--grid-copy')) {
+		if (values['grid-copy']) {
 			await step('N-205 copy a cell and TSV rectangles with optional headers', page => checkGridCopy(page, queryB));
 		}
 
@@ -649,7 +696,7 @@ async function main(): Promise<void> {
 			await page.keyboard.press('Escape');
 			const existing = join(evidenceDir, 'fixtures', 'existing.sql');
 			writeFileSync(existing, 'SELECT 0;');
-			await chooseSqlFile(page, 's', existing);
+			await chooseSqlFile(page, 's', existing, 'Query 2.sql');
 			const overwrite = page.locator('.quick-input-title').filter({ hasText: 'overwrite' });
 			await overwrite.waitFor({ timeout: 6_000 });
 			await page.keyboard.press('Escape');
@@ -662,7 +709,7 @@ async function main(): Promise<void> {
 		});
 
 		await step('N-206 save a Chinese filename and update the same file', async page => {
-			await chooseSqlFile(page, 's', sqlPath);
+			await chooseSqlFile(page, 's', sqlPath, 'Query 2.sql');
 			await expectSavedFile(page, sqlPath, 'SELECT 42;');
 			await replaceEditorText(page, savedSql);
 			await page.keyboard.press(`${modifier}+s`);
@@ -676,13 +723,15 @@ async function main(): Promise<void> {
 		await step('N-206 save a generated SELECT and use Save As on a separate query', async page => {
 			const generated = join(evidenceDir, 'fixtures', 'source_marker.sql');
 			await page.locator('.part.editor .tab .label-name').filter({ hasText: /^source_marker$/ }).click();
-			await chooseSqlFile(page, 's', generated);
+			await page.locator('.part.editor .tab.active .label-name').filter({ hasText: /^source_marker$/ }).waitFor();
+			await focusEditor(page);
+			await chooseSqlFile(page, 's', generated, 'source_marker.sql');
 			await expectSavedFile(page, generated, 'SELECT * FROM "source_marker";');
 			await page.locator('.part.editor .tab .label-name').filter({ hasText: /^Query 1$/ }).click();
-			const multiline = 'SELECT \'\u4e2d\u6587\';\nSELECT 1;';
+			const multiline = ['SELECT \'\u4e2d\u6587\';', 'SELECT 1;'].join(EOL);
 			await replaceEditorText(page, multiline);
 			const copy = join(evidenceDir, 'fixtures', 'copy.sql');
-			await chooseSqlFile(page, 'Shift+s', copy);
+			await chooseSqlFile(page, 'Shift+s', copy, 'Query 1.sql');
 			await expectSavedFile(page, copy, multiline);
 			return 'table query saved without editing, multiline SQL copied verbatim';
 		});
@@ -726,7 +775,7 @@ async function main(): Promise<void> {
 			};
 			await page.locator(RUNTIME_OUTPUT).waitFor({ timeout: 5_000 });
 			await openMenu('Nyala Runtime');
-			await page.screenshot({ path: join(evidenceDir, 'screenshots', 'output-menu.png'), scale: 'css', animations: 'disabled' });
+			await capture(page, 'output-menu.png', true);
 			await page.keyboard.press('Escape');
 			await openLogs();
 			await page.keyboard.press('Escape');
@@ -758,7 +807,7 @@ async function main(): Promise<void> {
 			await page.locator('.part.editor .tab .label-name').filter({ hasText: basename(sqlPath) }).click();
 			await until('restored SQL text', async () => await visibleSql() === savedSql, 10_000);
 			check(!await page.locator('.part.editor .tab.active.dirty').isVisible(), 'a restored file was dirty');
-			await page.screenshot({ path: join(evidenceDir, 'screenshots', 'restored-files.png'), scale: 'css', animations: 'disabled' });
+			await capture(page, 'restored-files.png', true);
 			return 'three saved files and two untitled tabs, SQL restored before Open File';
 		});
 
@@ -774,7 +823,7 @@ async function main(): Promise<void> {
 			check(connections.length === 2 && connections.every(item => item.status === 'connected' && item.tables.includes('source_marker')), 'missing reconnected catalog');
 			await until('previously selected column', async () =>
 				(await texts(page, `${TREE_ROW}.selected .label-name`)).some(name => name.trim() === 'label'), 10_000);
-			await page.screenshot({ path: join(evidenceDir, 'screenshots', 'tree-restored.png'), scale: 'css', animations: 'disabled' });
+			await capture(page, 'tree-restored.png', true);
 			return 'both profiles reconnected, A restored through the selected column';
 		});
 
@@ -784,7 +833,7 @@ async function main(): Promise<void> {
 			return 'the Output label and editor both point to the runtime log';
 		});
 
-		if (argv.includes('--history')) {
+		if (values.history) {
 			await step('N-403 reload without replay, downgrade privacy and clear history', restoreHistory);
 		}
 
@@ -804,11 +853,11 @@ async function main(): Promise<void> {
 			const result = await executeAndWait(page, reopened.queryId, restored.requestId, `${modifier}+Enter`);
 			check(result.sql === savedSql && result.profileName === basename(databaseA), 'wrong reopened SQL or database');
 			await expectResult(page, 'label', 'A');
-			await page.screenshot({ path: join(evidenceDir, 'screenshots', 'save-query.png'), scale: 'css', animations: 'disabled' });
+			await capture(page, 'save-query.png', true);
 			return 'restored file returned B, manual switch returned A';
 		});
 
-		if (argv.includes('--history')) {
+		if (values.history) {
 			await step('N-403 verify metadata and disable history', disableHistory);
 		}
 
@@ -817,15 +866,15 @@ async function main(): Promise<void> {
 			await replaceEditorText(page, edit);
 			const save = page.locator('.monaco-dialog-box .monaco-button').filter({ hasText: /^Save$/ });
 			await page.keyboard.press(`${modifier}+w`);
-			await save.waitFor({ timeout: 5_000 });
+			await save.waitFor({ timeout: 15_000 });
 			await page.keyboard.press('Escape');
-			await save.waitFor({ state: 'hidden', timeout: 5_000 });
+			await save.waitFor({ state: 'hidden', timeout: 15_000 });
 			check(readFileSync(sqlPath, 'utf8') === savedSql, 'cancelled close changed the file');
 			check((await texts(page, '.part.editor .tab.active.dirty .label-name'))[0] === basename(sqlPath), 'cancelled close lost the dirty editor');
 			await page.keyboard.press(`${modifier}+w`);
-			await save.click({ timeout: 5_000 });
+			await save.click({ timeout: 15_000 });
 			await until('saved file and closed tab', async () => readFileSync(sqlPath, 'utf8') === edit &&
-				!(await texts(page, '.part.editor .tab .label-name')).includes(basename(sqlPath)), 6_000);
+				!(await texts(page, '.part.editor .tab .label-name')).includes(basename(sqlPath)), 15_000);
 			return 'Cancel kept the tab dirty and the file intact, Save wrote and closed it';
 		});
 
@@ -851,7 +900,7 @@ async function main(): Promise<void> {
 			check((await api<ISmokeConnection[]>(page, 'connections')).some(c => c.displayName === basename(databaseB) && c.status === 'disconnected'), 'reconnected B after explicit disconnect');
 			check(!(await api<ISmokeExecution[]>(page, 'executions')).length, 'draft restoration executed SQL');
 			check(await page.locator('.part.editor .tab.active.dirty').isVisible(), 'recovered text must remain unsaved');
-			await page.screenshot({ path: join(evidenceDir, 'screenshots', 'draft-restored.png'), scale: 'css', animations: 'disabled' });
+			await capture(page, 'draft-restored.png', true);
 			return 'latest draft restored dirty on A, B stayed offline, zero executions';
 		});
 
@@ -863,7 +912,7 @@ async function main(): Promise<void> {
 			check(await visibleSql() === draftText && readFileSync(sqlPath, 'utf8') === 'SELECT 77;', 'clear changed the buffer or a saved file');
 			await focusEditor(page);
 			await page.keyboard.press(`${modifier}+w`);
-			await buttons.filter({ hasText: /^Don.t Save$/ }).click({ timeout: 5_000 });
+			await buttons.filter({ hasText: /^Don.t Save$/ }).click({ timeout: 15_000 });
 			// The draft was restored to the left of both untitled tabs, taking the first number.
 			await checkQueryTabs(page, ['copy.sql', 'source_marker.sql', 'Query 2', 'Query 3']);
 			await reloadWindow(page);
@@ -872,28 +921,30 @@ async function main(): Promise<void> {
 			return 'the editor kept its text, saved SQL was untouched and the discarded draft stayed gone';
 		});
 
-		if (argv.includes('--history')) {
+		if (values.history) {
 			await step('N-403 history stays off after reload', verifyHistoryOff);
 		}
 
-		if (argv.includes('--large-catalog')) {
+		if (values['large-catalog']) {
 			await step('N-201 page and refresh a large SQLite catalog', checkLargeCatalog);
 		}
 	} finally {
-		const closed = page && results.at(-1)?.result !== 'FAIL' ? await closeWindow(page, launcher) : false;
+		closed = page && results.at(-1)?.result === 'PASS' ? await closeWindow(page, launcher) : false;
 		console.log(`window ${closed ? 'closed' : 'did not close; stopping the launcher'}`);
 		await browser?.close().catch(() => undefined);
 		stop(launcher);
 	}
 
+	check(closed && launcher.exitCode === 0 && launcher.signalCode === null, 'Expected a clean desktop shutdown');
 	const logFiles = existsSync(join(evidenceDir, 'logs'))
 		? readdirSync(join(evidenceDir, 'logs'), { recursive: true }).map(path => join(evidenceDir, 'logs', path.toString()))
 		: [];
-	const errors = logFiles
-		.filter(path => basename(path) === 'renderer.log')
+	const rendererLogs = logFiles.filter(path => basename(path) === 'renderer.log');
+	const errors = rendererLogs
 		.flatMap(path => readFileSync(path, 'utf8').split(/\r?\n/))
 		.filter(line => /\[error\].*nyala|nyala.*\[error\]/i.test(line));
 	await step('renderer log has no Nyala errors', async () => {
+		check(rendererLogs.length > 0, 'Missing renderer logs');
 		check(errors.length === 0, errors.slice(0, 5).join('\n'));
 		return `${logFiles.length} log file(s) scanned; 0 Nyala errors`;
 	});
@@ -907,7 +958,7 @@ async function main(): Promise<void> {
 	});
 }
 
-const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).stdout.trim();
+const head = installed?.commit ?? spawnSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).stdout.trim();
 const pnpmVersion = execSync('pnpm --version', { cwd: root, encoding: 'utf8' }).trim();
 const electronVersionFile = join(root, '.build', 'electron', 'version');
 const environment = {
@@ -920,6 +971,10 @@ const environment = {
 	evidence: evidenceDir,
 };
 console.log(JSON.stringify(environment, undefined, '\t'));
+
+// Never reuse a profile or overwrite evidence belonging to another run.
+mkdirSync(evidenceDir, { recursive: true, mode: 0o700 });
+check(lstatSync(evidenceDir).isDirectory() && !readdirSync(evidenceDir).length, 'Expected a new or empty evidence directory');
 
 let failure: unknown;
 try {

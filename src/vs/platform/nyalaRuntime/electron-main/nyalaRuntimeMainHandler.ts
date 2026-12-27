@@ -17,7 +17,7 @@ import { LoadReason } from '../../window/electron-main/window.js';
 import { IWindowsMainService } from '../../windows/electron-main/windows.js';
 import { INyalaRuntimeSupervisors, NyalaRuntimeChannel } from '../node/nyalaRuntimeChannel.js';
 import { NYALA_RUNTIME_FEATURES, NYALA_RUNTIME_LOG_ID } from '../common/nyalaRuntimeIpc.js';
-import { createNyalaRuntimeEnvironment, findNyalaRuntimeExecutable, INyalaRuntimeLaunch, stageNyalaRuntimeExecutable } from '../node/nyalaRuntimeProcess.js';
+import { createNyalaRuntimeEnvironment, findNyalaRuntimeExecutable, getBundledNyalaRuntimePath, INyalaRuntimeLaunch, stageNyalaRuntimeExecutable } from '../node/nyalaRuntimeProcess.js';
 import { NyalaRuntimeSupervisor, NyalaRuntimeWindowSupervisors } from '../node/nyalaRuntimeSupervisor.js';
 
 /**
@@ -83,12 +83,13 @@ export class NyalaRuntimeMainHandler extends Disposable implements INyalaRuntime
 	}
 
 	private async resolveLaunch(): Promise<INyalaRuntimeLaunch | undefined> {
-		const found = await findNyalaRuntimeExecutable(this.environmentMainService.appRoot, this.environmentMainService.isBuilt, process.env, process.platform);
+		const { appRoot, isBuilt } = this.environmentMainService;
+		const found = await findNyalaRuntimeExecutable(appRoot, isBuilt, process.env, process.platform);
 		if (!found) {
 			return undefined;
 		}
-		// The signed app runs its embedded binary in place. Only developer builds need a staging copy.
-		if (this.environmentMainService.isBuilt) {
+		// Packaged apps run the embedded binary in place, including with an inherited VSCODE_DEV.
+		if (isBuilt || found === getBundledNyalaRuntimePath(appRoot, process.platform)) {
 			return { executable: found, args: [], env: createNyalaRuntimeEnvironment(process.env) };
 		}
 		// Run a copy, so that `cargo build` can replace the original while windows are open.

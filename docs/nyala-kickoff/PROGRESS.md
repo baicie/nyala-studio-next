@@ -1,5 +1,21 @@
 # Nyala Studio · 项目进度快照
 
+## 2026-12-26 · P4.3 N-405 Windows 与 macOS 原生预览
+
+[打包安装说明](../adr/0017-native-preview-packaging.md) · [测试矩阵](docs/15-testing-performance.md#双平台原生安装) · [分提交验收记录](https://github.com/baicie/nyala-studio-next/actions/workflows/nyala-native.yml)
+
+Windows x64 使用当前用户安装器和应用目录内的 Rust 引擎。macOS arm64 沿用本机临时签名。两个平台按提交核验安装包、SQLite 工作台、退出、卸载和数据保留，原生任务成功后提供对应平台的安装产物。以同一提交两项任务均通过作为验收依据。
+
+- **PASS**　本机 44 项安装及冒烟脚本检查，Nyala Node 329 项，Chromium 388 项。临时配置验证文件选择、另存为、查询、事务、历史与大目录 37/37。
+- **NOT RUN**　正式签名、公证和旧预览版兼容，按发版前范围跳过。
+
+## 2026-12-26 · P4.3 N-404 macOS 本机安装与恢复
+
+[ADR 0016](../adr/0016-macos-upgrade-recovery.md) 和[测试矩阵](docs/15-testing-performance.md#macos-安装升级与恢复)。支持分步打包、安装后验证、失败自动恢复、切回上一版、处理进程中断与保留数据卸载。
+
+- **PASS**　macOS arm64 安装器测试 37 项，含签名、运行状态、子进程强制中断与目录替换。8 个 TypeScript 文件的 oxlint、脚本类型检查、ShellCheck、产品配置、RPC 1.5 及生成物通过。签名包演练、实际安装和桌面回归证据按打包提交另存。
+- **NOT RUN**　Windows、正式签名、公证与联网分发，本轮仅覆盖本机预览。未对日常安装注入故障或执行卸载。
+
 ## 2026-12-26 · P4.2 N-403 本机查询历史
 
 [ADR 0015](../adr/0015-query-history.md) 和[测试矩阵](docs/15-testing-performance.md#查询历史与隐私)。支持连接、日期、状态、脱敏结构与指纹检索，收藏、单条删除、关闭和清空。默认关闭。仅本机用户可以选择记录执行信息或脱敏结构，不保存原始 SQL 和结果。
