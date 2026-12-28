@@ -6,7 +6,7 @@ P6 内部候选版的 macOS 和 Windows 清单均包含 `tar@7.5.24` 和 `zod@3.
 
 ## 决策
 
-- 根项目与 `@vscode/sqlite3@5.1.12-vscode` 统一使用 `tar@8.1.12`，保留 pnpm 的七天等待期和完整性校验。构建脚本使用同步的 `createSync`、`extractSync` 与 `entriesSync`。只对指定版本 SQLite 原生模块的解包脚本应用短补丁，避免编译步骤在解包完成前读取源码。
+- 按上游一致性检查，根项目、remote 与 `@vscode/sqlite3@5.1.12-vscode` 统一使用 `tar@8.1.12`，保留 pnpm 的七天等待期和完整性校验。构建脚本使用同步的 `createSync`、`extractSync` 与 `entriesSync`。只对指定版本 SQLite 原生模块的解包脚本应用短补丁，避免编译步骤在解包完成前读取源码。
 - 只为桌面 `@vscode/sandbox-runtime@0.0.1` 选择根项目已用的 `zod@4.6.7`。桌面启动该包的命令行入口，未使用其按 Zod 3 生成的类型声明。若将来改成 TypeScript 直接调用，需重新评估声明和依赖。保留其他工作区各自的主版本约束。
 - 将桌面的 `@vscode/copilot-api` 限定为开发依赖，保留上游源码和测试。Code OSS 桌面打包把 npm 包作为外部模块，实际导入者在独立的 Agent Host 入口。Nyala 的空默认聊天代理、浏览器启用判断和主进程启动拒绝必须同时成立。重新启用前须重新审查依赖许可和服务边界。独立的远程服务与 Copilot 扩展不随本次桌面包分发。Nyala SQL 助手使用自身的 Codex 通道。
 
