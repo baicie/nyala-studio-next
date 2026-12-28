@@ -9,23 +9,42 @@
 use crate::error::{ErrorKind, RpcError};
 use crate::protocol::is_valid_id;
 use crate::worker::State;
+use crate::write::{self, Savepoint};
 use serde_json::{json, Map, Value};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Action {
 	Begin,
+	WriteBegin,
+	Apply(usize),
+	Savepoint(Savepoint),
 	Commit,
 	Rollback,
 }
 
 impl Action {
-	pub(crate) fn from_method(method: &str) -> Option<Self> {
-		match method {
-			"transaction.begin" => Some(Self::Begin),
-			"transaction.commit" => Some(Self::Commit),
-			"transaction.rollback" => Some(Self::Rollback),
-			_ => None,
-		}
+	pub(crate) fn from_method(
+		method: &str,
+		params: &Map<String, Value>,
+	) -> Option<Result<Self, RpcError>> {
+		Some(match method {
+			"transaction.begin" => Ok(Self::Begin),
+			"transaction.commit" => Ok(Self::Commit),
+			"transaction.rollback" => Ok(Self::Rollback),
+			"write.begin" => Ok(Self::WriteBegin),
+			"write.apply" => Ok(Self::Apply(
+				params
+					.get("statements")
+					.and_then(Value::as_array)
+					.map_or(0, Vec::len),
+			)),
+			"write.savepoint" => Savepoint::parse(params.get("action")).map(Self::Savepoint),
+			_ => return None,
+		})
+	}
+
+	pub(crate) fn begins(self) -> bool {
+		matches!(self, Self::Begin | Self::WriteBegin)
 	}
 }
 
@@ -42,6 +61,8 @@ struct Owner {
 	tab: String,
 	id: String,
 	must_rollback: bool,
+	writable: bool,
+	savepoint: bool,
 }
 
 impl std::fmt::Debug for Transaction {
@@ -87,7 +108,7 @@ impl Transaction {
 		self.closing.as_deref() == Some(request)
 	}
 
-	pub(crate) fn available(&self) -> Result<(), RpcError> {
+	fn available(&self) -> Result<(), RpcError> {
 		self.check_close()?;
 		if self.lost {
 			return Err(RpcError::with_detail(
@@ -120,12 +141,22 @@ impl Transaction {
 		Ok(())
 	}
 
+	pub(crate) fn check_reader(&self) -> Result<(), RpcError> {
+		self.available()?;
+		if self.owner.as_ref().is_some_and(|o| o.writable) {
+			return Err(invalid(
+				"queries and exports cannot run inside a write transaction",
+			));
+		}
+		Ok(())
+	}
+
 	pub(crate) fn check_query(
 		&self,
 		params: &Map<String, Value>,
 		busy: bool,
 	) -> Result<(), RpcError> {
-		self.available()?;
+		self.check_reader()?;
 		if self.owner.is_none()
 			&& !params.contains_key("ownerId")
 			&& !params.contains_key("transactionId")
@@ -151,19 +182,32 @@ impl Transaction {
 		params: &Map<String, Value>,
 		request: &str,
 		session: &str,
-	) -> Result<(), RpcError> {
+	) -> Result<Vec<write::Statement>, RpcError> {
 		self.available()?;
-		if params.keys().any(|key| {
-			!matches!(
-				key.as_str(),
-				"sessionId" | "sessionGeneration" | "ownerId" | "transactionId"
-			)
+		let writable = self.owner.as_ref().is_some_and(|o| o.writable);
+		if params.keys().any(|key| !match key.as_str() {
+			"sessionId" | "sessionGeneration" | "ownerId" | "transactionId" => true,
+			"confirmed" => action == Action::WriteBegin || (writable && action == Action::Commit),
+			"environment" => action == Action::WriteBegin,
+			"statements" => matches!(action, Action::Apply(_)),
+			"action" => matches!(action, Action::Savepoint(_)),
+			_ => false,
 		}) {
 			return Err(invalid("unexpected transaction parameter"));
 		}
-		if action == Action::Begin {
+		let mut statements = Vec::new();
+		let confirmed = params.get("confirmed").and_then(Value::as_bool) == Some(true);
+		if action.begins() {
 			if self.owner.is_some() || params.contains_key("transactionId") {
 				return Err(invalid("a transaction already exists or was supplied"));
+			}
+			if action == Action::WriteBegin
+				&& (!confirmed
+					|| !matches!(
+						params.get("environment").and_then(Value::as_str),
+						Some("development" | "test")
+					)) {
+				return Err(write::denied());
 			}
 			let tab = checked_id(params, "ownerId")?;
 			self.issued += 1;
@@ -172,18 +216,40 @@ impl Transaction {
 				tab: tab.to_owned(),
 				id: format!("tx_{}t{}", session.trim_start_matches("s_"), self.issued),
 				must_rollback: false,
+				writable: action == Action::WriteBegin,
+				savepoint: false,
 			});
 		} else {
 			self.check_owner(params, action == Action::Rollback)?;
+			match action {
+				Action::Apply(_) | Action::Savepoint(_) if !writable => return Err(write::denied()),
+				Action::Commit if writable && !confirmed => return Err(write::denied()),
+				Action::Apply(_) => {
+					statements = write::parse(params.get("statements")).inspect_err(|_| {
+						if let Some(owner) = self.owner.as_mut() {
+							owner.must_rollback = true;
+						}
+					})?;
+				}
+				Action::Savepoint(mode)
+					if self
+						.owner
+						.as_ref()
+						.is_some_and(|o| o.savepoint == (mode == Savepoint::Create)) =>
+				{
+					return Err(invalid("savepoint is already active or missing"))
+				}
+				_ => {}
+			}
 		}
 		self.pending = Some((request.to_owned(), action));
-		Ok(())
+		Ok(statements)
 	}
 
 	pub(crate) fn finish(
 		&mut self,
 		request: &str,
-		result: Result<(), RpcError>,
+		result: Result<u64, RpcError>,
 	) -> Result<Value, RpcError> {
 		let Some((_, action)) = self.pending.as_ref().filter(|(id, _)| id == request) else {
 			return Err(RpcError::new(ErrorKind::Internal));
@@ -195,34 +261,35 @@ impl Transaction {
 			.as_mut()
 			.ok_or_else(|| RpcError::new(ErrorKind::Internal))?;
 		if let Err(error) = result {
-			let lost = matches!(
-				error.kind,
-				ErrorKind::UnknownCommitStatus
-					| ErrorKind::NetworkUnreachable
-					| ErrorKind::InvalidSession
-					| ErrorKind::QueryTimeout
-					| ErrorKind::RuntimeLost
-					| ErrorKind::Internal
-			);
-			if lost || action == Action::Begin {
+			let lost = connection_lost(error.kind);
+			if lost || action.begins() {
 				self.owner = None;
 				self.lost = lost;
 			} else {
 				owner.must_rollback = true;
 			}
-			return Err(if lost && action != Action::Begin {
+			return Err(if lost && !action.begins() {
 				RpcError::new(ErrorKind::UnknownCommitStatus)
 			} else {
 				error
 			});
 		}
 		let state = match action {
-			Action::Begin => "active",
+			Action::Begin | Action::WriteBegin => "active",
+			Action::Apply(count) => {
+				return Ok(
+					json!({"transactionId":owner.id, "affectedRows":result?, "statementCount":count}),
+				)
+			}
+			Action::Savepoint(mode) => {
+				owner.savepoint = mode != Savepoint::Release;
+				return Ok(json!({"transactionId":owner.id,"active":owner.savepoint}));
+			}
 			Action::Commit => "committed",
 			Action::Rollback => "rolledBack",
 		};
 		let reply = json!({"transactionId":owner.id,"state":state});
-		if action != Action::Begin {
+		if !action.begins() {
 			self.owner = None;
 		}
 		Ok(reply)
@@ -242,7 +309,7 @@ impl Transaction {
 		self.closing = None;
 		self.owner = None;
 		self.pending.take().map(|(request, action)| {
-			let kind = if action == Action::Begin {
+			let kind = if action.begins() {
 				ErrorKind::RuntimeLost
 			} else {
 				ErrorKind::UnknownCommitStatus
@@ -250,4 +317,16 @@ impl Transaction {
 			(request, RpcError::new(kind))
 		})
 	}
+}
+
+pub(crate) fn connection_lost(kind: ErrorKind) -> bool {
+	matches!(
+		kind,
+		ErrorKind::UnknownCommitStatus
+			| ErrorKind::NetworkUnreachable
+			| ErrorKind::InvalidSession
+			| ErrorKind::QueryTimeout
+			| ErrorKind::RuntimeLost
+			| ErrorKind::Internal
+	)
 }

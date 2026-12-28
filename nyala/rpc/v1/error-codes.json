@@ -144,6 +144,13 @@
       "retryable": false,
       "layer": "domain",
       "description": "超过帧/行数/内存/TTL 限额。"
+    },
+    {
+      "kind": "WRITE_CONFLICT",
+      "code": -32015,
+      "retryable": false,
+      "layer": "domain",
+      "description": "写入未命中预期的一行，需刷新数据并重新核对。"
     }
   ]
 }

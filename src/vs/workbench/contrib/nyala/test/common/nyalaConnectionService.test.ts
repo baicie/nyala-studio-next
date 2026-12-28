@@ -105,7 +105,7 @@ class FakeBridge implements INyalaRuntimeBridge {
 	}
 }
 
-const PROFILE = { displayName: 'demo.sqlite', target: { driver: 'sqlite' as const, path: '/tmp/demo.sqlite', readOnly: true } };
+const PROFILE = { displayName: 'demo.sqlite', target: { driver: 'sqlite' as const, path: '/tmp/demo.sqlite', readOnly: true as const } };
 const POSTGRES = {
 	displayName: 'inventory @ pg.example.test:5432 (reader)',
 	target: { driver: 'postgresql', host: 'pg.example.test', port: 5432, database: 'inventory', user: 'reader', sslMode: 'verify-full', readOnly: true },
@@ -222,8 +222,8 @@ suite('Nyala connection service', () => {
 		assert.throws(() => previewQuery({ name: 'a' }, [], 'postgresql', 0));
 	});
 
-	async function previewServices(readOnly = true) {
-		const id = await addProfile({ ...PROFILE, target: { ...PROFILE.target, readOnly } });
+	async function previewServices() {
+		const id = await addProfile();
 		await service.connect(id);
 		const handle = stateOf(id).handle!;
 		const contexts = store.add(new NyalaQueryContextService(service, new NullLogService(), bridge));
@@ -233,11 +233,12 @@ suite('Nyala connection service', () => {
 		return { contexts, executions, location: { handle, name: 'items' } };
 	}
 
-	test('object preview rejects a writable SQLite session before submitting any statement', async () => {
-		const { contexts, executions, location } = await previewServices(false);
-		bridge.answers.set(NyalaRuntimeCommand.QueryExecute, { ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'completed', sequence: 1 } });
+	test('a writable SQLite profile is rejected before a preview can acquire a session', async () => {
 		const before = bridge.calls.length;
-		await assert.rejects(loadObjectPage(contexts, executions, location, [], 0, CancellationToken.None), /read-only/);
+		const record = { ...PROFILE, profileId: 'unsafe', path: PROFILE.target.path, readOnly: false };
+		assert.deepStrictEqual(parseStoredProfiles(JSON.stringify([record])), []);
+		const untrusted = JSON.parse(JSON.stringify({ ...PROFILE, target: { ...PROFILE.target, readOnly: false } }));
+		await assert.rejects(addProfile(untrusted), /read-only/);
 		assert.deepStrictEqual(bridge.commands(before), []);
 	});
 
@@ -944,7 +945,7 @@ suite('Nyala connection service', () => {
 
 	test('a profile becomes a disconnected row and adds no session', async () => {
 		const before = bridge.calls.length;
-		const profileId = await addProfile({ displayName: 'x.sqlite', target: { driver: 'sqlite', path: '/tmp/x.sqlite', readOnly: false } });
+		const profileId = await addProfile({ displayName: 'x.sqlite', target: { driver: 'sqlite', path: '/tmp/x.sqlite', readOnly: true } });
 		assert.strictEqual(stateOf(profileId).status, 'disconnected');
 		assert.strictEqual(stateOf(profileId).handle, undefined);
 		assert.strictEqual(bridge.calls.length, before, 'adding a profile talks to no runtime');

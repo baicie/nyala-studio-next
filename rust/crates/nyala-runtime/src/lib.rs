@@ -37,3 +37,4 @@ pub mod sqlite;
 mod transaction;
 pub mod value;
 pub mod worker;
+mod write;

@@ -102,6 +102,9 @@ function tsType(node, hint, nested) {
 		if (name === 'cell') {
 			return 'NyalaCell';
 		}
+		if (name === 'bindings') {
+			return 'readonly INyalaQueryExecuteParamsBindingsItem[]';
+		}
 		throw new Error(`unsupported $ref: ${node.$ref}`);
 	}
 
@@ -233,6 +236,7 @@ function tsFile(schema, errorCodes) {
 	blocks.push(tsCellUnion(schema.$defs.cell));
 
 	const nested = [];
+	blocks.push(tsInterface(schema.$defs.bindings.items, 'INyalaQueryExecuteParamsBindingsItem', nested));
 	blocks.push(tsInterface(schema.$defs.error, 'INyalaRuntimeErrorObject', nested));
 	blocks.push(...nested.splice(0));
 

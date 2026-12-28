@@ -5,6 +5,7 @@
 
 //! Only the owning session worker drives this socket. A query runs in a new
 //! READ ONLY transaction or in the explicit, repeatable-read snapshot it owns.
+//! A confirmed write transaction has a separate entry point and state.
 
 use crate::remote::Target;
 use std::cell::{Cell, RefCell};
@@ -26,11 +27,12 @@ use crate::error::{ErrorKind, Rollback, RpcError};
 use crate::worker::{
 	Collected, MetadataCall, Outcome, State, Stop, MAX_RESULT_BYTES, MAX_RESULT_ROWS,
 };
+use crate::write;
 
 mod metadata;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod values;
 
 pub(crate) use crate::readonly::postgres as validate;
@@ -42,6 +44,7 @@ const CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
 enum TransactionState {
 	Idle,
 	Active,
+	Writable,
 	Failed,
 	Lost,
 }
@@ -115,6 +118,7 @@ pub(crate) struct Database {
 	runtime: Runtime,
 	client: RefCell<Client>,
 	transaction: Cell<TransactionState>,
+	production: bool,
 	tls: MakeTlsConnector,
 	connection: RefCell<Option<tokio::task::JoinHandle<()>>>,
 	closing: Arc<AtomicBool>,
@@ -137,6 +141,10 @@ pub(crate) fn connect(params: &Map<String, Value>, open: bool) -> Result<Databas
 }
 
 fn connect_with_tls(config: Config, tls: MakeTlsConnector) -> Result<Database, RpcError> {
+	let production = config.get_hosts().iter().any(
+		|host| matches!(host, tokio_postgres::config::Host::Tcp(name) if write::production(name)),
+	) || config.get_user().is_some_and(write::production)
+		|| config.get_dbname().is_some_and(write::production);
 	let started = Instant::now();
 	let runtime = Builder::new_current_thread()
 		.enable_all()
@@ -177,6 +185,7 @@ fn connect_with_tls(config: Config, tls: MakeTlsConnector) -> Result<Database, R
 		runtime,
 		client: RefCell::new(client),
 		transaction: Cell::new(TransactionState::Idle),
+		production,
 		connection: RefCell::new(Some(connection)),
 		tls,
 		closing: Arc::new(AtomicBool::new(false)),
@@ -204,29 +213,64 @@ impl Database {
 		}
 	}
 
-	pub(crate) fn begin_transaction(&self) -> Result<(), RpcError> {
+	pub(crate) fn begin_transaction(&self, writable: bool) -> Result<(), RpcError> {
 		self.require(TransactionState::Idle)?;
+		if writable && self.production {
+			return Err(write::denied());
+		}
 		let client = self.client.borrow();
-		let result = self.runtime.block_on(async {
-			timeout(CONTROL_TIMEOUT, client.batch_execute(
-				"BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SELECT 1; SAVEPOINT nyala_owner",
-			)).await
-		});
+		let sql = if writable {
+			"BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE; SET LOCAL search_path=pg_catalog,public; SAVEPOINT nyala_owner"
+		} else {
+			"BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SELECT 1; SAVEPOINT nyala_owner"
+		};
+		let result = self
+			.runtime
+			.block_on(async { timeout(CONTROL_TIMEOUT, client.batch_execute(sql)).await });
 		if !matches!(result, Ok(Ok(()))) {
 			self.discard();
 			return Err(RpcError::new(ErrorKind::NetworkUnreachable));
 		}
-		self.transaction.set(TransactionState::Active);
+		self.transaction.set(if writable {
+			TransactionState::Writable
+		} else {
+			TransactionState::Active
+		});
 		Ok(())
 	}
 
+	pub(crate) fn write(&self, op: write::Operation<'_>) -> Result<u64, RpcError> {
+		self.require(TransactionState::Writable)?;
+		let mut client = &*self.client.borrow();
+		let result = self.runtime.block_on(async {
+			tokio::select! {
+				result = timeout(write::TIMEOUT, write::network(&mut client, write::Driver::Postgres, op)) =>
+					result.unwrap_or_else(|_| Err(RpcError::new(ErrorKind::QueryTimeout))),
+				_ = self.wait_for_stop(None) => Err(RpcError::new(ErrorKind::RuntimeLost)),
+			}
+		});
+		if let Err(error) = &result {
+			if crate::transaction::connection_lost(error.kind) {
+				self.discard();
+			} else {
+				self.transaction.set(TransactionState::Failed);
+			}
+		}
+		result
+	}
+
 	pub(crate) fn commit_transaction(&self) -> Result<(), RpcError> {
-		self.require(TransactionState::Active)?;
+		if self.transaction.get() != TransactionState::Writable {
+			self.require(TransactionState::Active)?;
+		}
 		self.finish_transaction(true)
 	}
 
 	pub(crate) fn rollback_transaction(&self) -> Result<(), RpcError> {
-		if self.transaction.get() != TransactionState::Failed {
+		if !matches!(
+			self.transaction.get(),
+			TransactionState::Failed | TransactionState::Writable
+		) {
 			self.require(TransactionState::Active)?;
 		}
 		self.finish_transaction(false)
@@ -563,4 +607,25 @@ async fn collect(
 		rows,
 		stream: None,
 	})
+}
+
+impl write::Network for &Client {
+	async fn control(&mut self, sql: &'static str) -> Result<(), RpcError> {
+		self.batch_execute(sql).await.map_err(pg_error)
+	}
+
+	async fn execute(&mut self, item: &write::Statement) -> Result<u64, RpcError> {
+		let statement = self.prepare(&item.sql).await.map_err(pg_error)?;
+		if statement.params().len() != item.bindings.len() || !statement.columns().is_empty() {
+			return Err(invalid());
+		}
+		let parameters: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = item
+			.bindings
+			.iter()
+			.map(|v| v as &(dyn tokio_postgres::types::ToSql + Sync))
+			.collect();
+		Client::execute(self, &statement, &parameters)
+			.await
+			.map_err(pg_error)
+	}
 }

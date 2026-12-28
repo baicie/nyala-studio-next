@@ -965,6 +965,10 @@ fn a_read_only_session_cannot_write_an_attached_database() {
 	let main = dir.database("main.sqlite");
 	let other = attached_database(&dir, "other.sqlite");
 	let ro = open(&main, true);
+	// macOS temp_dir may include the /var symlink. NOFOLLOW must be
+	// exercised against the same canonical path used by connection.open.
+	#[cfg(unix)]
+	let other = std::fs::canonicalize(other).unwrap();
 	let attach = format!("ATTACH DATABASE '{}' AS other", other.display());
 	let (_, prepared, result) = outcome(&ro, &attach, "statement");
 	prepared.expect("ATTACH compiles");

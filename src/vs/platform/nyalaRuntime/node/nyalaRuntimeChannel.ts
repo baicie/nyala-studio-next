@@ -16,10 +16,12 @@ import { Event } from '../../../base/common/event.js';
 import { CancellationToken } from '../../../base/common/cancellation.js';
 import { IServerChannel } from '../../../base/parts/ipc/common/ipc.js';
 import { ILogger } from '../../log/common/log.js';
+import { INyalaTransactionCommitParams, INyalaWriteApplyParams, INyalaWriteBeginParams, INyalaWriteSavepointParams, NYALA_ERROR_KINDS } from '../common/nyalaRuntimeContract.generated.js';
 import { INyalaQueryStateChangedEvent, INyalaRuntimeCallResult, INyalaRuntimeState, NYALA_QUERY_FEATURES, NyalaRuntimeCommand, NyalaRuntimeEvent } from '../common/nyalaRuntimeIpc.js';
 import { INyalaRuntimeErrorObject, isNyalaRequestId, NyalaRuntimeError } from '../common/nyalaRuntimeProtocol.js';
-import { asRuntimeError, cancelParams, connectionParams, describeParams, executeParams, executionRef, exportParams, fetchPageParams, listObjectsParams, NyalaRequestError, resultRef, sessionRef, transactionParams } from '../common/nyalaRuntimeRequest.js';
-import { NyalaRuntimeSupervisor } from './nyalaRuntimeSupervisor.js';
+import { asRuntimeError, cancelParams, connectionParams, describeParams, executeParams, executionRef, exportParams, fetchPageParams, INyalaSessionRef, listObjectsParams, NyalaRequestError, resultRef, sessionRef, transactionParams, writeApplyParams, writeBeginParams, writeSavepointParams } from '../common/nyalaRuntimeRequest.js';
+import { NyalaRuntimeSupervisor, NyalaRuntimeSupervisorState } from './nyalaRuntimeSupervisor.js';
+import { ConfirmNyalaWrite, INyalaWriteLease, NyalaWriteGuard } from './nyalaWriteGuard.js';
 
 /** What the channel needs from the handler that owns the supervisors. */
 export interface INyalaRuntimeSupervisors {
@@ -45,6 +47,7 @@ export function runtimeStateOf(supervisor: NyalaRuntimeSupervisor | undefined): 
 	switch (state.type) {
 		case 'ready': {
 			const supportsQueries = NYALA_QUERY_FEATURES.every(feature => state.features.includes(feature));
+			const supportsTransactions = supportsQueries && state.features.includes('transaction');
 			const supportsPostgreSQL = supportsQueries && state.features.includes('postgresql');
 			const supportsMySQL = supportsQueries && state.features.includes('mysql');
 			const supportsMySQLTools = supportsMySQL && state.features.includes('mysql.tools');
@@ -54,7 +57,8 @@ export function runtimeStateOf(supervisor: NyalaRuntimeSupervisor | undefined): 
 				status: 'ready',
 				...(supportsPostgreSQL ? { supportsPostgreSQL } : {}),
 				...(supportsMySQL ? { supportsMySQL } : {}),
-				...(supportsQueries && state.features.includes('transaction') ? { supportsTransactions: true } : {}),
+				...(supportsTransactions ? { supportsTransactions } : {}),
+				...(supportsTransactions && state.features.includes('write') ? { supportsWrites: true } : {}),
 				...(supportsMySQLTools ? { supportsMySQLTools } : {}),
 				...(state.features.includes('query.bind') ? { supportsBindings: true } : {}),
 				...(supportsTools && state.features.includes('query.explain') ? { supportsExplain: true } : {}),
@@ -82,11 +86,21 @@ function toWireError(error: unknown): INyalaRuntimeErrorObject {
 		// the tree can explain e.g. authentication failures without safeDetail.
 		return { code: runtimeError.code, message: runtimeError.message, data: { ...runtimeError.data } };
 	}
-	const detail = error instanceof Error ? error.message : String(error);
 	return {
 		code: -32603,
 		message: 'The Nyala runtime could not be reached',
-		data: { kind: 'INTERNAL', retryable: false, safeDetail: detail },
+		data: { kind: 'INTERNAL', retryable: false },
+	};
+}
+
+/** No driver text or extra properties from a failed write cross the IPC bridge. */
+function sanitizedWriteError(error: unknown): INyalaRuntimeErrorObject {
+	const wire = asRuntimeError(error);
+	const spec = Object.values(NYALA_ERROR_KINDS).find(entry => entry.kind === wire?.data.kind && entry.code === wire.code) ?? NYALA_ERROR_KINDS.INTERNAL;
+	const rollback = wire?.data.executionRollback;
+	return {
+		code: spec.code, message: 'Write request failed',
+		data: { kind: spec.kind, retryable: false, ...(rollback === 'rolled_back' || rollback === 'unknown' ? { executionRollback: rollback } : {}) },
 	};
 }
 
@@ -96,17 +110,21 @@ function toWireError(error: unknown): INyalaRuntimeErrorObject {
  */
 export class NyalaRuntimeChannel implements IServerChannel<string> {
 
+	/** A fresh ready state object is created at every restart. Old authorizations die with it. */
+	private readonly writeGuards = new WeakMap<NyalaRuntimeSupervisorState, NyalaWriteGuard>();
+
 	constructor(
 		private readonly supervisors: INyalaRuntimeSupervisors,
 		private readonly logService: ILogger,
+		private readonly confirmWrite: ConfirmNyalaWrite = async () => false,
 	) { }
 
 	/** The handler passes the logger it created for the runtime. */
-	static withLogger(supervisors: INyalaRuntimeSupervisors, logger: ILogger): NyalaRuntimeChannel {
-		return new NyalaRuntimeChannel(supervisors, logger);
+	static withLogger(supervisors: INyalaRuntimeSupervisors, logger: ILogger, confirmWrite: ConfirmNyalaWrite): NyalaRuntimeChannel {
+		return new NyalaRuntimeChannel(supervisors, logger, confirmWrite);
 	}
 
-	async call<T>(context: string, command: string, params?: object, _cancellationToken?: CancellationToken): Promise<T> {
+	async call<T>(context: string, command: string, params?: object, cancellationToken?: CancellationToken): Promise<T> {
 		const windowId = windowIdFromContext(context);
 		if (windowId === undefined) {
 			throw new Error(`Nyala runtime channel: unknown client context ${String(context)}`);
@@ -124,14 +142,21 @@ export class NyalaRuntimeChannel implements IServerChannel<string> {
 		const supervisor = this.supervisors.get(windowId);
 		const generation = supervisor?.generation ?? 0;
 		let validated: object;
+		let guard: NyalaWriteGuard | undefined;
+		let lease: INyalaWriteLease | undefined;
 		try {
 			validated = validate(command as NyalaRuntimeCommand, params, generation);
 			const runtime = runtimeStateOf(supervisor);
 			const { driver, mode } = validated as { driver?: string; mode?: string };
+			const write = command === NyalaRuntimeCommand.WriteBegin || command === NyalaRuntimeCommand.WriteApply
+				|| command === NyalaRuntimeCommand.WriteSavepoint || Object.hasOwn(validated, 'confirmed');
+			const needsBindings = Object.hasOwn(validated, 'bindings')
+				|| (command === NyalaRuntimeCommand.WriteApply && (validated as INyalaWriteApplyParams).statements.some(statement => statement.bindings));
 			if ((driver === 'mysql' && !runtime.supportsMySQL)
 				|| (driver === 'postgresql' && !runtime.supportsPostgreSQL)
 				|| (Object.hasOwn(validated, 'ownerId') && !runtime.supportsTransactions)
-				|| (Object.hasOwn(validated, 'bindings') && !runtime.supportsBindings)
+				|| (needsBindings && !runtime.supportsBindings)
+				|| (write && !runtime.supportsWrites)
 				|| (mode === 'explain' && !runtime.supportsExplain)
 				|| (command === NyalaRuntimeCommand.ResultExport && !runtime.supportsResultExport)) {
 				throw new NyalaRuntimeError({
@@ -139,7 +164,23 @@ export class NyalaRuntimeChannel implements IServerChannel<string> {
 					data: { kind: 'PROTOCOL_MISMATCH', retryable: false, safeDetail: 'This database capability was not negotiated for this runtime.' },
 				});
 			}
+			if (supervisor && runtime.supportsWrites) {
+				const state = supervisor.state;
+				guard = this.writeGuards.get(state);
+				if (!guard) {
+					guard = new NyalaWriteGuard();
+					this.writeGuards.set(state, guard);
+				}
+				if (command === NyalaRuntimeCommand.CloseConnection) {
+					guard.closed(validated as INyalaSessionRef);
+				} else if (write || command === NyalaRuntimeCommand.TransactionCommit || command === NyalaRuntimeCommand.TransactionRollback) {
+					const valid = () => !cancellationToken?.isCancellationRequested && this.supervisors.get(windowId) === supervisor && supervisor.state === state;
+					lease = await guard.acquire(command, validated as INyalaWriteBeginParams | INyalaTransactionCommitParams, this.confirmWrite, windowId, valid);
+					lease?.check();
+				}
+			}
 		} catch (error) {
+			lease?.release();
 			// Rejected here: the request provably never left the Main process.
 			const result: INyalaRuntimeCallResult = { ok: false, runtimeGeneration: generation, error: toWireError(error), sent: false, answered: false };
 			return result as T;
@@ -172,6 +213,10 @@ export class NyalaRuntimeChannel implements IServerChannel<string> {
 				};
 				return malformed as T;
 			}
+			if (command === NyalaRuntimeCommand.OpenConnection) {
+				guard?.opened(result as INyalaSessionRef, validated);
+			}
+			lease?.accepted((result as { transactionId: string }).transactionId);
 			const success: INyalaRuntimeCallResult = { ok: true, runtimeGeneration: generation, result };
 			return success as T;
 		} catch (error) {
@@ -179,10 +224,12 @@ export class NyalaRuntimeChannel implements IServerChannel<string> {
 			// A transport failure (RUNTIME_LOST/PROTOCOL_MISMATCH) means there is no usable answer;
 			// a structured domain error is the runtime's own reply, so nothing ran for a request
 			// that failed before its statement was prepared.
-			const wire = toWireError(error);
-			const answered = wire.data.kind !== 'RUNTIME_LOST' && wire.data.kind !== 'PROTOCOL_MISMATCH' && wire.data.kind !== 'PARSE_ERROR';
+			const wire = lease ? sanitizedWriteError(error) : toWireError(error);
+			const answered = wire.data.kind !== 'INTERNAL' && wire.data.kind !== 'RUNTIME_LOST' && wire.data.kind !== 'PROTOCOL_MISMATCH' && wire.data.kind !== 'PARSE_ERROR';
 			const failure: INyalaRuntimeCallResult = { ok: false, runtimeGeneration: generation, error: wire, sent: true, answered };
 			return failure as T;
+		} finally {
+			lease?.release();
 		}
 	}
 
@@ -220,6 +267,9 @@ export const NYALA_RUNTIME_METHODS: ReadonlyMap<string, string> = new Map([
 	[NyalaRuntimeCommand.CloseConnection, 'connection.close'],
 	[NyalaRuntimeCommand.ListObjects, 'metadata.listObjects'],
 	[NyalaRuntimeCommand.DescribeObject, 'metadata.describe'],
+	[NyalaRuntimeCommand.WriteBegin, 'write.begin'],
+	[NyalaRuntimeCommand.WriteApply, 'write.apply'],
+	[NyalaRuntimeCommand.WriteSavepoint, 'write.savepoint'],
 	[NyalaRuntimeCommand.TransactionBegin, 'transaction.begin'],
 	[NyalaRuntimeCommand.TransactionCommit, 'transaction.commit'],
 	[NyalaRuntimeCommand.TransactionRollback, 'transaction.rollback'],
@@ -247,13 +297,8 @@ function validate(command: NyalaRuntimeCommand, params: unknown, generation: num
 	try {
 		switch (command) {
 			case NyalaRuntimeCommand.TestConnection:
-			case NyalaRuntimeCommand.OpenConnection: {
-				const target = connectionParams(params);
-				if (!target.readOnly) {
-					throw new NyalaRequestError('The preview only allows read-only connections');
-				}
-				return target;
-			}
+			case NyalaRuntimeCommand.OpenConnection:
+				return connectionParams(params);
 			case NyalaRuntimeCommand.CloseConnection:
 				return sessionRef(params);
 			case NyalaRuntimeCommand.ListObjects:
@@ -262,7 +307,14 @@ function validate(command: NyalaRuntimeCommand, params: unknown, generation: num
 				return describeParams(params);
 			case NyalaRuntimeCommand.TransactionBegin:
 				return transactionParams(currentRequest(params, generation), 'begin');
+			case NyalaRuntimeCommand.WriteBegin:
+				return writeBeginParams(currentRequest(params, generation));
+			case NyalaRuntimeCommand.WriteApply:
+				return writeApplyParams(currentRequest(params, generation));
+			case NyalaRuntimeCommand.WriteSavepoint:
+				return writeSavepointParams(currentRequest(params, generation));
 			case NyalaRuntimeCommand.TransactionCommit:
+				return transactionParams(currentRequest(params, generation), 'commit');
 			case NyalaRuntimeCommand.TransactionRollback:
 				return transactionParams(currentRequest(params, generation), 'finish');
 			case NyalaRuntimeCommand.QueryExecute: {
@@ -429,10 +481,24 @@ export function checkResultShape(command: NyalaRuntimeCommand, result: unknown, 
 				(column.defaultValue === undefined || (detailed && catalogText(column.defaultValue, 262144))) &&
 				(column.comment === undefined || (detailed && catalogText(column.comment, 8192)))) ? undefined : 'invalid column metadata';
 		}
+		case NyalaRuntimeCommand.WriteApply: {
+			const request = params as INyalaWriteApplyParams;
+			return Object.keys(answer).length === 3 && answer.transactionId === request.transactionId && isNyalaRequestId(answer.transactionId)
+				&& answer.statementCount === request.statements.length && typeof answer.affectedRows === 'number'
+				&& Number.isSafeInteger(answer.affectedRows) && answer.affectedRows >= 0 && answer.affectedRows <= 10000
+				&& (!request.statements.every(statement => statement.expectOne) || answer.affectedRows === answer.statementCount)
+				? undefined : 'invalid write acknowledgement';
+		}
+		case NyalaRuntimeCommand.WriteSavepoint: {
+			const request = params as INyalaWriteSavepointParams;
+			return Object.keys(answer).length === 2 && answer.transactionId === request.transactionId && isNyalaRequestId(answer.transactionId)
+				&& answer.active === (request.action !== 'release') ? undefined : 'invalid savepoint acknowledgement';
+		}
+		case NyalaRuntimeCommand.WriteBegin:
 		case NyalaRuntimeCommand.TransactionBegin:
 		case NyalaRuntimeCommand.TransactionCommit:
 		case NyalaRuntimeCommand.TransactionRollback: {
-			const begin = command === NyalaRuntimeCommand.TransactionBegin;
+			const begin = command === NyalaRuntimeCommand.TransactionBegin || command === NyalaRuntimeCommand.WriteBegin;
 			const expected = begin ? 'active' : command === NyalaRuntimeCommand.TransactionCommit ? 'committed' : 'rolledBack';
 			return answer.state === expected && isNyalaRequestId(answer.transactionId) && Object.keys(answer).length === 2
 				&& (begin || answer.transactionId === (params as { transactionId: string }).transactionId)

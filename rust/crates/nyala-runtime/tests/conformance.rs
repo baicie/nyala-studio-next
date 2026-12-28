@@ -460,6 +460,9 @@ fn every_sample_request_gets_exactly_one_conforming_reply() {
 			"transaction.begin"
 			| "transaction.commit"
 			| "transaction.rollback"
+			| "write.begin"
+			| "write.apply"
+			| "write.savepoint"
 			| "connection.test"
 				if expected["error"]["data"]["kind"] == "PROTOCOL_MISMATCH" =>
 			{

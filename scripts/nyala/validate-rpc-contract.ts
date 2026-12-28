@@ -275,11 +275,16 @@ const mysql = { ...postgres, driver: 'mysql', port: 3306 };
 const sampleRequest = (params, method = 'connection.test') => ({ jsonrpc: '2.0', id: 'rq_sample', method, params });
 const owner = { sessionId: 's_1', sessionGeneration: 1, ownerId: 'tab_1' };
 const transaction = { ...owner, transactionId: 'tx_1' };
+const statement = { sql: 'DELETE FROM t WHERE id = ?', bindings: [{ type: 'integer', value: '8' }], expectOne: true };
 const exportParams = { sessionId: 's_1', sessionGeneration: 1, executionId: 'ex_1', resultId: 'rs_1', format: 'csv', cursor: null };
 for (const request of [
 	sampleRequest({ ...helloRequest.params, protocolMinor: 4, supportedFeatures: ['mysql', 'mysql.tools', 'query.execute', 'query.explain', 'result.export'] }, 'runtime.hello'),
 	sampleRequest({ ...executeRequest.params, mode: 'explain' }, 'query.execute'),
 	sampleRequest({ ...executeRequest.params, sql: 'SELECT ?', bindings: [{ type: 'integer', value: '1' }] }, 'query.execute'),
+	sampleRequest({ ...owner, environment: 'test', confirmed: true }, 'write.begin'),
+	sampleRequest({ ...transaction, statements: [statement] }, 'write.apply'),
+	sampleRequest({ ...transaction, action: 'rollback' }, 'write.savepoint'),
+	sampleRequest({ ...transaction, confirmed: true }, 'transaction.commit'),
 	sampleRequest(owner, 'transaction.begin'),
 	sampleRequest(transaction, 'transaction.commit'),
 	sampleRequest(transaction, 'transaction.rollback'),
@@ -301,6 +306,12 @@ for (const [action, state] of [['begin', 'active'], ['commit', 'committed'], ['r
 	check(!collectErrors({ transactionId: 'tx_1', state }, result).length, `${action} success must conform`);
 	check(collectErrors({ transactionId: 'tx_1', state: 'unknown' }, result).length > 0, 'unknown cannot be a success');
 }
+const applied = { transactionId: 'tx_1', statementCount: 1, affectedRows: 1 };
+const applySchema = schema.$defs['method.write.apply.result'];
+check(!collectErrors(applied, applySchema).length, 'write result must conform');
+for (const invalid of [{ statementCount: 0 }, { statementCount: 101 }, { affectedRows: -1 }, { affectedRows: 10001 }, { sql: 'extra' }]) {
+	check(collectErrors({ ...applied, ...invalid }, applySchema).length > 0, 'write result must be bounded');
+}
 const catalog = schema.$defs['method.metadata.describe.result'];
 const columns = [{ name: 'id', nativeType: 'int', nullable: false, ordinal: 0, defaultValue: '7', comment: 'Identifier' }];
 const details = { indexes: [], constraints: [], rowCount: '9007199254740993', estimated: true };
@@ -314,6 +325,16 @@ const brokenSamples = [
 	['invalid object details flag', sampleRequest({ sessionId: 's_1', sessionGeneration: 1, object: { name: 't' }, details: 'true' }, 'metadata.describe')],
 	['transaction without owner', sampleRequest({ ...executeRequest.params, transactionId: 'tx_1' }, 'query.execute')],
 	['owner without transaction', sampleRequest({ ...executeRequest.params, ownerId: 'tab_1' }, 'query.execute')],
+	['write without confirmation', sampleRequest({ ...owner, environment: 'test' }, 'write.begin')],
+	['write to production', sampleRequest({ ...owner, environment: 'production', confirmed: true }, 'write.begin')],
+	['write without transaction', sampleRequest({ ...owner, statements: [statement] }, 'write.apply')],
+	['empty batch', sampleRequest({ ...transaction, statements: [] }, 'write.apply')],
+	['oversized batch', sampleRequest({ ...transaction, statements: Array(101).fill(statement) }, 'write.apply')],
+	['oversized statement', sampleRequest({ ...transaction, statements: [{ sql: 'x'.repeat(16385) }] }, 'write.apply')],
+	['bad row expectation', sampleRequest({ ...transaction, statements: [{ ...statement, expectOne: 1 }] }, 'write.apply')],
+	['named savepoint', sampleRequest({ ...transaction, action: 'create', name: 'arbitrary' }, 'write.savepoint')],
+	['unconfirmed commit', sampleRequest({ ...transaction, confirmed: false }, 'transaction.commit')],
+	['writable SQLite', sampleRequest({ driver: 'sqlite', path: '/dev/null', readOnly: false }, 'connection.open')],
 	['begin supplies its own transaction id', sampleRequest(transaction, 'transaction.begin')],
 	['commit without transaction', sampleRequest(owner, 'transaction.commit')],
 	['rollback with SQL', sampleRequest({ ...transaction, sql: 'ROLLBACK' }, 'transaction.rollback')],
@@ -442,7 +463,7 @@ for (const { index, value } of messages) {
 
 // ---- 6. Contract doc and schema drift guard ----
 const readme = readFileSync(CONTRACT_README_PATH, 'utf8');
-const documentedMethods = new Set([...readme.matchAll(/`((?:runtime|connection|metadata|query|result|transaction)\.[a-zA-Z]+)`/g)].map(match => match[1]));
+const documentedMethods = new Set([...readme.matchAll(/`((?:runtime|connection|metadata|query|result|transaction|write)\.[a-zA-Z]+)`/g)].map(match => match[1]));
 const implementedMethods = schemaMethods;
 for (const method of implementedMethods) {
 	check(documentedMethods.has(method), `${CONTRACT_README_PATH} must document ${method}`);
@@ -460,7 +481,7 @@ if (failures.length > 0) {
 	process.exit(1);
 }
 
-console.log('nyala rpc contract v1.6: OK');
+console.log('nyala rpc contract v1.7: OK');
 console.log(`  frames: ${sampleTexts.length} (byte-wise + glued decoding, half/zero/oversize rejection)`);
 console.log(`  envelope schema: ${Object.keys(schema.$defs).length} definitions, ${requestCount} requests / ${notificationCount} notifications / ${errorCount} error responses`);
 console.log(`  methods: ${implementedMethods.size} implemented, ${documentedMethods.size} documented`);

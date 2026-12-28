@@ -15,6 +15,7 @@ import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
 import { localize, localize2 } from '../../../../../nls.js';
 import { Action2, MenuId, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { ContextKeyExpr, IContextKeyService, RawContextKey } from '../../../../../platform/contextkey/common/contextkey.js';
+import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { InstantiationType, registerSingleton } from '../../../../../platform/instantiation/common/extensions.js';
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
@@ -31,6 +32,7 @@ import { parseBinding } from '../common/nyalaBindings.js';
 import { countParameters, countStatements, NyalaSqlDialect, statementAt } from '../common/nyalaSqlStatements.js';
 import { NYALA_QUERY_SCHEME } from '../common/nyalaQueryResource.js';
 import { NyalaQueryEditorPane } from './nyalaQueryEditorPane.js';
+import { INyalaWriteService, NyalaWriteService } from '../common/nyalaWrites.js';
 import { promptSecret } from '../../bootstrap/browser/nyalaSecretInput.js';
 
 export const NYALA_EXPLAIN_COMMAND_ID = 'nyala.query.explain';
@@ -42,6 +44,7 @@ export const NYALA_COMMIT_TRANSACTION_COMMAND_ID = 'nyala.query.commitTransactio
 export const NYALA_ROLLBACK_TRANSACTION_COMMAND_ID = 'nyala.query.rollbackTransaction';
 export const NYALA_ACKNOWLEDGE_TRANSACTION_COMMAND_ID = 'nyala.query.acknowledgeTransaction';
 
+registerSingleton(INyalaWriteService, NyalaWriteService, InstantiationType.Delayed);
 registerSingleton(INyalaQueryExecutionService, NyalaQueryExecutionService, InstantiationType.Delayed);
 
 /** Only a focused Nyala query tab may run; the workbench keybinding uses the same condition. */
@@ -100,7 +103,7 @@ function resolveSql(pane: NyalaQueryEditorPane, command: ExecutionCommand, drive
 	return { sql: statement.statement.text, mode: 'statement' };
 }
 
-async function runExecutionCommand(accessor: ServicesAccessor, command: ExecutionCommand | 'explain'): Promise<void> {
+async function runExecutionCommand(accessor: ServicesAccessor, command: ExecutionCommand | 'explain' | 'dml'): Promise<void> {
 	const editorService = accessor.get(IEditorService);
 	const notifications = accessor.get(INotificationService);
 	const executionService = accessor.get(INyalaQueryExecutionService);
@@ -114,15 +117,27 @@ async function runExecutionCommand(accessor: ServicesAccessor, command: Executio
 		return;
 	}
 
-	const resolved = resolveSql(pane, command === 'explain' ? 'execute' : command, input.getContext().binding?.driver, message => notifications.warn(message));
+	const writes = accessor.get(INyalaQueryContextService).transactions;
+	const dialogs = accessor.get(IDialogService);
+	const context = input.getContext();
+	const target = context.transaction;
+	const version = input.getModel().getVersionId();
+	if (command === 'dml' && (!target?.write || context.transactionState !== 'active')) {
+		notifications.warn(localize('nyala.write.required', "Use Nyala: Begin Write Transaction in a connected query tab first."));
+		return;
+	}
+	const resolved = resolveSql(pane, command === 'selection' ? 'selection' : 'execute', input.getContext().binding?.driver, message => notifications.warn(message));
 	if (!resolved) {
 		return;
 	}
 
-	const context = input.getContext();
 	const binding = context.binding;
 	const dialect = binding?.driver ?? 'sqlite';
-	const count = countParameters(resolved.sql, dialect);
+	const count = countParameters(resolved.sql, dialect, command === 'dml' ? 'write' : 'read');
+	if (command === 'dml' && (count === undefined || resolved.sql.length > 16384 || new TextEncoder().encode(resolved.sql).byteLength > 16384)) {
+		notifications.warn(localize('nyala.write.limit', "Use one DML statement up to 16 KiB and at most 64 parameters. Use each PostgreSQL parameter once, in order from $1."));
+		return;
+	}
 	if (count === undefined) {
 		notifications.warn(localize('nyala.query.bind.invalid', "Use one complete statement with up to 64 parameters. Use ? for SQLite or MySQL, or consecutive $1, $2, … for PostgreSQL."));
 		return;
@@ -134,8 +149,6 @@ async function runExecutionCommand(accessor: ServicesAccessor, command: Executio
 			return;
 		}
 		const quickInput = accessor.get(IQuickInputService);
-		const version = input.getModel().getVersionId();
-		const transaction = context.transaction;
 		for (let index = 1; index <= count; index++) {
 			const value = await promptSecret(quickInput, {
 				title: localize('nyala.query.bind.title', "{0} · Parameter {1} of {2}", binding.profileName, index, count),
@@ -148,12 +161,38 @@ async function runExecutionCommand(accessor: ServicesAccessor, command: Executio
 			}
 			const param = parseBinding(value);
 			if (!param || editorService.activeEditor !== input || input.isDisposed() || input.getModel().getVersionId() !== version
-				|| context.binding !== binding || context.transaction !== transaction || context.isDisposed) {
+				|| context.binding !== binding || context.transaction !== target || context.isDisposed) {
 				notifications.warn(localize('nyala.query.bind.changed', "The editor or session changed. Run the statement again."));
 				return;
 			}
 			bindings.push(param);
 		}
+	}
+
+	if (command === 'dml' && target?.write) {
+		const confirmation = await dialogs.confirm({
+			type: 'warning', custom: true,
+			message: localize('nyala.write.preview', "Run one DML statement on {0} without committing?", target.binding.profileName),
+			detail: resolved.sql,
+			checkbox: { label: localize('nyala.write.reviewed', "I reviewed the SQL and the intended rows."), checked: false },
+			primaryButton: localize('nyala.write.run', "Run DML"),
+			cancelButton: localize('nyala.write.cancel', "Cancel"),
+		});
+		if (!confirmation.confirmed || !confirmation.checkboxChecked) {
+			return;
+		}
+		if (editorService.activeEditor !== input || input.isDisposed() || input.getModel().getVersionId() !== version
+			|| context.transaction !== target || context.binding !== binding || context.isDisposed) {
+			notifications.warn(localize('nyala.query.bind.changed', "The editor or session changed. Run the statement again."));
+			return;
+		}
+		const error = await writes.change(context, { statements: [{ sql: resolved.sql, ...(bindings.length ? { bindings } : {}) }] });
+		if (error) {
+			notifications.warn(error);
+		} else if (context.transaction?.write && context.transactionState === 'active') {
+			notifications.info(localize('nyala.write.count', "{0} rows affected. Changes are pending until you commit.", context.transaction.write.affectedRows - target.write.affectedRows));
+		}
+		return;
 	}
 
 	const result = await executionService.execute(input.queryId, resolved.sql, command === 'explain' ? 'explain' : resolved.mode, bindings.length ? { bindings } : undefined);
@@ -271,6 +310,7 @@ class NyalaExecuteScriptAction extends Action2 {
 }
 
 const canExplain = new RawContextKey<boolean>('nyala.canExplain', false);
+const writeState = new RawContextKey<string>('nyala.writeState', '');
 const transactionState = new RawContextKey<string>('nyala.transactionState', '');
 
 class NyalaExplainContext extends Disposable {
@@ -284,12 +324,16 @@ class NyalaExplainContext extends Disposable {
 		super();
 		const enabled = canExplain.bindTo(keys);
 		const transaction = transactionState.bindTo(keys);
+		const write = writeState.bindTo(keys);
 		const binding = this._register(new MutableDisposable<IDisposable>());
 		const sync = () => {
 			const input = editors.activeEditor;
 			const context = input instanceof NyalaQueryEditorInput ? input.getContext() : undefined;
 			const update = () => {
 				enabled.set(!!context && !context.transaction && supportsExplain(context.binding?.driver, queries.runtimeState) && context.canExecute(queries.runtimeState));
+				const active = context?.transactionState === 'active' && context.transaction?.write;
+				write.set(active ? active.savepointRows === undefined ? 'active' : 'saved'
+					: queries.runtimeState.supportsWrites && context?.binding && context.transactionState === 'idle' ? 'available' : '');
 				transaction.set(context && (context.transactionIssue || (queries.runtimeState.supportsTransactions && context.readOnly && context.binding)) ? context.transactionState : '');
 			};
 			binding.value = context?.onDidChangeBinding(update);
@@ -302,7 +346,14 @@ class NyalaExplainContext extends Disposable {
 
 registerWorkbenchContribution2(NyalaExplainContext.ID, NyalaExplainContext, WorkbenchPhase.AfterRestored);
 
+const writable = ContextKeyExpr.or(writeState.isEqualTo('active'), writeState.isEqualTo('saved'));
+
 for (const [action, id, title, when, order] of [
+	['write', 'nyala.query.beginWrite', localize2('nyala.write.begin', "Nyala: Begin Write Transaction"), writeState.isEqualTo('available'), 5],
+	['dml', 'nyala.query.executeDml', localize2('nyala.write.execute', "Nyala: Execute DML"), writable, 6],
+	['create', 'nyala.query.createSavepoint', localize2('nyala.write.create', "Nyala: Create Savepoint"), writeState.isEqualTo('active'), 7],
+	['undo', 'nyala.query.rollbackSavepoint', localize2('nyala.write.undo', "Nyala: Roll Back to Savepoint"), writeState.isEqualTo('saved'), 8],
+	['release', 'nyala.query.releaseSavepoint', localize2('nyala.write.release', "Nyala: Release Savepoint"), writeState.isEqualTo('saved'), 9],
 	['begin', NYALA_BEGIN_TRANSACTION_COMMAND_ID, localize2('nyala.tx.begin', "Nyala: Begin Transaction"), transactionState.isEqualTo('idle'), 1],
 	['commit', NYALA_COMMIT_TRANSACTION_COMMAND_ID, localize2('nyala.tx.commit', "Nyala: Commit Transaction"), transactionState.isEqualTo('active'), 2],
 	['rollback', NYALA_ROLLBACK_TRANSACTION_COMMAND_ID, localize2('nyala.tx.rollback', "Nyala: Rollback Transaction"), ContextKeyExpr.or(transactionState.isEqualTo('active'), transactionState.isEqualTo('rollback-only')), 3],
@@ -332,7 +383,28 @@ for (const [action, id, title, when, order] of [
 				return;
 			}
 			const transactions = accessor.get(INyalaQueryContextService).transactions;
-			const message = await transactions.run(context, action, input.getName(), accessor.get(INyalaQueryExecutionService).executions);
+			if (action === 'dml') {
+				return runExecutionCommand(accessor, 'dml');
+			}
+			const execution = accessor.get(INyalaQueryExecutionService);
+			const editors = accessor.get(IEditorService);
+			let message: string | undefined;
+			if (action === 'write') {
+				const binding = context.binding;
+				if (!binding || context.transactionState !== 'idle') {
+					notifications.warn(localize('nyala.write.idle', "Choose a connected query tab without an open transaction."));
+					return;
+				}
+				const environment = await accessor.get(INyalaWriteService).chooseEnvironment();
+				if (!environment || editors.activeEditor !== input || input.isDisposed() || context.binding !== binding || context.transactionState !== 'idle') {
+					return;
+				}
+				message = await transactions.run(context, 'begin', input.getName(), execution.executions, environment);
+			} else if (action === 'create' || action === 'undo' || action === 'release') {
+				message = await transactions.change(context, { savepoint: action === 'undo' ? 'rollback' : action });
+			} else {
+				message = await transactions.run(context, action, input.getName(), execution.executions);
+			}
 			if (message) {
 				notifications.warn(message);
 			}

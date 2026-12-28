@@ -35,6 +35,7 @@ use crate::remote::Remote;
 use crate::sqlite::{ConnectionInterrupt, Database};
 use crate::transaction::Action;
 use crate::value::cell;
+use crate::write;
 
 mod cursor;
 use cursor::Cursor;
@@ -342,6 +343,7 @@ enum Command {
 	Transaction {
 		request: String,
 		action: Action,
+		statements: Vec<write::Statement>,
 	},
 	Fetch {
 		request: String,
@@ -372,18 +374,30 @@ enum SessionDatabase {
 }
 
 impl SessionDatabase {
-	fn transaction(&self, action: Action) -> Result<(), RpcError> {
+	fn transaction(
+		&self,
+		action: Action,
+		statements: &mut [write::Statement],
+	) -> Result<u64, RpcError> {
 		match self {
-			Self::Sqlite(db) => db.transaction(action),
+			Self::Sqlite(db) => db.transaction(action, statements),
 			Self::Network(Remote::Postgres(db)) => match action {
-				Action::Begin => db.begin_transaction(),
-				Action::Commit => db.commit_transaction(),
-				Action::Rollback => db.rollback_transaction(),
+				Action::Begin | Action::WriteBegin => db
+					.begin_transaction(action == Action::WriteBegin)
+					.map(|()| 0),
+				Action::Commit => db.commit_transaction().map(|()| 0),
+				Action::Rollback => db.rollback_transaction().map(|()| 0),
+				Action::Savepoint(point) => db.write(write::Operation::Savepoint(point)),
+				Action::Apply(_) => db.write(write::Operation::Apply(statements)),
 			},
 			Self::Network(Remote::MySql(db)) => match action {
-				Action::Begin => db.begin_transaction(),
-				Action::Commit => db.commit_transaction(),
-				Action::Rollback => db.rollback_transaction(),
+				Action::Begin | Action::WriteBegin => db
+					.begin_transaction(action == Action::WriteBegin)
+					.map(|()| 0),
+				Action::Commit => db.commit_transaction().map(|()| 0),
+				Action::Rollback => db.rollback_transaction().map(|()| 0),
+				Action::Savepoint(point) => db.write(write::Operation::Savepoint(point)),
+				Action::Apply(_) => db.write(write::Operation::Apply(statements)),
 			},
 		}
 	}
@@ -491,10 +505,16 @@ impl Worker {
 		self.send(Command::Execute(job))
 	}
 
-	pub(crate) fn transaction(&self, request: &str, action: Action) -> Result<(), RpcError> {
+	pub(crate) fn transaction(
+		&self,
+		request: &str,
+		action: Action,
+		statements: Vec<write::Statement>,
+	) -> Result<(), RpcError> {
 		self.send(Command::Transaction {
 			request: request.to_owned(),
 			action,
+			statements,
 		})
 	}
 
@@ -696,9 +716,13 @@ fn serve_session(
 		cursors.retain(Cursor::alive);
 		match command {
 			Command::Reap => {}
-			Command::Transaction { request, action } => {
+			Command::Transaction {
+				request,
+				action,
+				mut statements,
+			} => {
 				let result = if cursors.is_empty() {
-					database.transaction(action)
+					database.transaction(action, &mut statements)
 				} else {
 					Err(invalid("finish reading or release live result cursors before starting a transaction"))
 				};
@@ -1276,7 +1300,7 @@ fn column_objects(statement: &Statement<'_>) -> Vec<Value> {
 /// function argument — is reported as `SQL_SYNTAX`: the statement was rejected, it just ran far
 /// enough for SQLite to reject its input rather than its text. `sqlState` carries SQLite's extended
 /// result code, so a client can tell the two apart without parsing `safeDetail`.
-fn query_error(error: rusqlite::Error, read_only: bool) -> RpcError {
+pub(crate) fn query_error(error: rusqlite::Error, read_only: bool) -> RpcError {
 	// The bundled SQLite (3.38+) reports text the preparer rejects as `SqlInputError`, which
 	// carries the SQL and an offset and whose `sqlite_error_code` is `None`; it is a statement
 	// SQLite could not compile, which is what `SQL_SYNTAX` names. Its `error` member is the result

@@ -272,6 +272,9 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 					: localize('nyala.tx.owned', "The transaction in {0} on {1} is using this connection.", tx.tabName, tx.binding.profileName)
 			};
 		}
+		if (tx?.write) {
+			return { ok: false, message: localize('nyala.write.readBlocked', "Use Nyala: Execute DML for writes. Commit or roll back before running a read-only query.") };
+		}
 		if (tx && (mode === 'script' || mode === 'explain' || countStatements(sql, tx.binding.driver) !== 1)) {
 			return { ok: false, message: localize('nyala.tx.single', "Use Nyala: Execute to run one read-only statement at a time in a transaction.") };
 		}

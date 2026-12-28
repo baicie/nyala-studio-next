@@ -681,9 +681,26 @@ impl Server {
 				_ => {}
 			}
 		}
-		if let Some(action) =
-			Action::from_method(&request.method).filter(|_| self.ready_for(&request.method))
+		if let Some(action) = Action::from_method(&request.method, &request.params)
+			.filter(|_| self.ready_for(&request.method))
 		{
+			let action = match action {
+				Ok(action) => action,
+				Err(error) => return Reply::send(failure(Some(&request.id), &error)),
+			};
+			if matches!(action, Action::Apply(_))
+				&& !self.features.contains("query.bind")
+				&& request
+					.params
+					.get("statements")
+					.and_then(Value::as_array)
+					.is_some_and(|list| list.iter().any(|s| s.get("bindings").is_some()))
+			{
+				return Reply::send(failure(
+					Some(&request.id),
+					&RpcError::new(ErrorKind::ProtocolMismatch),
+				));
+			}
 			// A queued cursor page, metadata read or control operation cannot
 			// straddle a transaction boundary on this physical connection.
 			if request
@@ -916,7 +933,10 @@ impl Server {
 		let features: Vec<&'static str> = RUNTIME_FEATURES
 			.iter()
 			.copied()
-			.filter(|feature| client_features.contains(feature))
+			.filter(|feature| {
+				client_features.contains(feature)
+					&& (*feature != "write" || client_features.contains("transaction"))
+			})
 			.collect();
 
 		self.hello_completed = true;
@@ -969,6 +989,7 @@ fn required_feature(method: &str) -> Option<&'static str> {
 			Some("sqlite")
 		}
 		"metadata.listObjects" | "metadata.describe" => Some("metadata.listObjects"),
+		"write.begin" | "write.apply" | "write.savepoint" => Some("write"),
 		"transaction.begin" | "transaction.commit" | "transaction.rollback" => Some("transaction"),
 		"query.execute" | "query.getState" => Some("query.execute"),
 		"query.cancel" => Some("query.cancel"),
@@ -1312,9 +1333,10 @@ mod tests {
 
 	/// The feature a method needs, as `required_feature` maps it. The contract's §3 list is what a
 	/// client reads, so this is the list the test unlocks method by method.
-	const FEATURES: [&str; 9] = [
+	const FEATURES: [&str; 10] = [
 		"sqlite",
 		"transaction",
+		"write",
 		"metadata.listObjects",
 		"query.execute",
 		"query.explain",
@@ -1569,7 +1591,9 @@ mod tests {
 				let outcome = message["error"]["data"]["kind"]
 					.as_str()
 					.unwrap_or("result");
-				if needs(method) == Some(withheld) {
+				if needs(method) == Some(withheld)
+					|| (withheld == "transaction" && needs(method) == Some("write"))
+				{
 					assert_eq!(outcome, "PROTOCOL_MISMATCH", "{method} without {withheld}");
 				} else {
 					assert_ne!(

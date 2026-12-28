@@ -101,6 +101,36 @@ function rowBytes(row: readonly NyalaCell[]): number {
 	return bytes;
 }
 
+/**
+ * Share immutable, repeated scalar cells within one page. No cross-query dictionary or
+ * retained database values. Keep charging each logical cell against the full cache budget.
+ */
+function compactPage(rows: readonly (readonly NyalaCell[])[]): readonly (readonly NyalaCell[])[] {
+	if (rows.length * (rows[0]?.length ?? 0) < 1024) {
+		return rows;
+	}
+	const values = new Map<string, NyalaCell>();
+	const missing: NyalaCell = { type: 'null' };
+	function intern(cell: NyalaCell): NyalaCell {
+		if (cell.type === 'null') {
+			return missing;
+		}
+		const key = cell.type === 'string' ? cell.value : cell.type === 'int64' || cell.type === 'decimal' ? cell.text : undefined;
+		if (key === undefined || key.length > 64) {
+			return cell;
+		}
+		const existing = values.get(key);
+		if (existing?.type === cell.type) {
+			return existing;
+		}
+		if (!existing && values.size < 2048) {
+			values.set(key, cell);
+		}
+		return cell;
+	}
+	return rows.map(row => row.map(intern));
+}
+
 interface IQueryEntry {
 	dialect?: NyalaSqlDialect;
 	isExplain: boolean;
@@ -441,7 +471,7 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 				column.ordinal !== entry.columns[index].ordinal || column.name !== entry.columns[index].name)) {
 				throw new Error(localize('nyala.results.changed', 'The result columns changed during reading.'));
 			}
-			const rows = entry.rows.concat(page.rows);
+			const incoming = compactPage(page.rows);
 			let bytes = entry.bytes;
 			for (const row of page.rows) {
 				const size = rowBytes(row);
@@ -451,10 +481,15 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 				bytes += size;
 			}
 			let evicted = 0;
-			while (rows.length - evicted > NYALA_MAX_CACHED_ROWS || bytes > MAX_BYTES) {
-				bytes -= rowBytes(rows[evicted++]);
+			while (entry.rows.length + incoming.length - evicted > NYALA_MAX_CACHED_ROWS || bytes > MAX_BYTES) {
+				bytes -= rowBytes(evicted < entry.rows.length ? entry.rows[evicted] : incoming[evicted - entry.rows.length]);
+				evicted++;
 			}
-			entry.rows = evicted ? rows.slice(evicted) : rows;
+			const rows = entry.rows.slice(evicted);
+			for (let index = Math.max(0, evicted - entry.rows.length); index < incoming.length; index++) {
+				rows.push(incoming[index]);
+			}
+			entry.rows = rows;
 			entry.rowOffset += evicted;
 			entry.bytes = bytes;
 			entry.nextCursor = page.hasMore ? page.nextCursor : null;

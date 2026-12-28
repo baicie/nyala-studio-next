@@ -10,12 +10,16 @@ import { CancellationError, isCancellationError } from '../../../../../base/comm
 import { Disposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { localize } from '../../../../../nls.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
+import { INyalaMetadataDescribeResult } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeContract.generated.js';
 import { defaultButtonStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { INyalaGridServices, NyalaResultsGrid } from '../../query/browser/nyalaResultsGrid.js';
 import { INyalaQueryContextService } from '../../query/common/nyalaQueryContext.js';
 import { INyalaQueryExecutionService } from '../../query/common/nyalaQueryExecutionService.js';
+import type { INyalaQueryResultsState } from '../../query/common/nyalaQueryResultsService.js';
 import { INyalaObjectLocation } from '../common/nyalaCatalog.js';
+import { NyalaGridDraft } from '../common/nyalaGridDraft.js';
 import { loadObjectPage } from '../common/nyalaObjectPreview.js';
+import type { NyalaObjectEdits } from './nyalaObjectEdits.js';
 
 export function objectButton(store: DisposableStore, parent: HTMLElement, label: string, run: () => void): Button {
 	const button = store.add(new Button(parent, { ...defaultButtonStyles, small: true, secondary: true }));
@@ -32,27 +36,46 @@ export class NyalaObjectData extends Disposable {
 	private readonly next: Button;
 	private readonly refresh: Button;
 	private readonly stop: Button;
-	private readonly offsets = [0];
+	private readonly edit: Button | undefined;
+	private readonly keys: readonly string[];
+	private readonly offsets: number[];
+	private page: INyalaQueryResultsState | undefined;
 	private nextOffset: number | undefined;
 	private request: CancellationTokenSource | undefined;
 
 	constructor(
 		parent: HTMLElement,
 		private readonly location: INyalaObjectLocation,
-		private readonly keys: readonly string[],
+		metadata: INyalaMetadataDescribeResult,
 		private readonly contexts: INyalaQueryContextService,
 		private readonly executions: INyalaQueryExecutionService,
 		clipboard: IClipboardService,
 		services: INyalaGridServices,
+		edits?: NyalaObjectEdits,
+		offsets: readonly number[] = [0],
 	) {
 		super();
+		this.offsets = offsets.slice();
+		this.keys = metadata.columns.filter(column => column.primaryKey).map(column => column.name);
 		const bar = append(parent, $('.nyala-object-toolbar'));
 		this.previous = objectButton(this._store, bar, localize('nyala.preview.previous', "Previous"), () => this.load('previous'));
 		this.next = objectButton(this._store, bar, localize('nyala.preview.next', "Next"), () => this.load('next'));
 		this.refresh = objectButton(this._store, bar, localize('nyala.preview.reload', "Reload Page"), () => this.load('current'));
 		this.stop = objectButton(this._store, bar, localize('nyala.preview.stop', "Stop"), () => this.request?.cancel());
+		if (edits && location.kind === 'table' && this.keys.length) {
+			this.edit = objectButton(this._store, bar, localize('nyala.edit.begin', "Edit Page"), () => {
+				if (this.page && !this.request) {
+					try {
+						edits.start(NyalaGridDraft.create(location, metadata, this.page), this.offsets);
+					} catch (error) {
+						this.status.textContent = error instanceof Error ? error.message : localize('nyala.edit.disabled', "This page is read-only.");
+					}
+				}
+			});
+			this.edit.element.classList.add('nyala-object-edit');
+		}
 		this.status = append(bar, $('span.nyala-object-page', { role: 'status' }));
-		append(parent, $('p.nyala-object-hint')).textContent = keys.length
+		append(parent, $('p.nyala-object-hint')).textContent = this.keys.length
 			? localize('nyala.preview.keys', "Ordered by primary key. Changes between reads can move rows.")
 			: localize('nyala.preview.unordered', "No primary key. Row order can change between pages.");
 		this.grid = this._register(new NyalaResultsGrid(parent, () => { }, text => clipboard.writeText(text), services));
@@ -65,6 +88,10 @@ export class NyalaObjectData extends Disposable {
 			return;
 		}
 		const request = this.request = new CancellationTokenSource();
+		this.page = undefined;
+		if (this.edit) {
+			this.edit.enabled = false;
+		}
 		this.previous.enabled = this.next.enabled = this.refresh.enabled = false;
 		this.stop.enabled = true;
 		this.status.textContent = localize('nyala.preview.loading', "Loading rows…");
@@ -74,6 +101,7 @@ export class NyalaObjectData extends Disposable {
 				throw new CancellationError();
 			}
 			this.grid.update({ ...page, hasMore: false }, this.location.name);
+			this.page = page;
 			if (direction === 'next') {
 				this.offsets.push(offset);
 			} else if (direction === 'previous') {
@@ -96,6 +124,9 @@ export class NyalaObjectData extends Disposable {
 				this.next.enabled = this.nextOffset !== undefined;
 				this.refresh.enabled = true;
 				this.stop.enabled = false;
+				if (this.edit) {
+					this.edit.enabled = !!this.page;
+				}
 			}
 		}
 	}

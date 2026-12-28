@@ -1,5 +1,5 @@
-{"jsonrpc":"2.0","id":"rq_001","method":"runtime.hello","params":{"protocolMajor":1,"protocolMinor":0,"clientBuild":"1.0.0-rc.2","supportedFeatures":["sqlite","metadata.listObjects","metadata.details","query.execute","query.cancel","result.fetchPage","result.release"]}}
-{"jsonrpc":"2.0","id":"rq_001","result":{"protocolMajor":1,"protocolMinor":6,"runtimeBuild":"1.0.0-rc.2","features":["sqlite","metadata.listObjects","metadata.details","query.execute","query.cancel","result.fetchPage","result.release"],"limits":{"frameMaxBytes":8388608,"maxInitialRows":200,"maxPageRows":1000,"maxResultTtlSecs":300,"maxConcurrentExecutions":4}}}
+{"jsonrpc":"2.0","id":"rq_001","method":"runtime.hello","params":{"protocolMajor":1,"protocolMinor":0,"clientBuild":"1.0.0-rc.3","supportedFeatures":["sqlite","metadata.listObjects","metadata.details","query.execute","query.cancel","result.fetchPage","result.release"]}}
+{"jsonrpc":"2.0","id":"rq_001","result":{"protocolMajor":1,"protocolMinor":7,"runtimeBuild":"1.0.0-rc.3","features":["sqlite","metadata.listObjects","metadata.details","query.execute","query.cancel","result.fetchPage","result.release"],"limits":{"frameMaxBytes":8388608,"maxInitialRows":200,"maxPageRows":1000,"maxResultTtlSecs":300,"maxConcurrentExecutions":4}}}
 {"jsonrpc":"2.0","id":"rq_001a","method":"connection.test","params":{"driver":"mysql","host":"db.example","port":3306,"database":"shop","user":"reader","sslMode":"verify-full","readOnly":true}}
 {"jsonrpc":"2.0","id":"rq_001a","error":{"code":-32011,"message":"Protocol mismatch","data":{"kind":"PROTOCOL_MISMATCH","retryable":false}}}
 {"jsonrpc":"2.0","id":"rq_002","method":"runtime.health","params":{}}
@@ -42,6 +42,12 @@
 {"jsonrpc":"2.0","id":"rq_tx2","error":{"code":-32011,"message":"Protocol mismatch","data":{"kind":"PROTOCOL_MISMATCH","retryable":false,"safeDetail":"method needs a feature this runtime did not negotiate"}}}
 {"jsonrpc":"2.0","id":"rq_tx3","method":"transaction.rollback","params":{"sessionId":"s_001","sessionGeneration":1,"ownerId":"tab_001","transactionId":"tx_001"}}
 {"jsonrpc":"2.0","id":"rq_tx3","error":{"code":-32011,"message":"Protocol mismatch","data":{"kind":"PROTOCOL_MISMATCH","retryable":false,"safeDetail":"method needs a feature this runtime did not negotiate"}}}
+{"jsonrpc":"2.0","id":"rq_wr1","method":"write.begin","params":{"sessionId":"s_001","sessionGeneration":1,"ownerId":"tab_001","environment":"test","confirmed":true}}
+{"jsonrpc":"2.0","id":"rq_wr1","error":{"code":-32011,"message":"Protocol mismatch","data":{"kind":"PROTOCOL_MISMATCH","retryable":false,"safeDetail":"method needs a feature this runtime did not negotiate"}}}
+{"jsonrpc":"2.0","id":"rq_wr2","method":"write.apply","params":{"sessionId":"s_001","sessionGeneration":1,"ownerId":"tab_001","transactionId":"tx_001","statements":[{"sql":"DELETE FROM sample WHERE id = 1","expectOne":true}]}}
+{"jsonrpc":"2.0","id":"rq_wr2","error":{"code":-32011,"message":"Protocol mismatch","data":{"kind":"PROTOCOL_MISMATCH","retryable":false,"safeDetail":"method needs a feature this runtime did not negotiate"}}}
+{"jsonrpc":"2.0","id":"rq_wr3","method":"write.savepoint","params":{"sessionId":"s_001","sessionGeneration":1,"ownerId":"tab_001","transactionId":"tx_001","action":"create"}}
+{"jsonrpc":"2.0","id":"rq_wr3","error":{"code":-32011,"message":"Protocol mismatch","data":{"kind":"PROTOCOL_MISMATCH","retryable":false,"safeDetail":"method needs a feature this runtime did not negotiate"}}}
 {"jsonrpc":"2.0","id":"rq_014","method":"connection.close","params":{"sessionId":"s_001","sessionGeneration":1}}
 {"jsonrpc":"2.0","id":"rq_014","result":{"closed":true}}
-{"jsonrpc":"2.0","method":"runtime.restarted","params":{"reason":"unexpected-exit","pendingExecutions":"unknown","previousBuild":"1.0.0-rc.2"}}
+{"jsonrpc":"2.0","method":"runtime.restarted","params":{"reason":"unexpected-exit","pendingExecutions":"unknown","previousBuild":"1.0.0-rc.3"}}

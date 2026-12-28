@@ -75,7 +75,7 @@ pub(crate) enum Event {
 	Transaction {
 		session: String,
 		request: String,
-		result: Result<(), RpcError>,
+		result: Result<u64, RpcError>,
 	},
 	/// The worker panicked. Whether a running statement committed cannot be proven, so the
 	/// registry reports `unknown` (`nyala/rpc/README.md` section 5).

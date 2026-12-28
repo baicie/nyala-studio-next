@@ -12,13 +12,15 @@
 //! onto the v1 error table is recorded in `docs/adr/0002-rust-runtime-workspace.md`.
 
 use std::fmt;
-use std::fs::{self, File};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::transaction::Action;
+use crate::write;
+mod writer;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::{Connection, ErrorCode, OpenFlags, MAIN_DB};
 
@@ -58,6 +60,7 @@ struct Hooks {
 pub struct Database {
 	connection: Connection,
 	hooks: Arc<Hooks>,
+	writer: Box<writer::Writer>,
 	read_only: bool,
 }
 
@@ -77,8 +80,9 @@ impl Database {
 	/// Nothing is created. The file must pass the probe, and a read-write request must get write
 	/// access.
 	pub fn open(path: &str, read_only: bool) -> Result<Database, RpcError> {
-		let path = resolve(path)?;
-		check_read_access(&path)?;
+		let requested = path;
+		let path = resolve(requested)?;
+		let writer = Box::new(writer::Writer::new(requested, &path)?);
 
 		// Without SQLITE_OPEN_CREATE, a missing file is an error and never becomes a new
 		// database. The path is canonical, so it cannot start with `file:` and SQLite never
@@ -91,7 +95,18 @@ impl Database {
 			OpenFlags::SQLITE_OPEN_READ_WRITE
 		};
 		let flags = mode | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-		let mut connection = Connection::open_with_flags(&path, flags).map_err(open_error)?;
+		let mut connection = Connection::open_with_flags(&path, flags).map_err(|error| {
+			// On Unix even a short File::open/drop probe can release SQLite's
+			// POSIX locks on another connection to this file.
+			if error.sqlite_error_code() == Some(ErrorCode::CannotOpen) && path.exists() {
+				return RpcError::with_detail(
+					ErrorKind::PermissionDenied,
+					"the operating system denied access to the file",
+				);
+			}
+			open_error(error)
+		})?;
+		writer.verify_identity()?;
 
 		// When SQLite may not write a file, it opens it read-only instead of failing. A
 		// read-write session must not be reported for such a file.
@@ -130,6 +145,7 @@ impl Database {
 			.map_err(|_| RpcError::new(ErrorKind::Internal))?;
 		Ok(Database {
 			connection,
+			writer,
 			hooks,
 			read_only: opened_read_only,
 		})
@@ -223,7 +239,17 @@ impl Database {
 		Ok(())
 	}
 
-	pub(crate) fn transaction(&self, action: Action) -> Result<(), RpcError> {
+	pub(crate) fn transaction(
+		&self,
+		action: Action,
+		statements: &mut [write::Statement],
+	) -> Result<u64, RpcError> {
+		if action == Action::WriteBegin || self.writer.active() {
+			if !self.read_only || !self.connection.is_autocommit() {
+				return Err(write::denied());
+			}
+			return self.writer.transaction(action, statements);
+		}
 		let begin = action == Action::Begin;
 		if !self.read_only || self.connection.is_autocommit() != begin {
 			return Err(RpcError::new(if begin {
@@ -234,12 +260,14 @@ impl Database {
 		}
 		// No other statement runs on this worker during a control operation.
 		// Keep the authorizer installed, including while COMMIT can fail.
-		self.set_policy(Policy::Control)?;
-		let result = self.connection.execute_batch(match action {
+		let control = match action {
 			Action::Begin => "BEGIN DEFERRED",
 			Action::Commit => "COMMIT",
 			Action::Rollback => "ROLLBACK",
-		});
+			_ => return Err(write::denied()),
+		};
+		self.set_policy(Policy::Control)?;
+		let result = self.connection.execute_batch(control);
 		let active = !self.connection.is_autocommit();
 		self.set_policy(if active {
 			Policy::InTransaction
@@ -253,7 +281,7 @@ impl Database {
 				ErrorKind::UnknownCommitStatus
 			}));
 		}
-		Ok(())
+		Ok(0)
 	}
 
 	/// A handle that interrupts a statement running on this connection from another thread,
@@ -263,6 +291,7 @@ impl Database {
 	pub(crate) fn interrupt_handle(&self) -> ConnectionInterrupt {
 		ConnectionInterrupt {
 			handle: self.connection.get_interrupt_handle(),
+			writer: self.writer.interrupt.clone(),
 		}
 	}
 
@@ -274,6 +303,7 @@ impl Database {
 	pub fn close(self) -> Result<(), (Database, RpcError)> {
 		let Database {
 			connection,
+			writer,
 			hooks,
 			read_only,
 		} = self;
@@ -285,6 +315,7 @@ impl Database {
 			(
 				Database {
 					connection,
+					writer,
 					hooks,
 					read_only,
 				},
@@ -301,10 +332,13 @@ impl Database {
 /// worker drops it before it closes the connection.
 pub(crate) struct ConnectionInterrupt {
 	handle: rusqlite::InterruptHandle,
+	writer: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl ConnectionInterrupt {
 	pub(crate) fn interrupt(&self) {
+		self.writer
+			.store(true, std::sync::atomic::Ordering::Release);
 		self.handle.interrupt();
 	}
 }
@@ -345,14 +379,6 @@ fn resolve(requested: &str) -> Result<PathBuf, RpcError> {
 		return Err(invalid("file is empty"));
 	}
 	Ok(resolved)
-}
-
-/// Opens the file for reading, so that a refusal by the operating system is reported as
-/// `PERMISSION_DENIED`. SQLite would only report that it cannot open the file.
-fn check_read_access(path: &Path) -> Result<(), RpcError> {
-	File::open(path)
-		.map(drop)
-		.map_err(|error| io_error(&error, "file cannot be opened"))
 }
 
 /// Accepts drive-absolute paths (`C:\…`) only. A UNC path (`\\server\share\…`) makes Windows open
@@ -537,7 +563,7 @@ mod tests {
 		database.enable_transactions().unwrap();
 		for finish in [Action::Commit, Action::Rollback] {
 			assert!(database.connection.execute_batch("BEGIN").is_err());
-			database.transaction(Action::Begin).unwrap();
+			database.transaction(Action::Begin, &mut []).unwrap();
 			for sql in [
 				"COMMIT",
 				"END",
@@ -548,7 +574,7 @@ mod tests {
 				assert!(database.connection.execute_batch(sql).is_err(), "{sql}");
 				assert!(!database.connection.is_autocommit());
 			}
-			database.transaction(finish).unwrap();
+			database.transaction(finish, &mut []).unwrap();
 			assert!(database.connection.is_autocommit());
 			assert!(database
 				.connection

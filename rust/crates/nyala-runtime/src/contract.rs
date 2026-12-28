@@ -18,7 +18,7 @@ pub struct ErrorKindSpec {
 }
 
 /// Request methods of the v1 catalog (`nyala/rpc/README.md` section 4), in contract order.
-pub const REQUEST_METHODS: [&str; 17] = [
+pub const REQUEST_METHODS: [&str; 20] = [
 	"runtime.hello",
 	"runtime.health",
 	"connection.test",
@@ -36,6 +36,9 @@ pub const REQUEST_METHODS: [&str; 17] = [
 	"transaction.begin",
 	"transaction.commit",
 	"transaction.rollback",
+	"write.begin",
+	"write.apply",
+	"write.savepoint",
 ];
 
 /// Notification methods of the v1 catalog. v1 defines none in the client-to-runtime direction.
@@ -45,7 +48,7 @@ pub const NOTIFICATION_METHODS: [&str; 2] = ["query.stateChanged", "runtime.rest
 pub const ID_PATTERN: &str = "^[a-z]{1,4}_[A-Za-z0-9]{1,64}$";
 
 /// Entries of `error-codes.json`; `error.rs` names them in its `match`.
-pub const ERROR_KIND_COUNT: usize = 19;
+pub const ERROR_KIND_COUNT: usize = 20;
 
 pub const PARSE_ERROR: ErrorKindSpec = ErrorKindSpec {
 	kind: "PARSE_ERROR",
@@ -158,5 +161,11 @@ pub const UNKNOWN_COMMIT_STATUS: ErrorKindSpec = ErrorKindSpec {
 pub const RESOURCE_LIMIT: ErrorKindSpec = ErrorKindSpec {
 	kind: "RESOURCE_LIMIT",
 	code: -32014,
+	retryable: false,
+};
+
+pub const WRITE_CONFLICT: ErrorKindSpec = ErrorKindSpec {
+	kind: "WRITE_CONFLICT",
+	code: -32015,
 	retryable: false,
 };

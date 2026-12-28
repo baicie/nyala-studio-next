@@ -8,6 +8,7 @@ import { toErrorMessage } from '../../../base/common/errorMessage.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { join } from '../../../base/common/path.js';
 import { localize } from '../../../nls.js';
+import { IDialogMainService } from '../../dialogs/electron-main/dialogMainService.js';
 import { IEnvironmentMainService } from '../../environment/electron-main/environmentMainService.js';
 import { ILifecycleMainService } from '../../lifecycle/electron-main/lifecycleMainService.js';
 import { ILogger } from '../../log/common/log.js';
@@ -41,7 +42,8 @@ export class NyalaRuntimeMainHandler extends Disposable implements INyalaRuntime
 
 	constructor(
 		@ILifecycleMainService lifecycleMainService: ILifecycleMainService,
-		@IWindowsMainService windowsMainService: IWindowsMainService,
+		@IWindowsMainService private readonly windowsMainService: IWindowsMainService,
+		@IDialogMainService private readonly dialogMainService: IDialogMainService,
 		@IEnvironmentMainService private readonly environmentMainService: IEnvironmentMainService,
 		@IProductService private readonly productService: IProductService,
 		@ILoggerMainService loggerService: ILoggerMainService,
@@ -68,7 +70,32 @@ export class NyalaRuntimeMainHandler extends Disposable implements INyalaRuntime
 
 	/** The channel the renderer talks to (`nyalaRuntimeChannel.ts`). */
 	createChannel(): NyalaRuntimeChannel {
-		return NyalaRuntimeChannel.withLogger(this, this.logger);
+		return NyalaRuntimeChannel.withLogger(this, this.logger, async (windowId, target, environment, action) => {
+			const window = this.windowsMainService.getWindowById(windowId)?.win;
+			if (!window || window.isDestroyed()) {
+				return false;
+			}
+			const database = target.driver === 'sqlite' ? target.path : localize('nyalaWriteNetworkTarget', "Server {0}:{1}\nDatabase {2}\nUser {3}", target.host, target.port, target.database, target.user);
+			const label = environment === 'test' ? localize('nyalaWriteTest', "Test") : localize('nyalaWriteDevelopment', "Development");
+			const commit = action === 'commit';
+			// The platform may reorder buttons or change the default action. Pressing Enter
+			// alone must never grant write access or commit a transaction.
+			const { response, checkboxChecked } = await this.dialogMainService.showMessageBox({
+				type: 'warning',
+				message: commit
+					? localize('nyalaWriteCommit', "Commit all changes in this transaction? You cannot undo this with Rollback.")
+					: localize('nyalaWriteBegin', "Allow changes to this database for one transaction?"),
+				detail: localize('nyalaWriteDetails', "{0} · {1}\n{2}", label, target.driver, database),
+				checkboxLabel: localize('nyalaWriteCheck', "I verified that this is a non-production database."),
+				checkboxChecked: false,
+				buttons: [
+					commit ? localize('nyalaWriteCommitButton', "Commit Changes") : localize('nyalaWriteAllowButton', "Allow Writes"),
+					localize('nyalaWriteCancel', "Cancel")
+				],
+				cancelId: 1,
+			}, window);
+			return response === 0 && checkboxChecked && !window.isDestroyed();
+		});
 	}
 
 	private createSupervisor(windowId: number): NyalaRuntimeSupervisor {

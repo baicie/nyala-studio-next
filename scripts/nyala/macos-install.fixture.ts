@@ -12,7 +12,7 @@ import type { BundleIdentity } from './macos-bundle.ts';
 import { MacInstall, type InstallActions } from './macos-install.ts';
 
 function identity(tag: string): BundleIdentity {
-	return { commit: tag.repeat(40), version: '1.0.0-rc.2', runtimeSha256: tag.repeat(64), codeHash: tag.repeat(40) };
+	return { commit: tag.repeat(40), version: '1.0.0-rc.3', runtimeSha256: tag.repeat(64), codeHash: tag.repeat(40) };
 }
 
 export function fixture(t: TestContext) {

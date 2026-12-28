@@ -3,7 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-//! MySQL 8 read-only preview. An authenticated session owns one data socket and
+//! MySQL 8 sessions default to read-only, including implicit transactions.
+//! An authenticated session owns one data socket and
 //! one control socket. They are never pooled, reconnected or redirected by a URL.
 
 use crate::binding::Binding;
@@ -12,6 +13,7 @@ use crate::remote::Target;
 use crate::worker::{
 	Collected, MetadataCall, Outcome, State, Stop, MAX_RESULT_BYTES, MAX_RESULT_ROWS,
 };
+use crate::write;
 use futures_util::TryStreamExt;
 use serde_json::{json, Map, Value};
 use sqlx_core::{
@@ -41,7 +43,7 @@ use tokio::time::{sleep, timeout};
 mod lexical;
 mod metadata;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod values;
 
 pub(crate) use crate::readonly::mysql as validate;
@@ -126,6 +128,7 @@ struct Pair {
 	id: u64,
 	uuid: String,
 	rollback_only: bool,
+	writable: bool,
 }
 
 impl Pair {
@@ -138,6 +141,7 @@ pub(crate) struct Database {
 	runtime: Runtime,
 	pair: RefCell<Option<Pair>>,
 	database: String,
+	production: bool,
 	version: String,
 	elapsed_ms: u64,
 	closing: Arc<AtomicBool>,
@@ -175,6 +179,9 @@ fn connect_with(options: MySqlConnectOptions) -> Result<Database, RpcError> {
 	Ok(Database {
 		runtime,
 		pair: RefCell::new(Some(pair)),
+		production: write::production(options.get_host())
+			|| write::production(options.get_username())
+			|| write::production(&database),
 		database,
 		version,
 		elapsed_ms: start.elapsed().as_millis() as u64,
@@ -224,13 +231,17 @@ async fn authenticate(options: &MySqlConnectOptions) -> Result<(Pair, String), R
 			id,
 			uuid,
 			rollback_only: false,
+			writable: false,
 		},
 		version,
 	))
 }
 
 impl Database {
-	pub(crate) fn begin_transaction(&self) -> Result<(), RpcError> {
+	pub(crate) fn begin_transaction(&self, writable: bool) -> Result<(), RpcError> {
+		if writable && self.production {
+			return Err(write::denied());
+		}
 		let mut holder = self.pair.borrow_mut();
 		let pair = holder.as_mut().ok_or_else(lost)?;
 		if pair.in_transaction() {
@@ -246,7 +257,14 @@ impl Database {
 					.await?;
 				MySqlTransactionManager::begin(
 					data,
-					Some("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY".into_sql_str()),
+					Some(
+						if writable {
+							"START TRANSACTION READ WRITE"
+						} else {
+							"START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY"
+						}
+						.into_sql_str(),
+					),
 				)
 				.await?;
 				data.execute("SAVEPOINT nyala_owner").await
@@ -257,7 +275,35 @@ impl Database {
 			holder.take();
 			return Err(lost());
 		}
+		pair.writable = writable;
 		Ok(())
+	}
+
+	pub(crate) fn write(&self, op: write::Operation<'_>) -> Result<u64, RpcError> {
+		let mut holder = self.pair.borrow_mut();
+		let pair = holder.as_mut().ok_or_else(lost)?;
+		if !pair.writable || pair.rollback_only || !pair.in_transaction() {
+			return Err(RpcError::new(ErrorKind::InvalidSession));
+		}
+		let mut writer = Writer {
+			data: &mut pair.data,
+			database: &self.database,
+		};
+		let result = self.runtime.block_on(async {
+			tokio::select! {
+				result = timeout(write::TIMEOUT, write::network(&mut writer, write::Driver::Mysql, op)) =>
+					result.unwrap_or_else(|_| Err(RpcError::new(ErrorKind::QueryTimeout))),
+				_ = self.stopping(None) => Err(RpcError::new(ErrorKind::RuntimeLost)),
+			}
+		});
+		if let Err(error) = &result {
+			if crate::transaction::connection_lost(error.kind) {
+				holder.take();
+			} else {
+				pair.rollback_only = true;
+			}
+		}
+		result
 	}
 
 	pub(crate) fn commit_transaction(&self) -> Result<(), RpcError> {
@@ -293,6 +339,7 @@ impl Database {
 			return Err(RpcError::new(ErrorKind::UnknownCommitStatus));
 		}
 		pair.rollback_only = false;
+		pair.writable = false;
 		Ok(())
 	}
 
@@ -381,7 +428,11 @@ impl Database {
 		let started = Instant::now();
 		let mut holder = self.pair.borrow_mut();
 		let result = match holder.as_mut() {
-			Some(pair) if pair.in_transaction() != (mode == Mode::Manual) || pair.rollback_only => {
+			Some(pair)
+				if pair.writable
+					|| pair.in_transaction() != (mode == Mode::Manual)
+					|| pair.rollback_only =>
+			{
 				Err(RpcError::new(ErrorKind::InvalidSession))
 			}
 			Some(pair) => self
@@ -624,16 +675,7 @@ async fn collect(
 	if !matches!(statement.parameters(), Some(sqlx_core::Either::Right(n)) if n == bindings.len()) {
 		return Err(invalid());
 	}
-	let mut query = statement.query();
-	for value in bindings {
-		query = match value {
-			Binding::Null => query.bind(Option::<String>::None),
-			Binding::Text(v) => query.bind(v.as_str()),
-			Binding::Boolean(v) => query.bind(*v),
-			Binding::Integer(v) => query.bind(*v),
-			Binding::Real(v) => query.bind(*v),
-		};
-	}
+	let query = bind(&statement, bindings);
 	running.set(true);
 	let mut stream = query.fetch(&mut *data);
 	let mut rows = Vec::new();
@@ -654,4 +696,73 @@ async fn collect(
 		rows,
 		stream: None,
 	})
+}
+
+fn bind<'a>(
+	statement: &'a sqlx_mysql::MySqlStatement,
+	bindings: &'a [Binding],
+) -> sqlx_core::query::Query<'a, sqlx_mysql::MySql, sqlx_mysql::MySqlArguments> {
+	let mut query = statement.query();
+	for value in bindings {
+		query = match value {
+			Binding::Null => query.bind(Option::<String>::None),
+			Binding::Text(v) => query.bind(v.as_str()),
+			Binding::Boolean(v) => query.bind(*v),
+			Binding::Integer(v) => query.bind(*v),
+			Binding::Real(v) => query.bind(*v),
+		};
+	}
+	query
+}
+
+struct Writer<'a> {
+	data: &'a mut MySqlConnection,
+	database: &'a str,
+}
+
+impl write::Network for Writer<'_> {
+	async fn control(&mut self, sql: &'static str) -> Result<(), RpcError> {
+		self.data
+			.execute(sql)
+			.await
+			.map(|_| ())
+			.map_err(mysql_error)
+	}
+
+	async fn execute(&mut self, item: &write::Statement) -> Result<u64, RpcError> {
+		if item
+			.schema
+			.as_deref()
+			.is_some_and(|name| name != self.database)
+		{
+			return Err(write::denied());
+		}
+		// Hold the table's metadata lock until transaction end. Checking the
+		// engine before taking the lock would race a concurrent ALTER TABLE.
+		let name = write::Driver::Mysql.quote(&item.table);
+		query(AssertSqlSafe(format!("SELECT 1 FROM {name} LIMIT 0")))
+			.execute(&mut *self.data)
+			.await
+			.map_err(mysql_error)?;
+		let allowed = query("SELECT 1 FROM information_schema.TABLES WHERE BINARY TABLE_SCHEMA = BINARY DATABASE() AND BINARY TABLE_NAME = BINARY ? AND TABLE_TYPE='BASE TABLE' AND ENGINE='InnoDB'")
+			.bind(&item.table).fetch_optional(&mut *self.data).await.map_err(mysql_error)?;
+		if allowed.is_none() {
+			return Err(write::denied());
+		}
+		let statement = self
+			.data
+			.prepare(AssertSqlSafe(item.sql.as_str()).into_sql_str())
+			.await
+			.map_err(mysql_error)?;
+		if !statement.columns().is_empty()
+			|| !matches!(statement.parameters(), Some(sqlx_core::Either::Right(n)) if n == item.bindings.len())
+		{
+			return Err(invalid());
+		}
+		let result = bind(&statement, &item.bindings)
+			.execute(&mut *self.data)
+			.await
+			.map_err(mysql_error)?;
+		Ok(result.rows_affected())
+	}
 }

@@ -200,6 +200,7 @@ export class NyalaQueryEditorPane extends AbstractTextCodeEditor<ICodeEditorView
 		const context = this.currentContext;
 		const state = context?.transactionState ?? 'idle';
 		this.transactionLabel.dataset.state = state;
+		this.transactionLabel.classList.toggle('nyala-writable', !!context?.transaction?.write);
 		this.transactionLabel.textContent = transactionLabel(context);
 		this.transactionLabel.hidden = state === 'idle';
 		this.transactionLabel.setAttribute('aria-label', context?.transactionIssue?.message ?? this.transactionLabel.textContent);
@@ -223,7 +224,9 @@ export class NyalaQueryEditorPane extends AbstractTextCodeEditor<ICodeEditorView
 		this.statusLabel.classList.remove('nyala-query-status-unbound');
 		this.statusLabel.textContent = context.binding.profileName;
 		const parts: string[] = [];
-		if (context.readOnly) {
+		if (context.transaction?.write && context.transaction.ownerId === context.ownerId) {
+			parts.push(context.transaction.write.environment === 'test' ? localize('nyala.write.test', "Test") : localize('nyala.write.development', "Development"));
+		} else if (context.readOnly) {
 			parts.push(localize('nyala.query.status.readOnly', 'read-only'));
 		}
 		if (context.defaultDatabase) {
@@ -253,7 +256,16 @@ function transactionLabel(context: NyalaQueryContext | undefined): string {
 	const name = context?.transaction?.tabName ?? '';
 	switch (context?.transactionState) {
 		case 'beginning': return localize('nyala.tx.starting', "Beginning transaction · {0}", name);
-		case 'active': return localize('nyala.tx.active', "Transaction active · {0} · Closing rolls back", name);
+		case 'writing': return localize('nyala.write.pending', "Write request in progress");
+		case 'active': {
+			const write = context?.transaction?.write;
+			if (write) {
+				return write.savepointRows === undefined
+					? localize('nyala.write.active', "Write transaction · {0} rows affected · Not committed", write.affectedRows)
+					: localize('nyala.write.saved', "Write transaction · {0} rows affected · Savepoint at {1}", write.affectedRows, write.savepointRows);
+			}
+			return localize('nyala.tx.active', "Transaction active · {0} · Closing rolls back", name);
+		}
 		case 'blocked': return localize('nyala.tx.blocked', "Transaction owned by {0}", name);
 		case 'committing': return localize('nyala.tx.committing', "Committing transaction · {0}", name);
 		case 'rolling-back': return localize('nyala.tx.rollingBack', "Rolling back transaction · {0}", name);

@@ -108,7 +108,7 @@ fn fixture_file(name: &str) -> Vec<u8> {
 	std::fs::read(dir.join(name)).unwrap()
 }
 
-fn fixture(suffix: &str) -> Value {
+pub(crate) fn fixture(suffix: &str) -> Value {
 	let mut input = params();
 	input["port"] = json!(String::from_utf8(fixture_file("port"))
 		.unwrap()
@@ -140,7 +140,7 @@ fn live_mysql_bindings_use_prepared_values() {
 	let stop = AtomicU8::new(0);
 	for manual in [false, true] {
 		if manual {
-			db.begin_transaction().unwrap();
+			db.begin_transaction(false).unwrap();
 		}
 		let result = db.execute_bound(sql, Duration::from_secs(5), &stop, manual, &values);
 		assert_eq!(result.state, State::Completed, "{:?}", result.error);
@@ -206,9 +206,9 @@ fn live_mysql_manual_snapshot_and_rollback_after_failure() {
 	let stop = AtomicU8::new(0);
 	let identity = "SELECT CONNECTION_ID(), label FROM source_marker";
 	let execute = |sql| db.execute_in_transaction(sql, Duration::from_secs(4), &stop);
-	db.begin_transaction().unwrap();
+	db.begin_transaction(false).unwrap();
 	assert_eq!(
-		db.begin_transaction().unwrap_err().kind,
+		db.begin_transaction(false).unwrap_err().kind,
 		ErrorKind::InvalidSession
 	);
 	let before = execute(identity);
@@ -248,7 +248,7 @@ fn live_mysql_manual_snapshot_and_rollback_after_failure() {
 			ErrorKind::ReadOnlyDenied,
 		),
 	] {
-		db.begin_transaction().unwrap();
+		db.begin_transaction(false).unwrap();
 		let outcome = execute(sql);
 		assert_eq!(outcome.state, State::Failed, "{outcome:?}");
 		assert_eq!(outcome.error.unwrap().kind, kind);
@@ -258,7 +258,7 @@ fn live_mysql_manual_snapshot_and_rollback_after_failure() {
 		db.rollback_transaction().unwrap();
 	}
 	for cancel in [false, true] {
-		db.begin_transaction().unwrap();
+		db.begin_transaction(false).unwrap();
 		let outcome = std::thread::scope(|scope| {
 			let duration = if cancel {
 				scope.spawn(|| {
@@ -286,7 +286,7 @@ fn live_mysql_manual_snapshot_and_rollback_after_failure() {
 fn live_mysql_manual_loss_discards_both_sockets() {
 	for operation in ["query", "commit", "rollback"] {
 		let db = connect(fixture("b").as_object().unwrap(), true).unwrap();
-		db.begin_transaction().unwrap();
+		db.begin_transaction(false).unwrap();
 		let execute =
 			|| db.execute_in_transaction("SELECT 1", Duration::from_secs(2), &AtomicU8::new(0));
 		assert_eq!(execute().state, State::Completed);
@@ -311,7 +311,7 @@ fn live_mysql_manual_loss_discards_both_sockets() {
 		}
 		assert!(db.pair.borrow().is_none());
 		assert_eq!(
-			db.begin_transaction().unwrap_err().kind,
+			db.begin_transaction(false).unwrap_err().kind,
 			ErrorKind::NetworkUnreachable
 		);
 		assert_eq!(execute().state, State::Unknown);
@@ -332,14 +332,19 @@ fn live_mysql_metadata_values_and_permissions() {
 		json!([{"kind":"schema","name":"nyala_a"}])
 	);
 	let mut request = json!({"schema":"nyala_a","kinds":["table"],"limit":1});
-	for (i, name) in ["completion_probe", "events", "export_rows", "source_marker"]
-		.into_iter()
-		.enumerate()
-	{
+	let names = [
+		"completion_probe",
+		"events",
+		"export_rows",
+		"source_marker",
+		"write_denied",
+		"write_probe",
+	];
+	for (i, name) in names.into_iter().enumerate() {
 		let page = list(request.clone());
 		assert_eq!(page["objects"][0]["name"], name);
-		assert_eq!(page["hasMore"], i < 3);
-		if i < 3 {
+		assert_eq!(page["hasMore"], i + 1 < names.len());
+		if i + 1 < names.len() {
 			request["cursor"] = page["nextCursor"].clone();
 		}
 	}
@@ -782,4 +787,42 @@ fn live_mysql_estimates_never_execute_or_export_and_data_exports_reuse_the_grid_
 fn live_mysql_catalog_details_and_filters() {
 	let db = connect(fixture("a").as_object().unwrap(), true).unwrap();
 	crate::metadata::verify_remote_catalog("nyala_a", |call, params| db.metadata(call, params));
+}
+
+#[test]
+#[ignore = "requires NYALA_TEST_MYSQL_FIXTURE"]
+fn live_mysql_write_loss_invalidates_commit_without_replay() {
+	let db = connect(fixture("a").as_object().unwrap(), true).unwrap();
+	db.begin_transaction(true).unwrap();
+	let mut batch = write::parse(Some(
+		&json!([{"sql":"INSERT INTO write_probe(id,name) VALUES(8674,'abandon')"}]),
+	))
+	.unwrap();
+	assert_eq!(db.write(write::Operation::Apply(&mut batch)).unwrap(), 1);
+	{
+		let mut holder = db.pair.borrow_mut();
+		let pair = holder.as_mut().unwrap();
+		let kill = format!("KILL CONNECTION {}", pair.id);
+		db.runtime
+			.block_on(pair.control.execute(AssertSqlSafe(kill)))
+			.unwrap();
+	}
+	assert_eq!(
+		db.commit_transaction().unwrap_err().kind,
+		ErrorKind::UnknownCommitStatus
+	);
+	assert_eq!(
+		db.begin_transaction(true).unwrap_err().kind,
+		ErrorKind::NetworkUnreachable
+	);
+	let peer = connect(fixture("a").as_object().unwrap(), true).unwrap();
+	let mut holder = peer.pair.borrow_mut();
+	let row = peer
+		.runtime
+		.block_on(
+			query("SELECT 1 FROM write_probe WHERE id=8674")
+				.fetch_optional(&mut holder.as_mut().unwrap().data),
+		)
+		.unwrap();
+	assert!(row.is_none());
 }

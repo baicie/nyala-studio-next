@@ -116,7 +116,7 @@ export class NyalaQueryDocumentService extends Disposable implements INyalaQuery
 		// Query text is intentionally outside the Workbench hot-exit backup store.
 		this._register(contextService.transactions.onDidNotify(message => notifications.warn(message)));
 		this._register(lifecycle.onWillShutdown(event => event.join(contextService.transactions.shutdown(), {
-			id: 'nyala.query.transactions', label: localize('nyala.tx.shutdown', "Closing read-only transactions")
+			id: 'nyala.query.transactions', label: localize('nyala.tx.shutdown', "Closing transactions")
 		})));
 		this._register(lifecycle.onBeforeShutdown(event => event.veto(this.confirmShutdown(event.reason), 'veto.nyalaQuery')));
 		this._register(lifecycle.onShutdownVeto(() => this.discardOnShutdown = []));
@@ -130,7 +130,22 @@ export class NyalaQueryDocumentService extends Disposable implements INyalaQuery
 			return false;
 		}
 		const record = this.executionService.getExecution(document.queryId);
-		return document.isDirty || (!!record && holdsMutex(record) && !this.confirmedRequests.delete(record.requestId));
+		return this.ownsWrite(document) || document.isDirty || (!!record && holdsMutex(record) && !this.confirmedRequests.delete(record.requestId));
+	}
+
+	private ownsWrite(document: NyalaQueryDocument): boolean {
+		const tx = document.context.transaction;
+		return !!tx?.write && tx.ownerId === document.context.ownerId;
+	}
+
+	private checkWrites(documents: Iterable<NyalaQueryDocument>): boolean {
+		for (const document of documents) {
+			if (this.ownsWrite(document)) {
+				this.notifications.warn(localize('nyala.write.finish', "Commit or roll back the write transaction in {0} before closing.", document.name));
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/** Consent is local to this attempt. Only actual disposal stops a run, after all vetoes and saves. */
@@ -158,6 +173,9 @@ export class NyalaQueryDocumentService extends Disposable implements INyalaQuery
 
 	async confirmClose(documents: readonly NyalaQueryDocument[]): Promise<ConfirmResult> {
 		const unique = [...new Set(documents)];
+		if (!this.checkWrites(unique)) {
+			return ConfirmResult.CANCEL;
+		}
 		const running = () => unique.flatMap(document => {
 			const record = this.executionService.getExecution(document.queryId);
 			return record && holdsMutex(record) ? [record.requestId] : [];
@@ -177,7 +195,7 @@ export class NyalaQueryDocumentService extends Disposable implements INyalaQuery
 				return ConfirmResult.CANCEL;
 			}
 			const current = running();
-			if (current.some(id => !initial.has(id))) {
+			if (!this.checkWrites(unique) || current.some(id => !initial.has(id))) {
 				return ConfirmResult.CANCEL;
 			}
 			// Close All rechecks each group after handling the batch. Allow one immediate recheck
@@ -208,6 +226,9 @@ export class NyalaQueryDocumentService extends Disposable implements INyalaQuery
 
 	private async confirmShutdown(reason: ShutdownReason): Promise<boolean> {
 		this.discardOnShutdown = [];
+		if (!this.checkWrites(this.documents.values())) {
+			return true;
+		}
 		if (this.contextService.transactions.controlPending) {
 			this.notifications.warn(localize('nyala.tx.controlPending', "Wait for the transaction request to finish before closing this window."));
 			return true;
@@ -218,7 +239,7 @@ export class NyalaQueryDocumentService extends Disposable implements INyalaQuery
 			return true;
 		}
 		// A queued request can acquire an execution ID while a dialog is open. Compare the records.
-		const changed = () => this.contextService.transactions.controlPending || this.executionService.executions.some(record => holdsMutex(record) && !initial.has(record));
+		const changed = () => !this.checkWrites(this.documents.values()) || this.contextService.transactions.controlPending || this.executionService.executions.some(record => holdsMutex(record) && !initial.has(record));
 		const needsSave = (document: NyalaQueryDocument) => document.isDirty && !this.drafts.isBackedUp(document);
 		const dirty = Array.from(this.documents.values()).filter(needsSave);
 		if (!dirty.length) {

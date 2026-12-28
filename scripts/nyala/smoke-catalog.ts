@@ -29,7 +29,8 @@ function prepareCatalog(path: string): void {
 			CREATE TABLE catalog_rows(
 				id INTEGER PRIMARY KEY CHECK (id > 0),
 				marker TEXT NOT NULL DEFAULT 'A' REFERENCES source_marker(label),
-				title TEXT NOT NULL
+				title TEXT NOT NULL,
+				note TEXT DEFAULT 'pending'
 			);
 			CREATE UNIQUE INDEX catalog_by_title ON catalog_rows(title);
 			CREATE TABLE "literal%_name"(value TEXT);
@@ -202,6 +203,42 @@ export async function checkCatalog(database: string, addConnection: (page: Page,
 		await page.locator(COLUMNS).first().waitFor();
 		return '105 rows, pages 1 to 100 and 101 to 105, back navigation, refreshed structure';
 	});
+	await step('P8.4 and P8.5 edit and preview a batch without granting writes', async page => {
+		await section(page, 'Data');
+		await checkPage(page, 1, 100, 'A');
+		const object = page.locator(OBJECT);
+		await object.locator('.nyala-object-edit').click();
+		const rows = object.locator('.nyala-edit-grid tbody tr');
+		const value = object.locator('.nyala-edit-value');
+		await rows.first().locator('td[data-column="title"]').click();
+		await value.fill('don\'t inline');
+		await rows.first().locator('td[data-column="note"]').click();
+		await object.locator('.nyala-edit-null').click();
+		await rows.nth(1).locator('td[data-column="title"]').click();
+		await object.locator('.nyala-edit-delete').click();
+		await object.locator('.nyala-edit-add').click();
+		await value.fill('106');
+		await rows.last().locator('td[data-column="title"]').click();
+		await value.fill('new title');
+		await object.locator('.nyala-edit-preview').click();
+		const changes = object.locator('.nyala-edit-changes');
+		const preview = await changes.innerText({ timeout: 8_000 });
+		const sql = (await changes.locator('td.nyala-object-ddl').allTextContents()).join(' ');
+		check(['row-1', 'pending', 'NULL', 'don\'t inline', 'new title'].every(text => preview.includes(text)), 'Missing before/after or NULL');
+		check(['UPDATE', 'DELETE', 'INSERT', 'WHERE', '?'].every(text => sql.includes(text)) && !sql.includes('inline') && !sql.includes('new title'), 'Expected three bound DML operations');
+		await object.locator('.nyala-edit-apply').click();
+		await pick(page, 'Stay read-only');
+		await object.locator('.nyala-edit-discard').click({ timeout: 8_000 });
+		await page.locator('.monaco-dialog-box').getByRole('button', { name: 'Discard Draft' }).click({ timeout: 8_000 });
+		await checkPage(page, 1, 100, 'A');
+		const db = new DatabaseSync(database, { readOnly: true });
+		try {
+			check(db.prepare('SELECT count(*) AS n FROM catalog_rows WHERE title = \'row-\' || id AND note = \'pending\'').get()?.n === 105, 'Preview or cancellation changed the fixture');
+		} finally {
+			db.close();
+		}
+		return 'UPDATE, DELETE, INSERT with placeholders, explicit NULL, before/after, read-only default, discard preserved all 105 rows';
+	});
 	await step('P7.1 search opens an independent view page', async page => {
 		await runCommand(page, 'Nyala: Find Database Object');
 		const input = page.locator(QUICK_INPUT);
@@ -229,5 +266,12 @@ export async function checkCatalog(database: string, addConnection: (page: Page,
 		return 'manual execution returned 105 on the original connection';
 	});
 	check(bound, 'Missing SQL editor after generating COUNT');
+	await step('P8.1 SQL tab defaults to read-only', async page => {
+		await runCommand(page, 'Nyala: Begin Write Transaction');
+		await pick(page, 'Stay read-only');
+		await until('read-only query context', async () => (await api<ISmokeContext[]>(page, 'contexts')).some(context =>
+			context.profileId === profileId && context.canExecute && !context.transactionId));
+		return 'declining write access preserved the current read-only session';
+	});
 	return bound;
 }

@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nyala.studio/rpc/v1/nyala-rpc.v1.schema.json",
-  "title": "Nyala RPC envelope v1.5",
-  "description": "Nyala Studio stdio RPC v1.5 的可执行合同。成功响应的 result 由校验脚本按配对请求的方法做方法级校验。",
+  "title": "Nyala RPC envelope v1.7",
+  "description": "Nyala Studio stdio RPC v1.7 的可执行合同。成功响应的 result 由校验脚本按配对请求的方法做方法级校验。",
   "oneOf": [
     {
       "$ref": "#/$defs/request"
@@ -652,6 +652,78 @@
             }
           },
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "properties": {
+            "jsonrpc": {
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "method": {
+              "const": "write.begin"
+            },
+            "params": {
+              "$ref": "#/$defs/method.write.begin.params"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "properties": {
+            "jsonrpc": {
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "method": {
+              "const": "write.apply"
+            },
+            "params": {
+              "$ref": "#/$defs/method.write.apply.params"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "properties": {
+            "jsonrpc": {
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "method": {
+              "const": "write.savepoint"
+            },
+            "params": {
+              "$ref": "#/$defs/method.write.savepoint.params"
+            }
+          },
+          "additionalProperties": false
         }
       ]
     },
@@ -898,7 +970,7 @@
               "minLength": 1
             },
             "readOnly": {
-              "type": "boolean"
+              "const": true
             }
           },
           "additionalProperties": false
@@ -1044,7 +1116,7 @@
               "minLength": 1
             },
             "readOnly": {
-              "type": "boolean"
+              "const": true
             },
             "profileId": {
               "type": "string",
@@ -1197,7 +1269,7 @@
               ]
             },
             "readOnly": {
-              "type": "boolean"
+              "const": true
             },
             "cancel": {
               "type": "string",
@@ -1639,33 +1711,7 @@
           ]
         },
         "bindings": {
-          "type": "array",
-          "minItems": 1,
-          "maxItems": 64,
-          "items": {
-            "type": "object",
-            "required": [
-              "type",
-              "value"
-            ],
-            "properties": {
-              "type": {
-                "type": "string",
-                "enum": [
-                  "text",
-                  "integer",
-                  "real",
-                  "boolean",
-                  "null"
-                ]
-              },
-              "value": {
-                "type": "string",
-                "maxLength": 4096
-              }
-            },
-            "additionalProperties": false
-          }
+          "$ref": "#/$defs/bindings"
         },
         "timeoutMs": {
           "type": "integer",
@@ -2147,6 +2193,9 @@
         },
         "transactionId": {
           "$ref": "#/$defs/id"
+        },
+        "confirmed": {
+          "const": true
         }
       },
       "additionalProperties": false
@@ -2204,6 +2253,209 @@
         },
         "state": {
           "const": "rolledBack"
+        }
+      },
+      "additionalProperties": false
+    },
+    "bindings": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "required": [
+          "type",
+          "value"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "text",
+              "integer",
+              "real",
+              "boolean",
+              "null"
+            ]
+          },
+          "value": {
+            "type": "string",
+            "maxLength": 4096
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "method.write.begin.params": {
+      "type": "object",
+      "required": [
+        "sessionId",
+        "sessionGeneration",
+        "ownerId",
+        "environment",
+        "confirmed"
+      ],
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/id"
+        },
+        "sessionGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "ownerId": {
+          "$ref": "#/$defs/id"
+        },
+        "environment": {
+          "type": "string",
+          "enum": [
+            "development",
+            "test"
+          ]
+        },
+        "confirmed": {
+          "const": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "method.write.begin.result": {
+      "type": "object",
+      "required": [
+        "transactionId",
+        "state"
+      ],
+      "properties": {
+        "transactionId": {
+          "$ref": "#/$defs/id"
+        },
+        "state": {
+          "const": "active"
+        }
+      },
+      "additionalProperties": false
+    },
+    "method.write.apply.params": {
+      "type": "object",
+      "required": [
+        "sessionId",
+        "sessionGeneration",
+        "ownerId",
+        "transactionId",
+        "statements"
+      ],
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/id"
+        },
+        "sessionGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "ownerId": {
+          "$ref": "#/$defs/id"
+        },
+        "transactionId": {
+          "$ref": "#/$defs/id"
+        },
+        "statements": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "type": "object",
+            "required": [
+              "sql"
+            ],
+            "properties": {
+              "sql": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 16384
+              },
+              "bindings": {
+                "$ref": "#/$defs/bindings"
+              },
+              "expectOne": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "method.write.apply.result": {
+      "type": "object",
+      "required": [
+        "transactionId",
+        "affectedRows",
+        "statementCount"
+      ],
+      "properties": {
+        "transactionId": {
+          "$ref": "#/$defs/id"
+        },
+        "affectedRows": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "statementCount": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "additionalProperties": false
+    },
+    "method.write.savepoint.params": {
+      "type": "object",
+      "required": [
+        "sessionId",
+        "sessionGeneration",
+        "ownerId",
+        "transactionId",
+        "action"
+      ],
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/id"
+        },
+        "sessionGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "ownerId": {
+          "$ref": "#/$defs/id"
+        },
+        "transactionId": {
+          "$ref": "#/$defs/id"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "create",
+            "rollback",
+            "release"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "method.write.savepoint.result": {
+      "type": "object",
+      "required": [
+        "transactionId",
+        "active"
+      ],
+      "properties": {
+        "transactionId": {
+          "$ref": "#/$defs/id"
+        },
+        "active": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false

@@ -531,10 +531,10 @@ fn a_generation_that_does_not_match_is_refused_and_the_sessions_stay_open() {
 	let mut runtime = Live::start();
 	runtime.call(&sqlite_hello("rq_1"));
 	let first = result(&runtime.call(&connect("rq_2", "connection.open", path, true))).clone();
-	let second = result(&runtime.call(&connect("rq_3", "connection.open", path, false))).clone();
+	let second = result(&runtime.call(&connect("rq_3", "connection.open", path, true))).clone();
 	assert_ne!(first["sessionId"], second["sessionId"]);
 	assert_eq!(second["sessionGeneration"], 2);
-	assert_eq!(second["capabilities"]["readOnly"], false);
+	assert_eq!(second["capabilities"]["readOnly"], true);
 
 	// Each session's id with the other session's generation.
 	for (request_id, id, generation) in [
@@ -675,7 +675,7 @@ fn files_that_are_not_usable_databases_are_refused_without_naming_the_path() {
 			&format!("rq_o{index}"),
 			"connection.open",
 			path,
-			false,
+			true,
 		));
 	}
 	chunks.push(list("rq_l"));
@@ -720,7 +720,7 @@ fn a_read_write_open_of_a_read_only_file_is_refused() {
 		assert_eq!(kind(message), "PERMISSION_DENIED", "{message}");
 		assert_eq!(
 			message["error"]["data"]["safeDetail"],
-			"the database file is not writable"
+			"write target or statement is not allowed"
 		);
 	}
 	assert_eq!(run.messages[3]["result"]["capabilities"]["readOnly"], true);
@@ -952,28 +952,16 @@ fn empty_and_non_empty_blobs_cross_the_pipe_as_distinct_cells() {
 	let path = dir.join("blobs.sqlite");
 	rusqlite::Connection::open(&path)
 		.unwrap()
-		.execute_batch("CREATE TABLE shapes(id INTEGER PRIMARY KEY, value BLOB);")
+		.execute_batch(
+			"CREATE TABLE shapes(id INTEGER PRIMARY KEY, value BLOB);
+		INSERT INTO shapes(value) VALUES (NULL), (X''), (CAST('' AS BLOB)), (X'00'), (X'666F6F');",
+		)
 		.unwrap();
 	let path = path_param(&path);
 	let mut runtime = Live::start();
 	runtime.call(&full_hello("rq_1"));
-	let session = result(&runtime.call(&connect("rq_2", "connection.open", path, false))).clone();
+	let session = result(&runtime.call(&connect("rq_2", "connection.open", path, true))).clone();
 	let (id, generation) = (&session["sessionId"], &session["sessionGeneration"]);
-
-	let executed = result(&runtime.call(&request(
-		"rq_3",
-		"query.execute",
-		json!({
-			"sessionId": id,
-			"sessionGeneration": generation,
-			"sql": "INSERT INTO shapes(value) VALUES (NULL), (X''), (CAST('' AS BLOB)), (X'00'), (X'666F6F')",
-			"mode": "statement",
-			"timeoutMs": 30_000,
-			"maxInitialRows": 200,
-		}),
-	)))
-	.clone();
-	runtime.wait_for_state(&executed["executionId"], "completed");
 
 	let read = result(&runtime.call(&request(
 		"rq_4",
@@ -1014,79 +1002,47 @@ fn empty_and_non_empty_blobs_cross_the_pipe_as_distinct_cells() {
 
 #[test]
 fn a_failed_write_reports_its_rollback_state_over_the_pipe() {
-	// The client has to learn from the notification whether a write it never saw a result for
-	// could have committed (ADR 0002 follow-up 14).
 	let dir = TempDir::new("rollback-flag");
 	let database = dir.database("db.sqlite");
 	let path = path_param(&database);
 	let mut runtime = Live::start();
-	runtime.call(&full_hello("rq_1"));
-	let session = result(&runtime.call(&connect("rq_2", "connection.open", path, false))).clone();
-	let (id, generation) = (&session["sessionId"], &session["sessionGeneration"]);
-
-	// A read-only statement that fails changed nothing, and the script says so.
-	let failed = result(&runtime.call(&request(
-		"rq_3",
-		"query.execute",
+	runtime.call(&request(
+		"rq_1",
+		"runtime.hello",
 		json!({
-			"sessionId": id,
-			"sessionGeneration": generation,
-			"sql": "SELECT count(*) FROM customers; SELECT * FROM missing",
-			"mode": "script",
-			"timeoutMs": 30_000,
-			"maxInitialRows": 200,
+			"protocolMajor":1,"protocolMinor":7,"clientBuild":"test",
+			"supportedFeatures":["sqlite","transaction","write","query.execute"]
 		}),
-	)))
-	.clone();
-	let terminal = runtime.wait_for_state(&failed["executionId"], "failed");
+	));
+	let session = result(&runtime.call(&connect("rq_2", "connection.open", path, true))).clone();
+	let mut owner = json!({"sessionId":session["sessionId"],"sessionGeneration":session["sessionGeneration"],"ownerId":"tab_1"});
+	let mut begin = owner.clone();
+	begin["environment"] = json!("test");
+	begin["confirmed"] = json!(true);
+	let tx = runtime.call(&request("rq_3", "write.begin", begin));
+	owner["transactionId"] = result(&tx)["transactionId"].clone();
+	let mut apply = owner.clone();
+	apply["statements"] = json!([
+		{"sql":"INSERT INTO customers(name) VALUES ('private text')"},
+		{"sql":"UPDATE customers SET name='a' WHERE id=999", "expectOne":true}
+	]);
+	let error = runtime.call(&request("rq_4", "write.apply", apply));
+	assert_eq!(kind(&error), "WRITE_CONFLICT", "{error}");
+	assert_eq!(error["error"]["data"]["executionRollback"], "rolled_back");
+	assert!(!error.to_string().contains("private text"));
+	let mut commit = owner.clone();
+	commit["confirmed"] = json!(true);
 	assert_eq!(
-		terminal["params"]["error"]["data"]["executionRollback"], "rolled_back",
-		"{terminal}"
+		kind(&runtime.call(&request("rq_5", "transaction.commit", commit))),
+		"INVALID_PARAMS"
 	);
-
-	// A write that fails after it may have committed says `unknown`, never `rolled_back`.
-	let written = result(&runtime.call(&request(
-		"rq_4",
-		"query.execute",
-		json!({
-			"sessionId": id,
-			"sessionGeneration": generation,
-			"sql": "INSERT INTO customers(name) VALUES ('ScriptedThenFailed'); INSERT INTO missing(x) VALUES (1)",
-			"mode": "script",
-			"timeoutMs": 30_000,
-			"maxInitialRows": 200,
-		}),
-	)))
-	.clone();
-	let terminal = runtime.wait_for_state(&written["executionId"], "failed");
 	assert_eq!(
-		terminal["params"]["error"]["data"]["executionRollback"], "unknown",
-		"{terminal}"
+		result(&runtime.call(&request("rq_6", "transaction.rollback", owner)))["state"],
+		"rolledBack"
 	);
-
-	// The failing statement is read-only, but the first one committed. The execution-level answer
-	// has to stay `unknown`; the read-only failure may not overwrite it with `rolled_back`.
-	let committed_then_read_failed = result(&runtime.call(&request(
-		"rq_5",
-		"query.execute",
-		json!({
-			"sessionId": id,
-			"sessionGeneration": generation,
-			"sql": "INSERT INTO customers(name) VALUES ('Committed'); SELECT json_extract('not-json', '$')",
-			"mode": "script",
-			"timeoutMs": 30_000,
-			"maxInitialRows": 200,
-		}),
-	)))
-	.clone();
-	let terminal = runtime.wait_for_state(&committed_then_read_failed["executionId"], "failed");
-	assert_eq!(
-		terminal["params"]["error"]["data"]["executionRollback"], "unknown",
-		"{terminal}"
-	);
-
 	let (code, stderr) = runtime.finish();
 	assert_eq!(code, Some(0), "{stderr}");
+	assert!(!stderr.contains("private text"));
 }
 
 #[test]
