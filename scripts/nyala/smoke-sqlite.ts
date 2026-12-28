@@ -861,8 +861,11 @@ async function main(): Promise<void> {
 			};
 			await runCommand(page, 'Nyala: Execute Selected Script');
 			await verify(1);
-			// Execute Script uses the full document even while line two is selected.
-			await page.keyboard.press(`Shift+${modifier}+Enter`);
+			// The shortcut requires editorTextFocus. Don't race focus restoration from the command palette.
+			await page.locator(QUICK_INPUT).waitFor({ state: 'hidden', timeout: 5_000 });
+			await focusEditor(page);
+			await page.locator('.part.editor .monaco-editor.focused:focus-within').waitFor({ timeout: 5_000 });
+			await page.keyboard.press(modifier + '+Shift+Enter');
 			await verify(2);
 			const results = page.locator('.nyala-script-steps [data-status]');
 			await results.first().click();

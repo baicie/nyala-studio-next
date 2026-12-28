@@ -15,7 +15,8 @@ const steps = '.nyala-script-steps [data-status]';
 export async function expectSteps(page: Page, statuses: string[]): Promise<void> {
 	await until('script ' + statuses.join(', '), async () => {
 		const actual = await page.locator(steps).evaluateAll(buttons => buttons.map(button => button.getAttribute('data-status')));
-		return actual.join(',') === statuses.join(',');
+		check(actual.join(',') === statuses.join(','), 'Observed script states: ' + (actual.join(', ') || 'none'));
+		return true;
 	}, 20_000);
 }
 
