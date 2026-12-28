@@ -1632,6 +1632,57 @@ suite('Nyala query execution service', () => {
 		}, { records: 0, calibrations: 0 });
 	});
 
+	test('closing a bound query just before a completed cancel reply releases its unseen result once', async () => {
+		connections.setRuntime({ generation: 1, status: 'ready', supportsBindings: true });
+		await boundTab('q_1');
+		const run = service.execute('q_1', 'SELECT ?', 'statement', { bindings: [{ type: 'text', value: 'private-value' }] });
+		await bridge.flush();
+		bridge.pending(NyalaRuntimeCommand.QueryExecute)[0].answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'queued', sequence: 1 } });
+		await run;
+		bridge.queryChanges.fire(stateEvent('ex_1', 'running', 2));
+		const cancelling = service.cancel('ex_1');
+		contextService.release('q_1');
+		for (const cancel of bridge.pending(NyalaRuntimeCommand.QueryCancel)) {
+			cancel.answer.complete({ ok: true, runtimeGeneration: 1, result: { accepted: false, state: 'completed' } });
+		}
+		await cancelling;
+		await bridge.flush();
+		const reads = bridge.pending(NyalaRuntimeCommand.QueryGetState);
+		assert.strictEqual(reads.length, 1);
+		const snapshot = service.getExecutionById('ex_1')!.snapshot;
+		assert.strictEqual(snapshot.sql, '');
+		assert.ok(!JSON.stringify(snapshot).includes('private-value'));
+		reads[0].answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'completed', sequence: 3, resultIds: ['rs_1'] } });
+		await bridge.flush();
+		assert.deepStrictEqual(bridge.pending(NyalaRuntimeCommand.ResultRelease).map(r => r.params), [{ resultId: 'rs_1' }]);
+		assert.strictEqual(service.pendingReleaseCount, 1);
+		assert.strictEqual(service.executionRecordCount, 0);
+		assert.strictEqual(service.resultHandleCount, 0);
+	});
+
+	test('closing a script while cancellation resolves never releases the same result twice', async () => {
+		await boundTab('q_1');
+		const editors = new class extends mock<IEditorService>() {
+			override readonly onDidActiveEditorChange = Event.None;
+		}();
+		const results = store.add(new NyalaQueryResultsService(editors, service, contextService, connections));
+		const run = results.runScript('q_1', 'SELECT 1; SELECT 2;', false);
+		await bridge.flush();
+		bridge.pending(NyalaRuntimeCommand.QueryExecute)[0].answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'queued', sequence: 1 } });
+		await bridge.flush();
+		bridge.queryChanges.fire(stateEvent('ex_1', 'running', 2));
+		contextService.release('q_1');
+		bridge.pending(NyalaRuntimeCommand.QueryCancel)[0].answer.complete({ ok: true, runtimeGeneration: 1, result: { accepted: false, state: 'completed' } });
+		await bridge.flush();
+		bridge.pending(NyalaRuntimeCommand.QueryGetState)[0].answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'completed', sequence: 3, resultIds: ['rs_1'] } });
+		await run;
+		await bridge.flush();
+		assert.strictEqual(bridge.pending(NyalaRuntimeCommand.QueryExecute).length, 1);
+		assert.strictEqual(bridge.pending(NyalaRuntimeCommand.ResultFetchPage).length, 0);
+		assert.deepStrictEqual(bridge.pending(NyalaRuntimeCommand.ResultRelease).map(r => r.params), [{ resultId: 'rs_1' }]);
+		assert.strictEqual(service.executionRecordCount, 0);
+	});
+
 	test('a leased result of a closed run survives its record, and the record goes with the last lease', async () => {
 		await boundTab('q_1');
 		await finishedWithResults(['rs_1']);
@@ -1731,7 +1782,7 @@ suite('Nyala query execution service', () => {
 		assert.deepStrictEqual({ settled: service.getExecution('q_1')?.metadataSettled, results: service.getExecution('q_1')?.resultIds }, { settled: undefined, results: [] });
 	});
 
-	test('a calibration that arrives after the tab closed does not register results', async () => {
+	test('a calibration that arrives after the tab closed releases results without retaining them', async () => {
 		await terminalWithMetadataCalibration();
 		contextService.release('q_1');
 		await bridge.flush();
@@ -1740,6 +1791,26 @@ suite('Nyala query execution service', () => {
 		await bridge.flush();
 
 		assert.deepStrictEqual({ handles: service.resultHandleCount, records: service.executionRecordCount }, { handles: 0, records: 0 });
+		assert.deepStrictEqual(bridge.pending(NyalaRuntimeCommand.ResultRelease).map(r => r.params), [{ resultId: 'rs_1' }]);
+	});
+
+	test('a closed run with a rejected metadata read is retired without a release', async () => {
+		await terminalWithMetadataCalibration();
+		contextService.release('q_1');
+		bridge.pending(NyalaRuntimeCommand.QueryGetState)[0].answer.error(new Error('ipc closed'));
+		await bridge.flush();
+		assert.strictEqual(service.executionRecordCount, 0);
+		assert.strictEqual(bridge.pending(NyalaRuntimeCommand.ResultRelease).length, 0);
+	});
+
+	test('restarting before a closed query recovers its metadata never releases a reused result id', async () => {
+		await terminalWithMetadataCalibration();
+		contextService.release('q_1');
+		connections.setRuntime({ generation: 2, status: 'ready' });
+		bridge.pending(NyalaRuntimeCommand.QueryGetState)[0].answer.complete({ ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'completed', sequence: 3, resultIds: ['rs_1'] } });
+		await bridge.flush();
+		assert.strictEqual(service.executionRecordCount, 0);
+		assert.strictEqual(bridge.pending(NyalaRuntimeCommand.ResultRelease).length, 0);
 	});
 
 	test('a rejected calibration is recorded as unavailable, not as settled', async () => {

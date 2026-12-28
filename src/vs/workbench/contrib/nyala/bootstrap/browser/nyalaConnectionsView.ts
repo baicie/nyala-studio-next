@@ -8,6 +8,8 @@ import { StandardMouseEvent } from '../../../../../base/browser/mouseEvent.js';
 import { ITreeContextMenuEvent } from '../../../../../base/browser/ui/tree/tree.js';
 import { hasKey } from '../../../../../base/common/types.js';
 import { connectionMenuActions } from './nyalaConnectionMenu.js';
+import { ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -22,9 +24,11 @@ import { IViewDescriptorService } from '../../../../common/views.js';
 import { ViewPane } from '../../../../browser/parts/views/viewPane.js';
 import { IViewletViewOptions } from '../../../../browser/parts/views/viewsViewlet.js';
 import { WorkbenchAsyncDataTree } from '../../../../../platform/list/browser/listService.js';
+import { NYALA_OPEN_DATABASE_OBJECT } from '../../connections/common/nyalaCatalog.js';
+import { filterError } from '../../connections/browser/nyalaFindObjects.js';
 import { INyalaConnectionService } from '../../connections/common/nyalaConnectionService.js';
 import { NyalaConnectionsTreeState } from '../../connections/browser/nyalaConnectionsTreeState.js';
-import { INyalaConnectionNode, NyalaConnectionDelegate, NyalaConnectionIdentityProvider, NyalaConnectionNodeKind, NyalaConnectionRenderer, NyalaConnectionsDataSource } from '../../connections/browser/nyalaConnectionsTree.js';
+import { INyalaConnectionNode, locationForRow, NyalaConnectionDelegate, NyalaConnectionIdentityProvider, NyalaConnectionNodeKind, NyalaConnectionRenderer, NyalaConnectionsDataSource } from '../../connections/browser/nyalaConnectionsTree.js';
 
 export const NYALA_CONNECTIONS_VIEW_ID = 'nyala.connections';
 
@@ -49,6 +53,8 @@ export class NyalaConnectionsView extends ViewPane {
 		@IHoverService hoverService: IHoverService,
 		@INyalaConnectionService private readonly connectionService: INyalaConnectionService,
 		@IStorageService storageService: IStorageService,
+		@ICommandService private readonly commandService: ICommandService,
+		@IQuickInputService private readonly quickInputService: IQuickInputService,
 	) {
 		super(options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
 		this.treeState = this._register(new NyalaConnectionsTreeState(storageService));
@@ -75,9 +81,10 @@ export class NyalaConnectionsView extends ViewPane {
 					getAriaLabel: element => element.kind === NyalaConnectionNodeKind.Profile ? localize('nyala.connections.aria.profile', 'Connection {0}', element.label) : element.label,
 					getWidgetAriaLabel: () => localize('nyala.connections.aria.widget', 'Nyala connections'),
 				},
+				keyboardNavigationLabelProvider: { getKeyboardNavigationLabel: row => row.label },
 				identityProvider: new NyalaConnectionIdentityProvider(),
 				collapseByDefault: row => !this.treeState.isExpanded(row),
-				expandOnlyOnTwistieClick: row => (row.kind === NyalaConnectionNodeKind.Profile && this.treeState.isExpanded(row)) ||
+				expandOnlyOnTwistieClick: row => row.kind === NyalaConnectionNodeKind.Object || (row.kind === NyalaConnectionNodeKind.Profile && this.treeState.isExpanded(row)) ||
 					this.configurationService.getValue('workbench.tree.expandMode') === 'doubleClick',
 				openOnSingleClick: true,
 			},
@@ -108,6 +115,11 @@ export class NyalaConnectionsView extends ViewPane {
 			void this.refreshTree();
 		}));
 		this._register(this.tree.onDidOpen(event => {
+			const location = event.element && event.editorOptions.pinned && locationForRow(this.connectionService, event.element);
+			if (location) {
+				void this.commandService.executeCommand(NYALA_OPEN_DATABASE_OBJECT, location);
+				return;
+			}
 			void this.onDidOpen(event.element);
 		}));
 
@@ -140,6 +152,11 @@ export class NyalaConnectionsView extends ViewPane {
 		}
 	}
 
+	override focus(): void {
+		super.focus();
+		this.tree?.domFocus();
+	}
+
 	private async loadMore(row: INyalaConnectionNode): Promise<void> {
 		const tree = this.tree;
 		if (!tree?.hasNode(row)) {
@@ -170,10 +187,33 @@ export class NyalaConnectionsView extends ViewPane {
 		}
 	}
 
+	private async filterObjects(row: INyalaConnectionNode): Promise<void> {
+		const tree = this.tree;
+		if (!tree?.hasNode(row) || !row.profileId) {
+			return;
+		}
+		const catalog = this.connectionService.catalog(row.profileId);
+		const value = await this.quickInputService.input({
+			title: localize('nyala.connections.filterTitle', "Filter {0}", row.label),
+			prompt: localize('nyala.connections.filterPrompt', "Filter by part of an object name. Leave blank to clear the filter."),
+			value: this.dataSource.getFilter(row) ?? '',
+			validateInput: async value => filterError(value),
+		});
+		if (value === undefined || this.tree !== tree || !tree.hasNode(row) || !catalog || catalog !== this.connectionService.catalog(row.profileId)) {
+			return;
+		}
+		this.dataSource.setFilter(row, value);
+		tree.rerender(row);
+		await tree.updateChildren(row);
+		if (this.tree === tree && tree.hasNode(row)) {
+			await tree.expand(row);
+		}
+	}
+
 	private showConnectionMenu(row: INyalaConnectionNode | null, anchor: ITreeContextMenuEvent<INyalaConnectionNode>['anchor']): void {
 		this.contextMenuService.showContextMenu({
 			getAnchor: () => anchor,
-			getActions: () => this.instantiationService.invokeFunction(connectionMenuActions, row),
+			getActions: () => this.instantiationService.invokeFunction(connectionMenuActions, row, row ? () => this.filterObjects(row) : undefined),
 			onHide: cancelled => {
 				if (cancelled) {
 					this.tree?.domFocus();

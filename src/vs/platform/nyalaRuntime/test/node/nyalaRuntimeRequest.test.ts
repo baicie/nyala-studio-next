@@ -92,6 +92,19 @@ suite('Nyala runtime bridge parameters', () => {
 		}
 	});
 
+	test('catalog search and object details are explicitly bounded at the bridge', () => {
+		const session = { sessionId: 's_1', sessionGeneration: 1 };
+		const request = { ...session, limit: 20, filter: 'a_%' };
+		assert.deepStrictEqual(listObjectsParams(request), request);
+		assert.strictEqual(listObjectsParams({ ...request, filter: '\u{1f4d8}'.repeat(128) }).filter, '\u{1f4d8}'.repeat(128));
+		for (const filter of ['', 1, '\0', 'x'.repeat(129), '\ud800', '\u{1f4d8}'.repeat(129)]) {
+			assert.throws(() => listObjectsParams({ ...request, filter }), NyalaRequestError);
+		}
+		const describe = { ...session, object: { schema: 'main', name: 'x' }, details: true };
+		assert.deepStrictEqual(describeParams(describe), describe);
+		assert.throws(() => describeParams({ ...describe, details: 'true' }), NyalaRequestError);
+	});
+
 	test('describe requires an object name', () => {
 		assert.deepStrictEqual(
 			describeParams({ sessionId: 's_1', sessionGeneration: 1, object: { schema: 'main', name: 'customers' } }),
@@ -160,6 +173,18 @@ suite('Nyala runtime bridge parameters', () => {
 		]) {
 			assert.throws(() => executeParams(params), NyalaRequestError, JSON.stringify(params).slice(0, 80));
 		}
+	});
+
+	test('bindings are copied separately from SQL and malformed arguments are rejected', () => {
+		const base = { sessionId: 's_1', sessionGeneration: 2, sql: 'SELECT ?', mode: 'statement', timeoutMs: 1000, maxInitialRows: 10 };
+		const value = { type: 'text', value: 'x\'; DROP TABLE users; --' };
+		const params = executeParams({ ...base, bindings: [value] });
+		assert.deepStrictEqual(params, { ...base, bindings: [value] });
+		assert.notStrictEqual(params.bindings?.[0], value);
+		for (const bindings of [null, {}, [], [1], [{ ...value, extra: true }], [{ type: 'null', value: 'x' }], [{ type: 'bytes', value: 'x' }], [{ type: 'text', value: '猫'.repeat(1500) }], Array(65).fill(value)]) {
+			assert.throws(() => executeParams({ ...base, bindings }), NyalaRequestError);
+		}
+		assert.throws(() => executeParams({ ...base, mode: 'script', bindings: [value] }), NyalaRequestError);
 	});
 
 	test('execute forwards only the declared fields and drops anything else the renderer sent', () => {

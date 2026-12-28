@@ -127,6 +127,40 @@ fn fixture(suffix: &str) -> Value {
 
 #[test]
 #[ignore = "requires NYALA_TEST_MYSQL_FIXTURE"]
+fn live_mysql_bindings_use_prepared_values() {
+	let db = connect(fixture("a").as_object().unwrap(), true).unwrap();
+	let raw = "x'; DROP TABLE source_marker; --";
+	let values = [
+		Binding::Text(raw.into()),
+		Binding::Integer(i64::MAX),
+		Binding::Null,
+	];
+	let sql = "SELECT ? AS label, CAST(? AS SIGNED) AS n, ? AS optional";
+	validate(sql).unwrap();
+	let stop = AtomicU8::new(0);
+	for manual in [false, true] {
+		if manual {
+			db.begin_transaction().unwrap();
+		}
+		let result = db.execute_bound(sql, Duration::from_secs(5), &stop, manual, &values);
+		assert_eq!(result.state, State::Completed, "{:?}", result.error);
+		let row = &result.results[0].rows[0];
+		assert_eq!(row[0]["value"], raw);
+		assert_eq!(row[1]["text"], "9223372036854775807");
+		assert_eq!(row[2]["type"], "null");
+		if manual {
+			db.rollback_transaction().unwrap();
+		}
+	}
+	assert_eq!(
+		db.execute_bound(sql, Duration::from_secs(5), &stop, false, &values[..1])
+			.state,
+		State::Failed
+	);
+}
+
+#[test]
+#[ignore = "requires NYALA_TEST_MYSQL_FIXTURE"]
 fn live_mysql_authentication_and_transaction_boundary() {
 	let mut input = fixture("a");
 	input["password"] = json!("deliberately-wrong");
@@ -741,4 +775,11 @@ fn live_mysql_estimates_never_execute_or_export_and_data_exports_reuse_the_grid_
 			"RESULT_EXPIRED"
 		);
 	}
+}
+
+#[test]
+#[ignore = "requires NYALA_TEST_MYSQL_FIXTURE"]
+fn live_mysql_catalog_details_and_filters() {
+	let db = connect(fixture("a").as_object().unwrap(), true).unwrap();
+	crate::metadata::verify_remote_catalog("nyala_a", |call, params| db.metadata(call, params));
 }

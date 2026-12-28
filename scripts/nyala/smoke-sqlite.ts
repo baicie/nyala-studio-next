@@ -9,7 +9,7 @@
 // through the smoke-only hook. Values are verified in the rendered table,
 // without an extra cursor read or a second execution path.
 //
-// Usage: node --experimental-strip-types scripts/nyala/smoke-sqlite.ts [--app <installation directory>] [--evidence <dir>] [--port <n>] [--show-window] [--transactions] [--history] [--large-grid] [--large-catalog] [--grid-copy] [--running-close] [--assistant] [--stress | --stress-quick]
+// Usage: node --experimental-strip-types scripts/nyala/smoke-sqlite.ts [--app <installation directory>] [--evidence <dir>] [--port <n>] [--show-window] [--transactions] [--history] [--large-grid] [--large-catalog] [--grid-copy] [--running-close] [--assistant] [--catalog-only | --stress | --stress-quick]
 // --grid-copy is opt-in on macOS and overwrites the system clipboard.
 
 import { execSync, spawnSync, type ChildProcess } from 'node:child_process';
@@ -19,6 +19,8 @@ import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { parseArgs } from 'node:util';
 import type { Browser, Page } from 'playwright-core';
+import { checkCatalog } from './smoke-catalog.ts';
+import { checkQueryWorkbench, expectSteps } from './smoke-workbench.ts';
 import { disableHistory, recordHistory, restoreHistory, verifyHistoryOff } from './smoke-history.ts';
 import { api, check, checkWorkbench, closeWindow, connect, connectionRow, executeAndWait, expectResult, focusEditor, isPortOpen, launch, modifier, openTreeMenu, packagedSmokeApp, pick, pickTreeAction, QUICK_INPUT, replaceEditorText, ROW_LABEL, runCommand, selectConnection, smokeTempRoot, stop, texts, transactionCommand, TREE, TREE_ROW, until, whenRestored, type ISmokeConnection, type ISmokeContext, type ISmokeExecution } from './smoke-sql.ts';
 
@@ -27,11 +29,11 @@ const flag = { type: 'boolean' } as const;
 const { values } = parseArgs({
 	options: {
 		app: { type: 'string' }, port: { type: 'string' }, evidence: { type: 'string' },
-		help: flag, 'show-window': flag, transactions: flag, history: flag, 'large-grid': flag, 'large-catalog': flag, 'grid-copy': flag, 'running-close': flag, assistant: flag, stress: flag, 'stress-quick': flag
+		help: flag, 'show-window': flag, transactions: flag, history: flag, 'large-grid': flag, 'large-catalog': flag, 'grid-copy': flag, 'running-close': flag, assistant: flag, 'catalog-only': flag, stress: flag, 'stress-quick': flag
 	}
 });
 if (values.help) {
-	console.log('Usage: smoke-sqlite.ts [--app <installation directory>] [--evidence <dir>] [--port <n>] [--show-window] [--transactions] [--history] [--large-grid] [--large-catalog] [--grid-copy] [--running-close] [--assistant] [--stress | --stress-quick]');
+	console.log('Usage: smoke-sqlite.ts [--app <installation directory>] [--evidence <dir>] [--port <n>] [--show-window] [--transactions] [--history] [--large-grid] [--large-catalog] [--grid-copy] [--running-close] [--assistant] [--catalog-only | --stress | --stress-quick]');
 	console.log('Use the Windows directory containing Nyala Studio.exe or the macOS .app. Evidence requires a new or empty directory.');
 	console.log('--large-grid and --grid-copy require macOS. --grid-copy overwrites the system clipboard.');
 	console.log('--stress runs a separate macOS installed-app benchmark. --stress-quick checks the same paths on a small sample.');
@@ -44,6 +46,9 @@ check(Number.isInteger(port) && port > 1024 && port < 65536, 'Invalid CDP port')
 const app = values.app ?? '';
 const installed = app ? packagedSmokeApp(app) : undefined;
 const stress = values.stress || values['stress-quick'];
+if (values['catalog-only']) {
+	check(!Object.entries(values).some(([key, value]) => value === true && !['show-window', 'catalog-only'].includes(key)), 'Run --catalog-only separately from other smoke options');
+}
 if (stress) {
 	check(process.platform === 'darwin' && installed, 'Stress tests require an installed macOS --app');
 	check(!(values.stress && values['stress-quick']) && !Object.entries(values).some(([key, value]) =>
@@ -735,7 +740,23 @@ async function main(): Promise<void> {
 			checkWorkbench(page.url(), installed.workbench);
 		}
 		await whenRestored(page);
+		if (values['catalog-only']) {
+			const tab = await checkCatalog(databaseA, addConnection, step);
+			await checkQueryWorkbench(tab, step);
+		} else {
+			await runRegular(page);
+		}
+	} finally {
+		closed = page && results.at(-1)?.result === 'PASS' ? await closeWindow(page, launcher) : false;
+		console.log(`window ${closed ? 'closed' : 'did not close; stopping the launcher'}`);
+		await browser?.close().catch(() => undefined);
+		stop(launcher);
+	}
 
+	check(closed && launcher.exitCode === 0 && launcher.signalCode === null, 'Expected a clean desktop shutdown');
+	await checkLogs();
+
+	async function runRegular(page: Page): Promise<void> {
 		await step('Light 2026 on a fresh profile', async page => {
 			const workbench = page.locator('.monaco-workbench').first();
 			const theme = await until('the Light 2026 theme', async () => {
@@ -828,16 +849,31 @@ async function main(): Promise<void> {
 			return `selection '${execution.sql}' -> 42`;
 		});
 
-		await step('A3 execute the script and preserve result order', async page => {
-			const execution = await executeAndWait(page, queryA, requestA, `Shift+${modifier}+Enter`);
-			requestA = execution.requestId;
-			check(execution.sql === script, `sql: ${execution.sql}`);
-			check(execution.mode === 'script', `mode: ${execution.mode}`);
-			check(execution.resultIds.length === 2, `result ids: ${JSON.stringify(execution.resultIds)}`);
+		await step('A3 execute selected SQL, then the full script in order', async page => {
+			const verify = async (count: number) => {
+				await expectSteps(page, Array<string>(count).fill('completed'));
+				const execution = await api<ISmokeExecution>(page, 'execution', [queryA]);
+				check(execution.requestId !== requestA && execution.profileName === basename(databaseA), 'Wrong request or connection');
+				check(execution.mode === 'statement' && /^SELECT 42 AS answer;?$/.test(execution.sql.trim()), 'Expected one statement per request');
+				check(execution.resultIds.length === 1, 'Expected one result from the final statement');
+				requestA = execution.requestId;
+				await expectResult(page, 'answer', '42');
+			};
+			await runCommand(page, 'Nyala: Execute Selected Script');
+			await verify(1);
+			// The shortcut requires editorTextFocus. Don't race focus restoration from the command palette.
+			await page.locator(QUICK_INPUT).waitFor({ state: 'hidden', timeout: 5_000 });
+			await focusEditor(page);
+			await page.locator('.part.editor .monaco-editor.focused:focus-within').waitFor({ timeout: 5_000 });
+			await page.keyboard.press(modifier + '+Shift+Enter');
+			await verify(2);
+			const results = page.locator('.nyala-script-steps [data-status]');
+			await results.first().click();
 			await expectResult(page, 'label', 'A');
-			await page.getByRole('button', { name: 'Next Result', exact: true }).click({ timeout: 8_000 });
+			await results.last().click();
 			await expectResult(page, 'answer', '42');
-			return `${execution.resultIds.length} results in order: A, 42`;
+			check((await api<ISmokeExecution>(page, 'execution', [queryA])).requestId === requestA, 'Switching results executed SQL');
+			return 'selection returned 42, full script returned A and 42 in separate tabs';
 		});
 
 		if (values.transactions) {
@@ -1226,15 +1262,7 @@ async function main(): Promise<void> {
 		if (values['large-catalog']) {
 			await step('N-201 page and refresh a large SQLite catalog', checkLargeCatalog);
 		}
-	} finally {
-		closed = page && results.at(-1)?.result === 'PASS' ? await closeWindow(page, launcher) : false;
-		console.log(`window ${closed ? 'closed' : 'did not close; stopping the launcher'}`);
-		await browser?.close().catch(() => undefined);
-		stop(launcher);
 	}
-
-	check(closed && launcher.exitCode === 0 && launcher.signalCode === null, 'Expected a clean desktop shutdown');
-	await checkLogs();
 }
 
 async function checkLogs(): Promise<void> {

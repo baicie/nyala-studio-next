@@ -211,6 +211,7 @@ export interface INyalaMetadataListObjectsParams {
 	readonly kinds?: readonly ('table' | 'view' | 'index' | 'schema')[];
 	readonly cursor?: string | null;
 	readonly limit: number;
+	readonly filter?: string;
 }
 
 export interface INyalaMetadataListObjectsResult {
@@ -229,6 +230,7 @@ export interface INyalaMetadataDescribeParams {
 	readonly sessionId: NyalaId;
 	readonly sessionGeneration: number;
 	readonly object: INyalaMetadataDescribeParamsObject;
+	readonly details?: boolean;
 }
 
 export interface INyalaMetadataDescribeParamsObject {
@@ -238,6 +240,7 @@ export interface INyalaMetadataDescribeParamsObject {
 
 export interface INyalaMetadataDescribeResult {
 	readonly columns: readonly INyalaMetadataDescribeResultColumnsItem[];
+	readonly details?: INyalaMetadataDescribeResultDetails;
 }
 
 export interface INyalaMetadataDescribeResultColumnsItem {
@@ -246,6 +249,31 @@ export interface INyalaMetadataDescribeResultColumnsItem {
 	readonly nativeType: string;
 	readonly nullable: boolean;
 	readonly primaryKey?: boolean;
+	readonly defaultValue?: string;
+	readonly comment?: string;
+}
+
+export interface INyalaMetadataDescribeResultDetailsConstraintsItem {
+	readonly name: string;
+	readonly kind: 'primary' | 'foreign' | 'unique' | 'check' | 'exclude';
+	readonly definition: string;
+}
+
+export interface INyalaMetadataDescribeResultDetailsIndexesItem {
+	readonly name: string;
+	readonly unique: boolean;
+	readonly definition: string;
+}
+
+export interface INyalaMetadataDescribeResultDetails {
+	readonly constraints: readonly INyalaMetadataDescribeResultDetailsConstraintsItem[];
+	readonly indexes: readonly INyalaMetadataDescribeResultDetailsIndexesItem[];
+	readonly ddl?: string;
+	readonly ddlSource?: 'original' | 'reconstructed';
+	readonly comment?: string;
+	readonly rowCount?: string;
+	readonly estimated?: boolean;
+	readonly sizeBytes?: string;
 }
 
 export interface INyalaQueryExecuteParams {
@@ -253,11 +281,17 @@ export interface INyalaQueryExecuteParams {
 	readonly sessionGeneration: number;
 	readonly sql: string;
 	readonly mode: 'statement' | 'selection' | 'script' | 'explain';
+	readonly bindings?: readonly INyalaQueryExecuteParamsBindingsItem[];
 	readonly timeoutMs: number;
 	readonly maxInitialRows: number;
 	readonly cancelTokenId?: string;
 	readonly ownerId?: NyalaId;
 	readonly transactionId?: NyalaId;
+}
+
+export interface INyalaQueryExecuteParamsBindingsItem {
+	readonly type: 'text' | 'integer' | 'real' | 'boolean' | 'null';
+	readonly value: string;
 }
 
 export interface INyalaQueryExecuteResult {

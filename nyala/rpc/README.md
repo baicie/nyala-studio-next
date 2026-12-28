@@ -1,6 +1,6 @@
-# Nyala RPC 合同 v1.5（stdio · Length-prefixed JSON）
+# Nyala RPC 合同 v1.6（stdio · Length-prefixed JSON）
 
-> 状态：**Draft for review** · 协议版本 `1.5` · 更新日期 2026-12-26
+> 状态：**Draft for review** · 协议版本 `1.6` · 更新日期 2026-12-26
 > 上位设计：[08-ipc-contract.md](../../docs/nyala-kickoff/docs/08-ipc-contract.md)、[07-sql-runtime.md](../../docs/nyala-kickoff/docs/07-sql-runtime.md)
 > 本目录是 P1 的**可执行**合同：`v1/` 下的 envelope schema、错误码表和一致性样例必须与 Rust Runtime 同步演进，不得由实现单方面漂移。
 
@@ -35,7 +35,7 @@
 成功响应：
 
 ```json
-{"jsonrpc":"2.0","id":"rq_001","result":{"protocolMajor":1,"protocolMinor":5,"runtimeBuild":"0.1.0","features":["sqlite"],"limits":{"frameMaxBytes":8388608,"maxInitialRows":200,"maxPageRows":1000,"maxResultTtlSecs":300,"maxConcurrentExecutions":4}}}
+{"jsonrpc":"2.0","id":"rq_001","result":{"protocolMajor":1,"protocolMinor":6,"runtimeBuild":"1.0.0-rc.1","features":["sqlite"],"limits":{"frameMaxBytes":8388608,"maxInitialRows":200,"maxPageRows":1000,"maxResultTtlSecs":300,"maxConcurrentExecutions":4}}}
 ```
 
 失败响应：
@@ -69,7 +69,7 @@
 
 - `protocolMajor` 不同：回 `PROTOCOL_MISMATCH`，Runtime 以退出码 2 结束，客户端不得重试同一进程。
 - `protocolMinor` 不同：按 `features` 能力位协商，客户端**不得**调用 `features` 中缺失的方法；未知通知必须静默忽略。
-- `features` 是稳定字符串集合，v1 已知取值：`sqlite`、`postgresql`、`mysql`、`mysql.tools`、`transaction`、“query.explain”、`result.export`、`metadata.listObjects`、`query.execute`、`query.cancel`、`result.fetchPage`、`result.release`。
+- `features` 是稳定字符串集合，v1 已知取值：`sqlite`、`postgresql`、`mysql`、`mysql.tools`、`transaction`、“query.explain”、`result.export`、`metadata.listObjects`、“metadata.details”（目录筛选与详情）、`query.execute`、`query.cancel`、`result.fetchPage`、`result.release`。
 - 新增可选字段属于 minor；改字段语义、删字段、改枚举默认值属于 major（见 §8）。
 
 ### 3.1 PostgreSQL 可选能力
@@ -101,7 +101,9 @@
 - 事务查询仅允许 statement 或 selection，两个可选身份字段同时出现，缺一拒绝。事务独占原物理连接。查询执行期间不能结束事务。执行错误后需要回滚，不能将失败事务当作成功提交。脚本、静态计划与其他标签不能复用该事务。
 - COMMIT 或 ROLLBACK 的最终状态无法确认时用 `UNKNOWN_COMMIT_STATUS`，传输失败同样保守处理。不得自动重试，丢弃原会话。重连取得新代际，不能恢复旧事务。详见 [ADR 0014](../../docs/adr/0014-transaction-ownership.md)。
 
-## 4. 方法目录（v1.5）
+v1.6 增加 query.bind，须在握手时协商。仅在单条 statement 或 selection 中传入 bindings 数组，数量 1 至 64。每个元素为 type 和 value 两个字段，后者为不含 NUL 且最多 4096 UTF-8 字节的字符串。text 使用原值，integer 为有符号 64 位十进制，real 为有限浮点，boolean 使用 true 或 false，null 使用空串。驱动验证参数数量并原生绑定，查询文本、参数与错误信息始终分离。脚本由工作台顺序发起多次单句调用，禁止透传整段网络脚本。
+
+## 4. 方法目录（v1.6）
 
 | Method | 请求参数 | 结果 | 幂等/语义 |
 |---|---|---|---|
@@ -111,12 +113,12 @@
 | `connection.open` | §3.1 对应驱动的参数、profileId? | sessionId、sessionGeneration、capabilities | 每次返回新 generation |
 | `connection.close` | sessionId、sessionGeneration | closed | 幂等；generation 不匹配回 `INVALID_SESSION` |
 | `connection.listSessions` | `{}` | sessions[] | 只读 |
-| `metadata.listObjects` | sessionId、sessionGeneration、schema?、kinds?、cursor?、limit | objects[]、hasMore、nextCursor | cursor 不透明 |
-| `metadata.describe` | sessionId、sessionGeneration、object | columns[] | 只读 |
+| `metadata.listObjects` | sessionId、sessionGeneration、schema?、kinds?、cursor?、limit、filter? | objects[]、hasMore、nextCursor | 字面名称子串，游标绑定过滤条件和会话 |
+| `metadata.describe` | sessionId、sessionGeneration、object、details? | columns[]、details? | 仅显式请求时返回[授权范围内的对象详情](../../docs/adr/0020-catalog-contract.md) |
 | `transaction.begin` | sessionId、sessionGeneration、ownerId | transactionId、state=active | 单会话独占 |
 | `transaction.commit` | sessionId、sessionGeneration、ownerId、transactionId | transactionId、state=committed | 仅接受确定的提交确认 |
 | `transaction.rollback` | sessionId、sessionGeneration、ownerId、transactionId | transactionId、state=rolledBack | 仅接受确定的回滚确认 |
-| `query.execute` | sessionId、sessionGeneration、ownerId?、transactionId?、sql、mode、timeoutMs、maxInitialRows、cancelTokenId? | executionId、state、sequence | 写语句不自动重试 |
+| `query.execute` | sessionId、sessionGeneration、ownerId?、transactionId?、sql、mode、bindings?、timeoutMs、maxInitialRows、cancelTokenId? | executionId、state、sequence | 写语句不自动重试 |
 | `query.cancel` | executionId、reason? | accepted、state | 幂等；`CancelRequested` ≠ `Cancelled` |
 | `query.getState` | executionId | executionId、state、sequence、resultIds?、error?、elapsedMs? | 丢通知时的补偿读 |
 | `result.fetchPage` | resultId、cursor?、limit | columns[]、rows[][]、hasMore、nextCursor、rowCountEstimate? | 只前进，不回退 |

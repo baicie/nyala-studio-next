@@ -186,6 +186,7 @@ impl Database {
 						"index_list",
 						"table_info",
 						"table_xinfo",
+						"table_list",
 						"index_info",
 						"index_xinfo",
 						"foreign_key_list",

@@ -64,6 +64,8 @@ export const NYALA_RUNTIME_FEATURES: readonly string[] = [
 	'mysql.tools',
 	'transaction',
 	...NYALA_QUERY_FEATURES,
+	'metadata.details',
+	'query.bind',
 	'query.explain',
 	'result.export',
 ];
@@ -104,6 +106,7 @@ export interface INyalaRuntimeState {
 	/** Before RPC 1.4, query.explain and result.export applied only to PostgreSQL. */
 	readonly supportsMySQLTools?: boolean;
 	readonly supportsExplain?: boolean;
+	readonly supportsBindings?: boolean;
 	readonly supportsResultExport?: boolean;
 	readonly supportsTransactions?: boolean;
 	readonly generation: number;

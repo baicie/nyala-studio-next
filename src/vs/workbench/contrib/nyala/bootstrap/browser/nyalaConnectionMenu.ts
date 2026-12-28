@@ -11,7 +11,9 @@ import { ICommandService } from '../../../../../platform/commands/common/command
 import { IInstantiationService, ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
-import { INyalaConnectionNode, NyalaConnectionNodeKind } from '../../connections/browser/nyalaConnectionsTree.js';
+import { editProfile } from '../../connections/browser/nyalaProfileActions.js';
+import { NYALA_OPEN_DATABASE_OBJECT, qualifiedName, sameFavorite } from '../../connections/common/nyalaCatalog.js';
+import { favoriteForRow, INyalaConnectionNode, locationForRow, NyalaConnectionNodeKind } from '../../connections/browser/nyalaConnectionsTree.js';
 import { INyalaConnectionService, supportsDriver } from '../../connections/common/nyalaConnectionService.js';
 import { INyalaQueryContextService } from '../../query/common/nyalaQueryContext.js';
 import { NyalaQueryEditorInput } from '../../query/common/nyalaQueryEditorInput.js';
@@ -27,13 +29,11 @@ export const NYALA_REFRESH_CONNECTIONS_COMMAND_ID = 'nyala.connection.refresh';
 
 /** Quote the schema and object separately. Dots inside either identifier are literal. */
 export function generateSelect(name: string, schema?: string, driver: NyalaSqlDialect = 'sqlite'): string {
-	const delimiter = driver === 'mysql' ? '`' : '"';
-	const quote = (identifier: string) => delimiter + identifier.replaceAll(delimiter, delimiter + delimiter) + delimiter;
-	return `SELECT * FROM ${schema === undefined ? '' : quote(schema) + '.'}${quote(name)};`;
+	return `SELECT * FROM ${qualifiedName(name, schema, driver)};`;
 }
 
 // A tree action is an explicit choice of profile. Never bind the previously active editor or execute SQL.
-async function openQuery(accessor: ServicesAccessor, profileId: string, objectName?: string, schema?: string, driver?: NyalaSqlDialect): Promise<void> {
+async function openQuery(accessor: ServicesAccessor, profileId: string, objectName?: string, schema?: string, driver: NyalaSqlDialect = 'sqlite', count = false): Promise<void> {
 	const editors = accessor.get(IEditorService);
 	const contexts = accessor.get(INyalaQueryContextService);
 	const notifications = accessor.get(INotificationService);
@@ -44,7 +44,7 @@ async function openQuery(accessor: ServicesAccessor, profileId: string, objectNa
 		return;
 	}
 	if (objectName !== undefined) {
-		input.setText(generateSelect(objectName, schema, driver));
+		input.setText(count ? `SELECT COUNT(*) FROM ${qualifiedName(objectName, schema, driver)};` : generateSelect(objectName, schema, driver));
 	}
 	const result = await contexts.bind(input.getContext(), profileId);
 	if (!result.ok) {
@@ -52,7 +52,7 @@ async function openQuery(accessor: ServicesAccessor, profileId: string, objectNa
 	}
 }
 
-export function connectionMenuActions(accessor: ServicesAccessor, row: INyalaConnectionNode | null): IAction[] {
+export function connectionMenuActions(accessor: ServicesAccessor, row: INyalaConnectionNode | null, filter?: () => Promise<void>): IAction[] {
 	const commands = accessor.get(ICommandService);
 	const connections = accessor.get(INyalaConnectionService);
 	const add = toAction({
@@ -91,11 +91,37 @@ export function connectionMenuActions(accessor: ServicesAccessor, row: INyalaCon
 	const busy = state.status === 'connecting' || state.status === 'testing';
 	const queries: IAction[] = [];
 	const session: IAction[] = [];
+	const organize: IAction[] = [];
 	const copy: IAction[] = [];
+	const manage: IAction[] = [];
 
 	if (state.status === 'connected') {
 		if (row.kind === NyalaConnectionNodeKind.Object && (row.group === 'tables' || row.group === 'views') && row.objectName !== undefined) {
+			const location = locationForRow(connections, row);
+			if (location) {
+				queries.push(toAction({ id: NYALA_OPEN_DATABASE_OBJECT, label: localize('nyala.menu.open', "Open Object"), enabled: supported, run: () => commands.executeCommand(NYALA_OPEN_DATABASE_OBJECT, location) }));
+			}
 			queries.push(toAction({ id: 'nyala.menu.select', label: localize('nyala.menu.select', 'Generate SELECT'), enabled: supported, run: () => instantiation.invokeFunction(openQuery, profileId, row.objectName, row.schema, target.driver) }));
+			queries.push(toAction({ id: 'nyala.menu.count', label: localize('nyala.menu.count', "Generate COUNT"), enabled: supported, run: () => instantiation.invokeFunction(openQuery, profileId, row.objectName, row.schema, target.driver, true) }));
+		}
+		const object = favoriteForRow(row);
+		if (object && connections.manageProfile) {
+			const saved = state.profile.favorites?.some(item => sameFavorite(item, object));
+			const notifications = accessor.get(INotificationService);
+			organize.push(toAction({
+				id: 'nyala.menu.favorite',
+				label: saved ? localize('nyala.menu.unfavorite', "Remove from Favorites") : localize('nyala.menu.favorite', "Add to Favorites"),
+				run: () => {
+					try {
+						connections.manageProfile?.(profileId, { kind: 'favorite', object });
+					} catch (error) {
+						notifications.error(error);
+					}
+				},
+			}));
+		}
+		if (row.kind === NyalaConnectionNodeKind.Group && filter) {
+			organize.push(toAction({ id: 'nyala.menu.filter', label: localize('nyala.menu.filter', "Filter Objects..."), run: filter }));
 		}
 		session.push(toAction({ id: 'nyala.menu.refresh', label: localize('nyala.menu.refresh', 'Refresh'), run: () => connections.refresh(profileId) }));
 	}
@@ -115,5 +141,18 @@ export function connectionMenuActions(accessor: ServicesAccessor, row: INyalaCon
 	if (isProfile && target.driver === 'sqlite') {
 		copy.push(toAction({ id: 'nyala.menu.copyPath', label: localize('nyala.menu.copyPath', 'Copy Path'), run: () => clipboard.writeText(target.path) }));
 	}
-	return Separator.join(queries, session, copy);
+	if (row.kind === NyalaConnectionNodeKind.Profile && connections.manageProfile) {
+		const edit = (kind: 'rename' | 'duplicate' | 'group' | 'password', label: string) => toAction({
+			id: 'nyala.menu.' + kind,
+			label,
+			enabled: !busy,
+			run: () => instantiation.invokeFunction(editProfile, state.profile, kind),
+		});
+		organize.push(edit('group', localize('nyala.menu.group', "Move to Group...")));
+		manage.push(edit('rename', localize('nyala.menu.rename', "Rename Connection...")), edit('duplicate', localize('nyala.menu.duplicate', "Duplicate Connection...")));
+		if (target.driver !== 'sqlite' && connections.setPassword && supported) {
+			manage.push(edit('password', localize('nyala.menu.password', "Set Password...")));
+		}
+	}
+	return Separator.join(queries, session, organize, copy, manage);
 }

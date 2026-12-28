@@ -6,6 +6,7 @@
 //! MySQL 8 read-only preview. An authenticated session owns one data socket and
 //! one control socket. They are never pooled, reconnected or redirected by a URL.
 
+use crate::binding::Binding;
 use crate::error::{ErrorKind, Rollback, RpcError};
 use crate::remote::Target;
 use crate::worker::{
@@ -337,11 +338,11 @@ impl Database {
 	/// The worker has already validated the original SELECT. Only the driver
 	/// supplies EXPLAIN and its options. No user-controlled plan modifiers.
 	pub(crate) fn explain(&self, sql: &str, duration: Duration, stop: &AtomicU8) -> Outcome {
-		self.execute_mode(sql, duration, stop, Mode::Explain)
+		self.execute_mode(sql, duration, stop, Mode::Explain, &[])
 	}
 
 	pub(crate) fn execute(&self, sql: &str, duration: Duration, stop: &AtomicU8) -> Outcome {
-		self.execute_mode(sql, duration, stop, Mode::Statement)
+		self.execute_mode(sql, duration, stop, Mode::Statement, &[])
 	}
 
 	pub(crate) fn execute_in_transaction(
@@ -350,10 +351,33 @@ impl Database {
 		duration: Duration,
 		stop: &AtomicU8,
 	) -> Outcome {
-		self.execute_mode(sql, duration, stop, Mode::Manual)
+		self.execute_mode(sql, duration, stop, Mode::Manual, &[])
 	}
 
-	fn execute_mode(&self, sql: &str, duration: Duration, stop: &AtomicU8, mode: Mode) -> Outcome {
+	pub(crate) fn execute_bound(
+		&self,
+		sql: &str,
+		duration: Duration,
+		stop: &AtomicU8,
+		manual: bool,
+		bindings: &[Binding],
+	) -> Outcome {
+		let mode = if manual {
+			Mode::Manual
+		} else {
+			Mode::Statement
+		};
+		self.execute_mode(sql, duration, stop, mode, bindings)
+	}
+
+	fn execute_mode(
+		&self,
+		sql: &str,
+		duration: Duration,
+		stop: &AtomicU8,
+		mode: Mode,
+		bindings: &[Binding],
+	) -> Outcome {
 		let started = Instant::now();
 		let mut holder = self.pair.borrow_mut();
 		let result = match holder.as_mut() {
@@ -362,7 +386,7 @@ impl Database {
 			}
 			Some(pair) => self
 				.runtime
-				.block_on(self.run(pair, sql, duration, stop, mode)),
+				.block_on(self.run(pair, sql, duration, stop, mode, bindings)),
 			None => Err(lost()),
 		};
 		let elapsed_ms = started.elapsed().as_millis() as u64;
@@ -411,6 +435,7 @@ impl Database {
 		duration: Duration,
 		stop: &AtomicU8,
 		mode: Mode,
+		bindings: &[Binding],
 	) -> Result<Collected, RpcError> {
 		if mode == Mode::Manual {
 			validate(sql)?;
@@ -431,6 +456,7 @@ impl Database {
 			&running,
 			&interrupted,
 			mode,
+			bindings,
 		);
 		tokio::pin!(work);
 		let reason = tokio::select! {
@@ -511,6 +537,7 @@ async fn transaction(
 	running: &Cell<bool>,
 	interrupted: &Cell<bool>,
 	mode: Mode,
+	bindings: &[Binding],
 ) -> Result<Collected, RpcError> {
 	let ceiling = duration.as_millis() + 1000;
 	// MySQL 8.4 permits different server defaults. Pin the query_block
@@ -531,7 +558,15 @@ async fn transaction(
 			.await
 			.map_err(mysql_error)?;
 	}
-	let result = collect(data, sql, running, interrupted, mode == Mode::Explain).await;
+	let result = collect(
+		data,
+		sql,
+		running,
+		interrupted,
+		mode == Mode::Explain,
+		bindings,
+	)
+	.await;
 	running.set(false);
 	if mode != Mode::Manual {
 		data.execute("ROLLBACK AND NO CHAIN NO RELEASE")
@@ -547,6 +582,7 @@ async fn collect(
 	running: &Cell<bool>,
 	interrupted: &Cell<bool>,
 	explain: bool,
+	bindings: &[Binding],
 ) -> Result<Collected, RpcError> {
 	// COM_STMT_PREPARE rejects multi-statements even if the transport advertises
 	// CLIENT_MULTI_STATEMENTS. Only trusted session setup uses text commands.
@@ -585,8 +621,21 @@ async fn collect(
 	if interrupted.get() {
 		return Err(RpcError::new(ErrorKind::QueryCancelled));
 	}
+	if !matches!(statement.parameters(), Some(sqlx_core::Either::Right(n)) if n == bindings.len()) {
+		return Err(invalid());
+	}
+	let mut query = statement.query();
+	for value in bindings {
+		query = match value {
+			Binding::Null => query.bind(Option::<String>::None),
+			Binding::Text(v) => query.bind(v.as_str()),
+			Binding::Boolean(v) => query.bind(*v),
+			Binding::Integer(v) => query.bind(*v),
+			Binding::Real(v) => query.bind(*v),
+		};
+	}
 	running.set(true);
-	let mut stream = statement.query().fetch(&mut *data);
+	let mut stream = query.fetch(&mut *data);
 	let mut rows = Vec::new();
 	while let Some(row) = stream.try_next().await.map_err(mysql_error)? {
 		if rows.len() == MAX_RESULT_ROWS {

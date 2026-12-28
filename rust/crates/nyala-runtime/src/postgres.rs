@@ -21,6 +21,7 @@ use tokio_postgres::{
 	config::SslMode, error::Severity, Client, Config, SimpleQueryMessage, Transaction,
 };
 
+use crate::binding::Binding;
 use crate::error::{ErrorKind, Rollback, RpcError};
 use crate::worker::{
 	Collected, MetadataCall, Outcome, State, Stop, MAX_RESULT_BYTES, MAX_RESULT_ROWS,
@@ -301,11 +302,18 @@ impl Database {
 	/// prefix may introduce EXPLAIN. ANALYZE is off by default.
 	pub(crate) fn explain(&self, sql: &str, duration: Duration, stop: &AtomicU8) -> Outcome {
 		let plan = format!("EXPLAIN (FORMAT JSON) {sql}");
-		self.execute_bounded(&plan, duration, stop, crate::worker::MAX_PLAN_BYTES, false)
+		self.execute_bounded(
+			&plan,
+			duration,
+			stop,
+			crate::worker::MAX_PLAN_BYTES,
+			false,
+			&[],
+		)
 	}
 
 	pub(crate) fn execute(&self, sql: &str, duration: Duration, stop: &AtomicU8) -> Outcome {
-		self.execute_bounded(sql, duration, stop, MAX_RESULT_BYTES, false)
+		self.execute_bound(sql, duration, stop, false, &[])
 	}
 
 	pub(crate) fn execute_in_transaction(
@@ -314,7 +322,18 @@ impl Database {
 		duration: Duration,
 		stop: &AtomicU8,
 	) -> Outcome {
-		self.execute_bounded(sql, duration, stop, MAX_RESULT_BYTES, true)
+		self.execute_bound(sql, duration, stop, true, &[])
+	}
+
+	pub(crate) fn execute_bound(
+		&self,
+		sql: &str,
+		duration: Duration,
+		stop: &AtomicU8,
+		manual: bool,
+		bindings: &[Binding],
+	) -> Outcome {
+		self.execute_bounded(sql, duration, stop, MAX_RESULT_BYTES, manual, bindings)
 	}
 
 	fn execute_bounded(
@@ -324,6 +343,7 @@ impl Database {
 		stop: &AtomicU8,
 		budget: usize,
 		manual: bool,
+		bindings: &[Binding],
 	) -> Outcome {
 		let started = Instant::now();
 		let mut client = self.client.borrow_mut();
@@ -333,10 +353,10 @@ impl Database {
 				if manual {
 					self.require(TransactionState::Active)?;
 					validate(sql)?;
-					collect(&client, None, sql, duration, stop, budget).await
+					collect(&client, None, sql, duration, stop, budget, bindings).await
 				} else {
 					self.require(TransactionState::Idle)?;
-					run(&mut client, sql, duration, stop, budget).await
+					run(&mut client, sql, duration, stop, budget, bindings).await
 				}
 			};
 			tokio::pin!(run);
@@ -402,6 +422,7 @@ async fn run(
 	duration: Duration,
 	stop: &AtomicU8,
 	budget: usize,
+	bindings: &[Binding],
 ) -> Result<Collected, RpcError> {
 	let tx = client
 		.build_transaction()
@@ -409,7 +430,16 @@ async fn run(
 		.start()
 		.await
 		.map_err(pg_error)?;
-	let result = collect(tx.client(), Some(&tx), sql, duration, stop, budget).await;
+	let result = collect(
+		tx.client(),
+		Some(&tx),
+		sql,
+		duration,
+		stop,
+		budget,
+		bindings,
+	)
+	.await;
 	tx.rollback().await.map_err(pg_error)?;
 	result
 }
@@ -421,6 +451,7 @@ async fn collect(
 	duration: Duration,
 	stop: &AtomicU8,
 	mut budget: usize,
+	bindings: &[Binding],
 ) -> Result<Collected, RpcError> {
 	// Acquire a snapshot before user SQL so that read-only cannot be switched off.
 	// Only a validated integer enters this trusted batch. User text always goes
@@ -434,7 +465,7 @@ async fn collect(
 		.await
 		.map_err(pg_error)?;
 	let statement = client.prepare(sql).await.map_err(pg_error)?;
-	if !statement.params().is_empty() || statement.columns().is_empty() {
+	if statement.params().len() != bindings.len() || statement.columns().is_empty() {
 		return Err(invalid());
 	}
 	let columns = statement
@@ -452,13 +483,20 @@ async fn collect(
 	// Transaction<'_> borrows the client for its lifetime. Across worker calls,
 	// use a transaction-scoped SQL cursor instead, still via single-statement
 	// extended Parse and the same bounded fetch loop. Never batch user input.
+	let parameters: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = bindings
+		.iter()
+		.map(|v| v as &(dyn tokio_postgres::types::ToSql + Sync))
+		.collect();
 	let portal = if let Some(tx) = tx {
-		Some((tx, tx.bind(&statement, &[]).await.map_err(pg_error)?))
+		Some((
+			tx,
+			tx.bind(&statement, &parameters).await.map_err(pg_error)?,
+		))
 	} else {
 		client
 			.execute(
 				&format!("DECLARE nyala_rows NO SCROLL CURSOR FOR {sql}"),
-				&[],
+				&parameters,
 			)
 			.await
 			.map_err(pg_error)?;

@@ -302,6 +302,20 @@ suite('Nyala runtime channel', function () {
 		}
 	});
 
+	test('object details must have been requested, typed and sized for display', () => {
+		const column = { ordinal: 0, name: 'id', nativeType: 'int', nullable: false, defaultValue: '7', comment: 'fixture' };
+		const details = { rowCount: '9007199254740993', estimated: true, sizeBytes: '8192', indexes: [], constraints: [{ name: 'id', kind: 'primary', definition: 'PRIMARY KEY (id)' }] };
+		const reply = { columns: [column], details };
+		const command = NyalaRuntimeCommand.DescribeObject;
+		assert.strictEqual(checkResultShape(command, reply, { details: true }), undefined);
+		assert.ok(checkResultShape(command, reply, {}));
+		assert.ok(checkResultShape(command, { columns: [column] }, {}));
+		assert.ok(checkResultShape(command, { ...reply, columns: [{ ...column, defaultValue: {} }] }, { details: true }));
+		for (const change of [{ estimated: 1 }, { rowCount: '-1' }, { sizeBytes: 23 }, { ddl: 'unattributed' }, { indexes: [null] }, { constraints: [{}] }, { comment: 'x'.repeat(8193) }]) {
+			assert.ok(checkResultShape(command, { ...reply, details: { ...details, ...change } }, { details: true }));
+		}
+	});
+
 	test('a malformed reply is reported as an internal failure, never as a statement about the SQL', () => {
 		const cases: Array<[NyalaRuntimeCommand, unknown, object]> = [
 			[NyalaRuntimeCommand.OpenConnection, { sessionId: 's_1', sessionGeneration: 1, capabilities: { driver: 'postgresql', readOnly: true, supportsMetadata: true } }, { driver: 'mysql' }],

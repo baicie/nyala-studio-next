@@ -514,6 +514,29 @@ fn every_sample_request_gets_exactly_one_conforming_reply() {
 					!result["columns"].as_array().unwrap().is_empty(),
 					"metadata.describe returns columns"
 				);
+				if let Some(details) = expected["result"].get("details") {
+					for key in [
+						"ddl",
+						"ddlSource",
+						"rowCount",
+						"estimated",
+						"constraints",
+						"indexes",
+					] {
+						assert_eq!(
+							result["details"][key], details[key],
+							"metadata.describe {key}"
+						);
+					}
+					assert!(
+						result["details"]["sizeBytes"]
+							.as_str()
+							.unwrap()
+							.parse::<u64>()
+							.unwrap()
+							> 0
+					);
+				}
 			}
 			"query.execute" => {
 				// A statement that does not compile is answered with an error, not a result

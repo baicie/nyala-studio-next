@@ -12,6 +12,8 @@ import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import type { Page } from 'playwright-core';
+import { checkNetworkObject, checkNetworkParameters } from './smoke-catalog.ts';
+import { checkNetworkAssistant, checkNetworkScript } from './smoke-workbench.ts';
 import {
 	api, cancelRead, check, complete, connectionRow, execute, executeCurrent, expand, expectResult, explain, exportResults,
 	focusEditor, modifier, networkSmoke, pickTreeAction, replaceEditorText,
@@ -73,6 +75,7 @@ async function exercise(page: Page, a: ISmokeConnection, b: ISmokeConnection): P
 		await connectionRow(page, 'source_marker_label_idx');
 		const names = await texts(page, TREE_ROW + ' .label-name');
 		check(!names.some(n => ['hidden', 'restricted_marker'].includes(n.trim())), 'Inaccessible catalog entries are visible');
+		await checkNetworkObject(page);
 	});
 	const tabA = await step('Generate a schema-qualified statement and wait for manual execution', async () => {
 		await pickTreeAction(page, 'source_marker', 'Generate SELECT');
@@ -108,6 +111,7 @@ async function exercise(page: Page, a: ISmokeConnection, b: ISmokeConnection): P
 		await complete(page, tabB, 'SELECT m.', ' FROM public.completion_probe AS m;', 'only_b_marker',
 			'SELECT m."only_b_marker" FROM public.completion_probe AS m;', 'only_a_marker');
 		await expectResult(page, 'only_b_marker', 'B');
+		await checkNetworkParameters(page, tabB, 'postgresql');
 	});
 	await step('Explain a slow SELECT without running it and reject a write plan', async () => {
 		await explain(page, tabB, 'SELECT pg_sleep(20) FROM public.source_marker;');
@@ -116,6 +120,8 @@ async function exercise(page: Page, a: ISmokeConnection, b: ISmokeConnection): P
 		await explain(page, tabB, 'UPDATE public.source_marker SET label = \'changed\';', /read.only/i);
 		await plan.first().waitFor({ state: 'hidden', timeout: 5_000 });
 	});
+	await step('P5 static plan, selected schema and privacy boundary', () => checkNetworkAssistant(page, tabB));
+	await step('P7 sequential script, result tabs and write refusal', () => checkNetworkScript(page, tabB));
 	await step('Keep bigint, numeric, leap day and UTC timestamp exact', async () => {
 		await execute(page, tabB, 'SELECT id, amount, born, seen_at FROM analytics.events;');
 		await expectResult(page, 'id', '9223372036854775807');

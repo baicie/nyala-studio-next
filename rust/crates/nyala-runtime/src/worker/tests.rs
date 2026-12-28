@@ -84,6 +84,28 @@ fn one_result(outcome: Outcome) -> Collected {
 }
 
 #[test]
+fn sqlite_bindings_are_values_and_cannot_change_the_statement() {
+	let dir = TempDir::new("worker-bind");
+	let database = open(&dir.database("db.sqlite"), true);
+	let mut input = params("SELECT ? AS label, ? AS n, ? AS optional", "statement");
+	let raw = "x'; DROP TABLE customers; --";
+	input.insert("bindings".into(), json!([
+		{"type":"text","value":raw},{"type":"integer","value":"9223372036854775807"},{"type":"null","value":""}
+	]));
+	let job = Job::parse("s_1e1", &input, true, 2).unwrap();
+	prepare(&database, &job).unwrap();
+	let result = one_result(run(&database, &job));
+	assert_eq!(result.rows[0][0]["value"], raw);
+	assert_eq!(result.rows[0][1]["text"], "9223372036854775807");
+	assert_eq!(result.rows[0][2]["type"], "null");
+	input.insert("sql".into(), json!("SELECT ?"));
+	let wrong = Job::parse("s_1e2", &input, true, 2).unwrap();
+	assert!(prepare(&database, &wrong).is_err());
+	input.insert("mode".into(), json!("script"));
+	assert!(Job::parse("s_1e3", &input, true, 2).is_err());
+}
+
+#[test]
 fn a_select_completes_with_typed_cells() {
 	let dir = TempDir::new("worker-select");
 	let database = open(&dir.database("db.sqlite"), true);

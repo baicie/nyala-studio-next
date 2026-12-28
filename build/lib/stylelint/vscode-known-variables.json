@@ -1163,6 +1163,7 @@
 		"--notebook-editor-font-weight",
 		"--notification-toolbar-actions",
 		"--nyala-column-width",
+		"--nyala-grid-scroll-left",
 		"--nyala-gutter",
 		"--nyala-row-height",
 		"--outline-element-color",

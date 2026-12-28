@@ -279,6 +279,7 @@ const exportParams = { sessionId: 's_1', sessionGeneration: 1, executionId: 'ex_
 for (const request of [
 	sampleRequest({ ...helloRequest.params, protocolMinor: 4, supportedFeatures: ['mysql', 'mysql.tools', 'query.execute', 'query.explain', 'result.export'] }, 'runtime.hello'),
 	sampleRequest({ ...executeRequest.params, mode: 'explain' }, 'query.execute'),
+	sampleRequest({ ...executeRequest.params, sql: 'SELECT ?', bindings: [{ type: 'integer', value: '1' }] }, 'query.execute'),
 	sampleRequest(owner, 'transaction.begin'),
 	sampleRequest(transaction, 'transaction.commit'),
 	sampleRequest(transaction, 'transaction.rollback'),
@@ -300,13 +301,25 @@ for (const [action, state] of [['begin', 'active'], ['commit', 'committed'], ['r
 	check(!collectErrors({ transactionId: 'tx_1', state }, result).length, `${action} success must conform`);
 	check(collectErrors({ transactionId: 'tx_1', state: 'unknown' }, result).length > 0, 'unknown cannot be a success');
 }
+const catalog = schema.$defs['method.metadata.describe.result'];
+const columns = [{ name: 'id', nativeType: 'int', nullable: false, ordinal: 0, defaultValue: '7', comment: 'Identifier' }];
+const details = { indexes: [], constraints: [], rowCount: '9007199254740993', estimated: true };
+check(!collectErrors({ columns, details }, catalog).length, 'object details must keep decimal row counts');
+for (const change of [{ rowCount: 1 }, { rowCount: '-1' }, { ddl: 'unattributed' }, { constraints: [{ name: 'x', kind: 'unknown', definition: 'x' }] }, { indexes: null }]) {
+	check(collectErrors({ columns, details: { ...details, ...change } }, catalog).length > 0, 'malformed object details are rejected');
+}
 const brokenSamples = [
+	['empty catalog filter', sampleRequest({ sessionId: 's_1', sessionGeneration: 1, limit: 1, filter: '' }, 'metadata.listObjects')],
+	['oversized catalog filter', sampleRequest({ sessionId: 's_1', sessionGeneration: 1, limit: 1, filter: 'x'.repeat(129) }, 'metadata.listObjects')],
+	['invalid object details flag', sampleRequest({ sessionId: 's_1', sessionGeneration: 1, object: { name: 't' }, details: 'true' }, 'metadata.describe')],
 	['transaction without owner', sampleRequest({ ...executeRequest.params, transactionId: 'tx_1' }, 'query.execute')],
 	['owner without transaction', sampleRequest({ ...executeRequest.params, ownerId: 'tab_1' }, 'query.execute')],
 	['begin supplies its own transaction id', sampleRequest(transaction, 'transaction.begin')],
 	['commit without transaction', sampleRequest(owner, 'transaction.commit')],
 	['rollback with SQL', sampleRequest({ ...transaction, sql: 'ROLLBACK' }, 'transaction.rollback')],
 	['explain with user-supplied options', sampleRequest({ ...executeRequest.params, mode: 'explain', analyze: true }, 'query.execute')],
+	['invalid binding', sampleRequest({ ...executeRequest.params, bindings: [{ type: 'raw', value: 'SQL' }] }, 'query.execute')],
+	['oversized binding list', sampleRequest({ ...executeRequest.params, bindings: Array(65).fill({ type: 'text', value: '' }) }, 'query.execute')],
 	['execute analyze', sampleRequest({ ...executeRequest.params, mode: 'analyze' }, 'query.execute')],
 	['export to server path', sampleRequest({ ...exportParams, path: '/tmp/foo' }, 'result.export')],
 	['bad export format', sampleRequest({ ...exportParams, format: 'sql' }, 'result.export')],
@@ -447,7 +460,7 @@ if (failures.length > 0) {
 	process.exit(1);
 }
 
-console.log('nyala rpc contract v1.5: OK');
+console.log('nyala rpc contract v1.6: OK');
 console.log(`  frames: ${sampleTexts.length} (byte-wise + glued decoding, half/zero/oversize rejection)`);
 console.log(`  envelope schema: ${Object.keys(schema.$defs).length} definitions, ${requestCount} requests / ${notificationCount} notifications / ${errorCount} error responses`);
 console.log(`  methods: ${implementedMethods.size} implemented, ${documentedMethods.size} documented`);

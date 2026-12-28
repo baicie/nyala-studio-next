@@ -6,14 +6,16 @@
 // Native MySQL smoke. Use only mysql-fixture.sh's disposable loopback server.
 // node --experimental-strip-types scripts/nyala/smoke-mysql.ts --fixture <dir> [--app <Nyala Studio.app>] [--port <cdp port>] [--evidence <new dir>]
 
+import { checkNetworkObject, checkNetworkParameters } from './smoke-catalog.ts';
+import { checkNetworkAssistant, checkNetworkScript } from './smoke-workbench.ts';
 import {
 	api, cancelRead, check, complete, connectionRow, execute, executeCurrent, expand, expectResult, explain, exportResults,
-	focusEditor, modifier, networkSmoke, pickTreeAction, replaceEditorText, selectConnection, texts, TREE_ROW, until,
+	focusEditor, networkSmoke, pickTreeAction, replaceEditorText, selectConnection, texts, TREE_ROW, until,
 	type ISmokeConnection, type ISmokeContext, type ISmokeExecution
 } from './smoke-sql.ts';
 
 const { evidenceDir, step, run } = networkSmoke('MySQL', import.meta.filename);
-const warnings = '.notifications-toasts .notification-list-item-message, .monaco-aria-container [role="alert"]';
+
 
 await run(async (page, a, b) => {
 	const contexts = () => api<ISmokeContext[]>(page, 'contexts');
@@ -33,6 +35,7 @@ await run(async (page, a, b) => {
 		await connectionRow(page, 'source_marker.source_marker_label_idx');
 		const names = await texts(page, TREE_ROW + ' .label-name');
 		check(!names.some(n => ['nyala_b', 'restricted_marker'].includes(n.trim())), 'Inaccessible catalog entries are visible');
+		await checkNetworkObject(page);
 	});
 	const tabA = await step('Generate backtick-quoted MySQL and wait for manual execution', async () => {
 		await pickTreeAction(page, 'source_marker', 'Generate SELECT');
@@ -80,6 +83,7 @@ await run(async (page, a, b) => {
 		await complete(page, tab, 'SELECT m.', ' FROM completion_probe AS m;', 'only_b_marker',
 			'SELECT m.`only_b_marker` FROM completion_probe AS m;', 'only_a_marker');
 		await expectResult(page, 'only_b_marker', 'B');
+		await checkNetworkParameters(page, tab, 'mysql');
 	});
 	await step('Display a static MySQL plan without executing the SELECT or exporting the plan', async () => {
 		const started = Date.now();
@@ -111,13 +115,9 @@ await run(async (page, a, b) => {
 		check((await execution()).requestId === previous.requestId, 'Paging triggered a new query');
 	});
 	await step('Export all 4501 typed rows to CSV and JSON from page one without replay', () => exportResults(page, tab, evidenceDir, 'mysql'));
-	await step('Reject scripts, writes and unauthorized reads without breaking the session', async () => {
-		const previous = await execution();
-		await replaceEditorText(page, 'SELECT 1; SELECT 2;');
-		await page.keyboard.press(`${modifier}+Shift+Enter`);
-		await until('MySQL script refusal', async () => (await texts(page, warnings))
-			.some(t => /MySQL supports one read-only SELECT/.test(t)), 8_000);
-		check((await execution()).requestId === previous.requestId, 'A MySQL script reached the runtime');
+	await step('P5 static plan, selected schema and privacy boundary', () => checkNetworkAssistant(page, tab));
+	await step('P7 sequential script, result tabs and write refusal', () => checkNetworkScript(page, tab));
+	await step('Reject writes and unauthorized reads without breaking the session', async () => {
 		await execute(page, tab, 'UPDATE source_marker SET label = \'changed\';', /read.only/i);
 		await execute(page, tab, 'SELECT * FROM restricted_marker;', /permission|privilege/i);
 		await readMarker(tab);

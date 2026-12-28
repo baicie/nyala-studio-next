@@ -11,6 +11,11 @@ on:
       - scripts/nyala/*windows*
       - scripts/nyala/*macos*
       - scripts/nyala/smoke-sql*.ts
+      - scripts/nyala/smoke-catalog.ts
+      - scripts/nyala/smoke-workbench.ts
+      - scripts/nyala/release-inventory*.ts
+      - scripts/nyala/package-locale.ts
+      - nyala/locales/**
       - src/vs/platform/nyalaRuntime/**
 
 permissions:

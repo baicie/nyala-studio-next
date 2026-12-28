@@ -26,6 +26,8 @@ const evidence = mkdtempSync(join(tmpdir(), 'nyala-windows-'));
 await installWindows(false, evidence);
 const result = JSON.parse(readFileSync(join(evidence, 'result.json'), 'utf8'));
 assert(result.result === 'PASS' && result.commit === process.env.GITHUB_SHA);
+execFileSync(process.execPath, ['--experimental-strip-types', join(import.meta.dirname, 'smoke-sqlite.ts'), '--app', app,
+	'--catalog-only', '--evidence', join(evidence, 'workbench')], { stdio: 'inherit', timeout: 240_000 });
 execFileSync(process.execPath, ['--experimental-strip-types', join(import.meta.dirname, 'smoke-assistant-mcp.ts'), '--runtime', join(app, 'nyala-runtime.exe')], { stdio: 'inherit', timeout: 60_000 });
 assert(registered(), 'Missing user uninstall registration');
 const profile = join(evidence, 'user-data/User');

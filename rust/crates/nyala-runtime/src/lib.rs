@@ -19,6 +19,7 @@
 //! Nothing here depends on Electron or Tauri: [`server::serve`] works on any `Read`/`Write` pair
 //! and `main.rs` only hands it stdin, stdout and stderr.
 
+mod binding;
 pub mod connection;
 pub mod contract;
 pub mod error;

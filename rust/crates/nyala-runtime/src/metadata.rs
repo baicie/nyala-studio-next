@@ -21,6 +21,11 @@ use serde_json::{json, Map, Value};
 use crate::error::{ErrorKind, RpcError};
 use crate::sqlite::Database;
 
+pub(crate) mod details;
+mod sqlite;
+use details::{bounded, Budget, Description, MAX_NAME};
+use sqlite::catalog_error;
+
 /// Object kinds `metadata.listObjects` returns, in contract order. The same three values are the
 /// `kinds` enum of `method.metadata.listObjects.params`.
 const KINDS: [&str; 3] = ["table", "view", "index"];
@@ -28,85 +33,136 @@ const KINDS: [&str; 3] = ["table", "view", "index"];
 /// Largest `limit` the contract allows (schema `maximum`).
 const MAX_LIMIT: u64 = 1000;
 
-/// An object as `sqlite_schema` records it.
-struct Object {
-	name: String,
-	kind: &'static str,
+/// Additional catalog text must be requested explicitly. It may contain business
+/// values and must not be included in lightweight completion responses.
+pub(crate) fn wants_details(params: &Map<String, Value>) -> Result<bool, RpcError> {
+	match params.get("details") {
+		None => Ok(false),
+		Some(Value::Bool(enabled)) => Ok(*enabled),
+		_ => Err(invalid("details must be a boolean")),
+	}
 }
 
-/// A resolved `metadata.listObjects` query: the caller's kinds and schema, plus where to resume.
-struct Query {
-	schema: Option<String>,
-	kinds: Vec<&'static str>,
+pub(crate) fn filter(params: &Map<String, Value>) -> Result<&str, RpcError> {
+	match params.get("filter") {
+		None => Ok(""),
+		Some(Value::String(s)) if !s.contains('\0') && (1..=128).contains(&s.chars().count()) => {
+			Ok(s)
+		}
+		_ => Err(invalid(
+			"filter must contain 1 to 128 characters without NUL",
+		)),
+	}
 }
 
 impl Database {
-	/// `metadata.listObjects`.
+	/// Page in the engine so the runtime never retains all names in a large catalog.
 	pub fn list_objects(&self, params: &Map<String, Value>) -> Result<Value, RpcError> {
 		const METHOD: &str = "metadata.listObjects";
-		for key in params.keys() {
-			if !matches!(
-				key.as_str(),
-				"sessionId" | "sessionGeneration" | "schema" | "kinds" | "cursor" | "limit"
-			) {
-				return Err(invalid(format!("unexpected {METHOD} parameter")));
-			}
+		if params.keys().any(|k| {
+			!matches!(
+				k.as_str(),
+				"sessionId"
+					| "sessionGeneration"
+					| "schema"
+					| "kinds"
+					| "cursor"
+					| "limit"
+					| "filter"
+			)
+		}) {
+			return Err(invalid("unexpected metadata.listObjects parameter"));
 		}
 		let limit = limit(params, METHOD)?;
 		let kinds = kinds(params)?;
 		let schema = schema(params, METHOD)?;
-		let query = Query { schema, kinds };
-
-		let mut objects = self.objects(&query)?;
-		objects.sort_by(|left, right| {
-			order(left.kind)
-				.cmp(&order(right.kind))
-				.then_with(|| left.name.cmp(&right.name))
-		});
-		if let Some(cursor) = &params.get("cursor") {
-			// `cursor` is `string | null`; null means "start at the beginning".
-			if let Some(text) = cursor.as_str() {
-				let cursor = Cursor::parse(text)?;
-				if cursor.query.schema != query.schema || cursor.query.kinds != query.kinds {
-					return Err(invalid("cursor belongs to a different query"));
-				}
-				objects.retain(|object| cursor.is_before(object));
-			} else if !cursor.is_null() {
-				return Err(invalid("cursor must be a string or null"));
+		let filter = filter(params)?;
+		if let Some(schema) = &schema {
+			if !self.attached_schemas()?.contains(schema) {
+				return Err(invalid("schema is not attached to this session"));
 			}
 		}
-
-		let page: Vec<&Object> = objects.iter().take(limit).collect();
-		let has_more = objects.len() > page.len();
-		let next_cursor = match (page.last(), has_more) {
-			(Some(last), true) => Some(Cursor::at(last, &query).encode()),
-			// The last page has nothing to resume from.
-			_ => None,
+		let scope = json!([
+			params.get("sessionId"),
+			params.get("sessionGeneration"),
+			schema,
+			kinds,
+			filter
+		]);
+		let (rank, name) = match params.get("cursor") {
+			None | Some(Value::Null) => (-1, String::new()),
+			Some(Value::String(cursor)) if cursor.len() <= 128 * 1024 => {
+				let bad = || invalid("cursor does not belong to this catalog query");
+				let raw = decode(cursor).ok_or_else(bad)?;
+				let (previous, kind, name): (Value, String, String) =
+					serde_json::from_str(&raw).map_err(|_| bad())?;
+				if previous != scope
+					|| !kinds.contains(&kind.as_str())
+					|| name.is_empty()
+					|| name.contains('\0')
+				{
+					return Err(bad());
+				}
+				(order(&kind) as i64, name)
+			}
+			_ => return Err(invalid("invalid metadata cursor")),
 		};
-		let objects: Vec<Value> = page
-			.into_iter()
-			.map(|object| {
-				json!({
-					"name": object.name,
-					"kind": object.kind,
-					"schema": query.schema.clone().unwrap_or_else(|| "main".to_owned()),
-				})
-			})
-			.collect();
-		Ok(json!({
-			"objects": objects,
-			"hasMore": has_more,
-			"nextCursor": next_cursor,
-		}))
+		let schema = schema.as_deref().unwrap_or("main");
+		let sql = format!(
+			"SELECT name, kind FROM (
+			   SELECT name, type AS kind, CASE type WHEN 'table' THEN 0 WHEN 'view' THEN 1 ELSE 2 END AS rank
+			     FROM {}.sqlite_schema
+			    WHERE ((type='table' AND ?1) OR (type='view' AND ?2) OR (type='index' AND ?3))
+			      AND substr(name,1,7) <> 'sqlite_' AND (?4 = '' OR instr(lower(name),lower(?4)) > 0)
+			) WHERE (rank,name) > (?5, ?6) ORDER BY rank,name LIMIT ?7",
+			quote_identifier(schema)
+		);
+		let mut statement = self.connection().prepare(&sql).map_err(catalog_error)?;
+		let mut rows = statement
+			.query(rusqlite::params![
+				kinds.contains(&"table"),
+				kinds.contains(&"view"),
+				kinds.contains(&"index"),
+				filter,
+				rank,
+				name,
+				limit as i64 + 1
+			])
+			.map_err(catalog_error)?;
+		let mut objects = Vec::new();
+		let mut budget = Budget::default();
+		let mut cursor = None;
+		while let Some(row) = rows.next().map_err(catalog_error)? {
+			if objects.len() == limit {
+				let last: &Value = &objects[limit - 1];
+				let position = json!([scope, last["kind"], last["name"]]).to_string();
+				cursor = Some(crate::value::base64(position.as_bytes()));
+				break;
+			}
+			let name = row
+				.get_ref(0)
+				.map_err(catalog_error)?
+				.as_str()
+				.map_err(|_| invalid("invalid catalog name"))?;
+			let kind: String = row.get(1).map_err(catalog_error)?;
+			let item = json!({"name": bounded(name, MAX_NAME)?, "kind": kind, "schema":schema});
+			budget.add(&item)?;
+			objects.push(item);
+		}
+		Ok(json!({ "objects": objects, "hasMore": cursor.is_some(), "nextCursor": cursor }))
 	}
 
 	/// `metadata.describe`. Covers tables and views, the two kinds `PRAGMA table_info` describes.
 	pub fn describe(&self, params: &Map<String, Value>) -> Result<Value, RpcError> {
 		for key in params.keys() {
-			if !matches!(key.as_str(), "sessionId" | "sessionGeneration" | "object") {
+			if !matches!(
+				key.as_str(),
+				"sessionId" | "sessionGeneration" | "object" | "details"
+			) {
 				return Err(invalid("unexpected metadata.describe parameter"));
 			}
 		}
+		let detailed = wants_details(params)?;
 		let object = params
 			.get("object")
 			.and_then(Value::as_object)
@@ -134,23 +190,23 @@ impl Database {
 		let name = object
 			.get("name")
 			.and_then(Value::as_str)
-			.filter(|name| !name.is_empty())
+			.filter(|name| !name.is_empty() && !name.contains('\0') && name.len() <= MAX_NAME)
 			.ok_or_else(|| invalid("object.name must be a non-empty string"))?;
 
-		match self.object_kind(&schema, name)?.as_deref() {
-			Some("table" | "view") => {}
-			Some("index") => {
-				return Err(invalid(
+		let table =
+			match self.object_kind(&schema, name)?.as_deref() {
+				Some("table") => true,
+				Some("view") => false,
+				Some("index") => return Err(invalid(
 					"metadata.describe covers tables and views; an index has no columns of its own",
-				))
-			}
-			_ => {
-				return Err(RpcError::with_detail(
-					ErrorKind::InvalidParams,
-					"object does not exist in this database",
-				))
-			}
-		}
+				)),
+				_ => {
+					return Err(RpcError::with_detail(
+						ErrorKind::InvalidParams,
+						"object does not exist in this database",
+					))
+				}
+			};
 
 		// SQLite only enforces NOT NULL on a PRIMARY KEY when the table stores the key separately:
 		// a `WITHOUT ROWID` table or a non-`INTEGER` primary key on a rowid table has a unique index
@@ -159,8 +215,13 @@ impl Database {
 		// neither shape is recoverable from it alone.
 		let primary_keys_enforced = self.primary_keys_are_enforced(&schema, name)?;
 		// PRAGMA arguments cannot be bound, so both names are quoted into identifier position.
+		let pragma = if detailed {
+			"table_xinfo"
+		} else {
+			"table_info"
+		};
 		let sql = format!(
-			"PRAGMA {}.table_info({})",
+			"PRAGMA {}.{pragma}({})",
 			quote_identifier(&schema),
 			quote_identifier(name)
 		);
@@ -171,17 +232,24 @@ impl Database {
 		let mut rows = statement
 			.query([])
 			.map_err(|error| domain_error(error, "metadata.describe could not read the object"))?;
-		let mut columns = Vec::new();
+		let mut description = Description::new(detailed);
+		let mut primary_columns = Vec::new();
 		while let Some(row) = rows
 			.next()
 			.map_err(|error| domain_error(error, "metadata.describe could not read the object"))?
 		{
+			// table_xinfo also lists generated columns. Virtual-table hidden
+			// columns (hidden=1) are not part of the SELECT * preview.
+			if detailed && row.get::<_, i64>(6).map_err(catalog_error)? == 1 {
+				continue;
+			}
 			// PRAGMA table_info columns: cid, name, type, notnull, dflt_value, pk.
 			let ordinal = row.get::<_, i64>(0).unwrap_or_default();
 			let name = row.get::<_, String>(1).unwrap_or_default();
 			let native_type = row.get::<_, String>(2).unwrap_or_default();
 			let not_null = row.get::<_, i64>(3).unwrap_or_default() != 0;
-			let primary_key = row.get::<_, i64>(5).unwrap_or_default() != 0;
+			let primary_rank = row.get::<_, i64>(5).unwrap_or_default();
+			let primary_key = primary_rank > 0;
 			let mut column = Map::new();
 			column.insert("ordinal".into(), json!(ordinal.max(0)));
 			column.insert("name".into(), json!(name));
@@ -200,9 +268,20 @@ impl Database {
 			if primary_key {
 				column.insert("primaryKey".into(), json!(true));
 			}
-			columns.push(Value::Object(column));
+			if detailed {
+				if primary_key {
+					primary_columns.push((primary_rank, quote_identifier(&name)));
+				}
+				if let Some(default) = row.get::<_, Option<String>>(4).map_err(catalog_error)? {
+					column.insert(
+						"defaultValue".into(),
+						json!(bounded(&default, details::MAX_TEXT)?),
+					);
+				}
+			}
+			description.column(Value::Object(column))?;
 		}
-		if columns.is_empty() {
+		if description.columns.is_empty() {
 			// A table with no columns cannot be created through SQL, so an empty list means the
 			// object vanished between the existence check and the read.
 			return Err(RpcError::with_detail(
@@ -210,58 +289,10 @@ impl Database {
 				"object does not exist in this database",
 			));
 		}
-		Ok(json!({ "columns": columns }))
-	}
-
-	/// Objects of the queried database, restricted to the requested kinds.
-	fn objects(&self, query: &Query) -> Result<Vec<Object>, RpcError> {
-		let sql = match &query.schema {
-			Some(schema) => {
-				if !self.attached_schemas()?.iter().any(|known| known == schema) {
-					return Err(invalid("schema is not attached to this session"));
-				}
-				format!(
-					"SELECT name, type FROM {}.sqlite_schema WHERE type IN ({})",
-					quote_identifier(schema),
-					placeholders(query.kinds.len())
-				)
-			}
-			None => format!(
-				"SELECT name, type FROM sqlite_schema WHERE type IN ({})",
-				placeholders(query.kinds.len())
-			),
-		};
-		let mut statement = self.connection().prepare(&sql).map_err(|error| {
-			domain_error(error, "metadata.listObjects could not read the schema")
-		})?;
-		let mut rows = statement
-			.query(rusqlite::params_from_iter(query.kinds.iter()))
-			.map_err(|error| {
-				domain_error(error, "metadata.listObjects could not read the schema")
-			})?;
-		let mut objects = Vec::new();
-		while let Some(row) = rows.next().map_err(|error| {
-			domain_error(error, "metadata.listObjects could not read the schema")
-		})? {
-			let name = match row
-				.get_ref(0)
-				.map_err(|error| domain_error(error, "metadata.listObjects read no object name"))?
-			{
-				ValueRef::Text(name) => String::from_utf8_lossy(name).into_owned(),
-				_ => continue,
-			};
-			// `sqlite_schema` also records SQLite's own objects: `sqlite_sequence`,
-			// `sqlite_autoindex_*` and the like. They are not the user's schema.
-			if name.starts_with("sqlite_") {
-				continue;
-			}
-			let kind = row.get::<_, String>(1).unwrap_or_default();
-			let Some(kind) = KINDS.iter().copied().find(|known| *known == kind) else {
-				continue;
-			};
-			objects.push(Object { name, kind });
+		if detailed {
+			self.catalog_details(&schema, name, table, primary_columns, &mut description)?;
 		}
-		Ok(objects)
+		description.finish()
 	}
 
 	/// The `sqlite_schema.type` of `name` in `schema`, if the object exists.
@@ -423,87 +454,6 @@ pub(crate) fn schema(
 	}
 }
 
-/// Where a page ended, plus the query it belongs to so that resuming with another query fails
-/// instead of returning an arbitrary slice.
-///
-/// Wire form: `c_<kind>_<name>_<kinds>_<schema>`, each variable part base64 (RFC 4648, with
-/// padding) and `~` standing for "absent". The client treats it as opaque.
-struct Cursor {
-	query: Query,
-	kind: &'static str,
-	name: String,
-}
-
-impl Cursor {
-	fn at(object: &Object, query: &Query) -> Cursor {
-		Cursor {
-			query: Query {
-				schema: query.schema.clone(),
-				kinds: query.kinds.clone(),
-			},
-			kind: object.kind,
-			name: object.name.clone(),
-		}
-	}
-
-	fn encode(&self) -> String {
-		format!(
-			"c_{}_{}_{}_{}",
-			self.kind,
-			crate::value::base64(self.name.as_bytes()),
-			crate::value::base64(self.query.kinds.join(",").as_bytes()),
-			match &self.query.schema {
-				Some(schema) => crate::value::base64(schema.as_bytes()),
-				None => "~".to_owned(),
-			}
-		)
-	}
-
-	fn parse(text: &str) -> Result<Cursor, RpcError> {
-		let not_a_cursor = || invalid("cursor is not a cursor this runtime issued");
-		let rest = text.strip_prefix("c_").ok_or_else(not_a_cursor)?;
-		let parts: Vec<&str> = rest.split('_').collect();
-		let [kind, name, kinds, schema] = parts[..] else {
-			return Err(not_a_cursor());
-		};
-		let kind = KINDS
-			.iter()
-			.copied()
-			.find(|known| *known == kind)
-			.ok_or_else(not_a_cursor)?;
-		let name = decode(name).ok_or_else(not_a_cursor)?;
-		let kinds = decode(kinds).ok_or_else(not_a_cursor)?;
-		let kinds: Vec<&'static str> = kinds
-			.split(',')
-			.map(|kind| {
-				KINDS
-					.iter()
-					.copied()
-					.find(|known| *known == kind)
-					.ok_or_else(not_a_cursor)
-			})
-			.collect::<Result<_, _>>()?;
-		if kinds.is_empty() {
-			return Err(not_a_cursor());
-		}
-		let schema = match decode(schema) {
-			Some(schema) => Some(schema),
-			None if schema == "~" => None,
-			None => return Err(not_a_cursor()),
-		};
-		Ok(Cursor {
-			query: Query { schema, kinds },
-			kind,
-			name,
-		})
-	}
-
-	/// Whether `object` sorts after the cursor object in page order.
-	fn is_before(&self, object: &Object) -> bool {
-		(order(object.kind), &object.name) > (order(self.kind), &self.name)
-	}
-}
-
 fn decode(text: &str) -> Option<String> {
 	String::from_utf8(base64_decode(text)?).ok()
 }
@@ -550,22 +500,15 @@ fn base64_decode(text: &str) -> Option<Vec<u8>> {
 }
 
 /// `"<name>"` as an SQL identifier, embedded quotes doubled.
-fn quote_identifier(name: &str) -> String {
+pub(crate) fn quote_identifier(name: &str) -> String {
 	format!("\"{}\"", name.replace('"', "\"\""))
-}
-
-/// `?1, ?2, …` for `count` bound parameters.
-fn placeholders(count: usize) -> String {
-	(1..=count)
-		.map(|index| format!("?{index}"))
-		.collect::<Vec<_>>()
-		.join(", ")
 }
 
 /// Maps a SQLite failure onto the v1 error table without forwarding its message, which can carry
 /// SQL text or a path (`nyala/rpc/README.md` §7).
 fn domain_error(error: rusqlite::Error, detail: &str) -> RpcError {
 	match error.sqlite_error_code() {
+		Some(rusqlite::ErrorCode::OperationInterrupted) => RpcError::new(ErrorKind::QueryCancelled),
 		Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
 			RpcError::with_detail(
 				ErrorKind::QueryTimeout,
@@ -581,6 +524,86 @@ fn domain_error(error: rusqlite::Error, detail: &str) -> RpcError {
 
 fn invalid(detail: impl Into<String>) -> RpcError {
 	RpcError::with_detail(ErrorKind::InvalidParams, detail)
+}
+
+#[cfg(test)]
+pub(crate) fn verify_remote_catalog(
+	schema: &str,
+	mut read: impl FnMut(crate::worker::MetadataCall, &Map<String, Value>) -> Result<Value, RpcError>,
+) {
+	use crate::worker::MetadataCall::{Describe, ListObjects};
+	let mut list = |params: Value| read(ListObjects, params.as_object().unwrap());
+	let schemas =
+		list(json!({"kinds":["schema"],"filter":schema.to_uppercase(),"limit":1})).unwrap();
+	assert_eq!(schemas["objects"][0]["name"], schema);
+	let mut query =
+		json!({"schema":schema,"kinds":["table","view","index"],"filter":"MARKER","limit":1});
+	let first = list(query.clone()).unwrap();
+	assert_eq!(first["hasMore"], true);
+	query["cursor"] = first["nextCursor"].clone();
+	let second = list(query.clone()).unwrap();
+	assert_ne!(first["objects"], second["objects"]);
+	query["filter"] = json!("source");
+	assert_eq!(list(query).unwrap_err().kind, ErrorKind::InvalidParams);
+	for filter in ["restricted_marker", "%", "probe_"] {
+		let page =
+			list(json!({"schema":schema,"kinds":["table"],"filter":filter,"limit":10})).unwrap();
+		assert_eq!(page["objects"], json!([]));
+	}
+	let mut describe = |name: &str| {
+		read(
+			Describe,
+			json!({"object":{"schema":schema,"name":name},"details":true})
+				.as_object()
+				.unwrap(),
+		)
+	};
+	assert_eq!(
+		describe("restricted_marker").unwrap_err().kind,
+		ErrorKind::PermissionDenied
+	);
+	let data = describe("completion_probe").unwrap();
+	assert_eq!(data["columns"][0]["defaultValue"], "7");
+	assert_eq!(data["columns"][0]["comment"], "Stable id");
+	let info = &data["details"];
+	assert_eq!(info["comment"], "Catalog fixture");
+	assert!(info["sizeBytes"].as_str().unwrap().parse::<u64>().is_ok());
+	if info.get("rowCount").is_some() {
+		assert_eq!(info["estimated"], true);
+		assert!(info["rowCount"].as_str().unwrap().parse::<u64>().is_ok());
+	}
+	assert_eq!(info["ddlSource"], "reconstructed");
+	let ddl = info["ddl"].as_str().unwrap();
+	assert!(ddl.starts_with("CREATE TABLE") && ddl.contains("completion_probe"));
+	let constraints = info["constraints"].as_array().unwrap();
+	for kind in ["primary", "foreign", "check"] {
+		assert!(
+			constraints.iter().any(|key| key["kind"] == kind),
+			"missing {kind}"
+		);
+	}
+	let indexes = describe("source_marker").unwrap();
+	assert!(indexes["details"]["indexes"]
+		.as_array()
+		.unwrap()
+		.iter()
+		.any(|i| i["name"] == "source_marker_label_idx"
+			&& i["unique"] == true
+			&& i["definition"].as_str().unwrap().contains("label")));
+	let view = describe("marker_view").unwrap();
+	assert!(view["details"].get("rowCount").is_none());
+	let plain = read(
+		Describe,
+		json!({"object":{"schema":schema,"name":"completion_probe"}})
+			.as_object()
+			.unwrap(),
+	)
+	.unwrap();
+	assert!(
+		plain.get("details").is_none()
+			&& plain["columns"][0].get("comment").is_none()
+			&& plain["columns"][0].get("defaultValue").is_none()
+	);
 }
 
 #[cfg(test)]
@@ -650,6 +673,173 @@ mod tests {
 			let error = database.list_objects(&params(case.clone())).unwrap_err();
 			assert_eq!(error.kind, ErrorKind::InvalidParams, "{case}");
 		}
+	}
+
+	#[test]
+	fn catalog_filter_is_literal_and_scoped_to_the_original_session() {
+		let dir = TempDir::new("metadata-search");
+		let db = open(&dir);
+		let mut req = json!({"sessionId":"s_1","sessionGeneration":1,"limit":1,"filter":"_CUSt"});
+		let page = db.list_objects(req.as_object().unwrap()).unwrap();
+		assert_eq!(page["objects"][0]["name"], "recent_customers");
+		assert_eq!(page["hasMore"], false);
+		req["filter"] = json!("%");
+		assert_eq!(
+			db.list_objects(req.as_object().unwrap()).unwrap()["objects"],
+			json!([])
+		);
+		req["filter"] = json!("CUSTOM");
+		let first = db.list_objects(req.as_object().unwrap()).unwrap();
+		assert_eq!(first["objects"][0]["name"], "customers");
+		assert_eq!(first["hasMore"], true);
+		req["cursor"] = first["nextCursor"].clone();
+		assert_eq!(
+			db.list_objects(req.as_object().unwrap()).unwrap()["objects"][0]["name"],
+			"recent_customers"
+		);
+		for (key, bad) in [
+			("filter", json!("cust")),
+			("sessionGeneration", json!(2)),
+			("sessionId", json!("s_2")),
+		] {
+			let mut changed = req.clone();
+			changed[key] = bad;
+			assert_eq!(
+				db.list_objects(changed.as_object().unwrap())
+					.unwrap_err()
+					.kind,
+				ErrorKind::InvalidParams
+			);
+		}
+		for bad in [json!(""), json!("a".repeat(129)), json!("\0"), json!(2)] {
+			assert!(db
+				.list_objects(&params(json!({"filter":bad, "limit":1})))
+				.is_err());
+		}
+	}
+
+	#[test]
+	fn catalog_details_are_opt_in_and_use_read_only_catalogs() {
+		let dir = TempDir::new("metadata-rich");
+		let path = dir.join("rich.sqlite");
+		rusqlite::Connection::open(&path)
+			.unwrap()
+			.execute_batch(
+				r#"
+			CREATE TABLE target(id INTEGER PRIMARY KEY);
+			CREATE TABLE "a""b"(p INTEGER, k INTEGER DEFAULT 7, label TEXT UNIQUE, PRIMARY KEY(k,p),
+			  FOREIGN KEY(p) REFERENCES target(id) ON DELETE CASCADE,
+			  CONSTRAINT "valid key" CHECK(k > 0 AND label != 'CHECK(x)'));
+			CREATE INDEX "by""label" ON "a""b"(label DESC) WHERE label IS NOT NULL;
+			INSERT INTO "a""b"(p) VALUES (NULL), (NULL);
+			CREATE VIEW displayed AS SELECT k FROM "a""b";
+		"#,
+			)
+			.unwrap();
+		let mut db = Database::open(text(&path), true).unwrap();
+		db.enable_transactions().unwrap();
+		let mut req = json!({"object":{"name":"a\"b"}});
+		let plain = db.describe(req.as_object().unwrap()).unwrap();
+		assert!(plain.get("details").is_none());
+		assert!(plain["columns"][1].get("defaultValue").is_none());
+		req["details"] = json!(true);
+		let reply = db.describe(req.as_object().unwrap()).unwrap();
+		assert_eq!(reply["columns"][1]["defaultValue"], "7");
+		let details = &reply["details"];
+		assert_eq!(details["ddlSource"], "original");
+		assert!(details["ddl"].as_str().unwrap().starts_with("CREATE TABLE"));
+		assert_eq!(details["rowCount"], "2");
+		assert_eq!(details["estimated"], false);
+		assert!(
+			details["sizeBytes"]
+				.as_str()
+				.unwrap()
+				.parse::<u64>()
+				.unwrap()
+				> 0
+		);
+		let keys = details["constraints"].as_array().unwrap();
+		for (kind, part) in [
+			("primary", r#""k", "p""#),
+			("foreign", "CASCADE"),
+			("unique", "label"),
+			("check", "k > 0"),
+		] {
+			assert!(
+				keys.iter()
+					.any(|k| k["kind"] == kind && k["definition"].as_str().unwrap().contains(part)),
+				"{kind}"
+			);
+		}
+		assert_eq!(keys.len(), 4);
+		assert!(details["indexes"]
+			.as_array()
+			.unwrap()
+			.iter()
+			.any(|idx| idx["name"] == "by\"label"
+				&& idx["definition"].as_str().unwrap().contains("WHERE")));
+		req["object"]["name"] = json!("displayed");
+		let view = db.describe(req.as_object().unwrap()).unwrap();
+		assert!(view["details"]["ddl"]
+			.as_str()
+			.unwrap()
+			.contains("CREATE VIEW"));
+		assert!(view["details"].get("rowCount").is_none());
+		req["details"] = json!("yes");
+		assert_eq!(
+			db.describe(req.as_object().unwrap()).unwrap_err().kind,
+			ErrorKind::InvalidParams
+		);
+	}
+	#[test]
+	fn details_count_leaf_rows_and_without_rowid_internal_keys() {
+		let dir = TempDir::new("catalog-stats");
+		let path = dir.join("large.sqlite");
+		rusqlite::Connection::open(&path)
+			.unwrap()
+			.execute_batch(
+				"CREATE TABLE normal(id integer PRIMARY KEY, note text, derived AS (length(note)));
+			 CREATE TABLE compact(id integer PRIMARY KEY, note text) WITHOUT ROWID;
+			 WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<1500)
+			   INSERT INTO normal(id,note) SELECT n,hex(zeroblob(128)) FROM ids;
+			 INSERT INTO compact SELECT id,note FROM normal;",
+			)
+			.unwrap();
+		let mut db = Database::open(text(&path), true).unwrap();
+		db.enable_transactions().unwrap();
+		for name in ["normal", "compact"] {
+			let data = db
+				.describe(&params(json!({"object":{"name":name},"details":true})))
+				.unwrap();
+			assert_eq!(data["details"]["rowCount"], "1500");
+			assert!(
+				data["details"]["sizeBytes"]
+					.as_str()
+					.unwrap()
+					.parse::<u64>()
+					.unwrap()
+					> 16384
+			);
+			if name == "normal" {
+				assert_eq!(data["columns"][2]["name"], "derived");
+			}
+		}
+	}
+
+	#[test]
+	fn oversized_catalog_text_is_rejected_without_disclosing_the_definition() {
+		let mut description = Description::new(true);
+		let sql = "X".repeat(details::MAX_TEXT + 1);
+		assert_eq!(
+			description.ddl("original", &sql).unwrap_err().kind,
+			ErrorKind::ResourceLimit
+		);
+		let mut budget = Budget::default();
+		let text = json!("\0".repeat(2048 * 180));
+		assert_eq!(
+			budget.add(&text).unwrap_err().kind,
+			ErrorKind::ResourceLimit
+		);
 	}
 
 	#[test]

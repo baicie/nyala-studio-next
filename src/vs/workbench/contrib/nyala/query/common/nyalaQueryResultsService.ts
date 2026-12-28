@@ -15,11 +15,14 @@ import { localize } from '../../../../../nls.js';
 import { NyalaCell } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeContract.generated.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
+import { isNyalaPreviewQuery } from '../../connections/common/nyalaCatalog.js';
 import { INyalaConnectionService } from '../../connections/common/nyalaConnectionService.js';
-import { INyalaExecutionRecord, NyalaExecutionState } from './nyalaQueryExecution.js';
+import { INyalaExecutionRecord, isTerminalState, NyalaExecutionState } from './nyalaQueryExecution.js';
 import { INyalaQueryContextService } from './nyalaQueryContext.js';
 import { INyalaQueryExecutionService, INyalaResultLease } from './nyalaQueryExecutionService.js';
 import { NyalaQueryEditorInput } from './nyalaQueryEditorInput.js';
+import { INyalaScriptProgress, NyalaScriptRun } from './nyalaScriptRun.js';
+import { countParameters, NyalaSqlDialect, splitSqlStatements } from './nyalaSqlStatements.js';
 
 export type NyalaResultsPhase =
 	| 'empty'
@@ -41,6 +44,8 @@ export interface INyalaResultColumn {
 }
 
 export interface INyalaQueryResultsState {
+	readonly dialect?: NyalaSqlDialect;
+	readonly script?: INyalaScriptProgress;
 	readonly isExplain?: boolean;
 	readonly exportExecutionId?: string;
 	readonly queryId: string | undefined;
@@ -67,6 +72,8 @@ export interface INyalaQueryResultsService {
 	readonly active: INyalaQueryResultsState;
 	nextPage(): void;
 	nextResult(): void;
+	runScript(queryId: string, sql: string, continueOnError: boolean): Promise<string | undefined>;
+	selectStatement(index: number): void;
 	cancelActive(): Promise<void>;
 	/** A snapshot for tests and future result navigation; the active view uses `active`. */
 	get(queryId: string): INyalaQueryResultsState | undefined;
@@ -74,7 +81,7 @@ export interface INyalaQueryResultsService {
 
 const FIRST_PAGE_ROWS = 100;
 const NEXT_PAGE_ROWS = 500;
-const MAX_ROWS = 4000;
+export const NYALA_MAX_CACHED_ROWS = 4000;
 const MAX_BYTES = 16 * 1024 * 1024;
 const MAX_QUERY_ENTRIES = 2;
 
@@ -95,6 +102,7 @@ function rowBytes(row: readonly NyalaCell[]): number {
 }
 
 interface IQueryEntry {
+	dialect?: NyalaSqlDialect;
 	isExplain: boolean;
 	exportable: boolean;
 	bindingListener?: IDisposable;
@@ -128,6 +136,7 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 	readonly onDidChange: Event<void> = this._onDidChange.event;
 
 	private readonly entries = new Map<string, IQueryEntry>();
+	private readonly scripts = new Map<string, NyalaScriptRun>();
 	private activeQueryId: string | undefined;
 	private activeConnectionName: string | undefined;
 	private lastRuntimeGeneration: number;
@@ -156,6 +165,10 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 		if (!queryId) {
 			return emptyState(undefined, undefined);
 		}
+		const script = this.scripts.get(queryId);
+		if (script) {
+			return script.state();
+		}
 		const entry = this.entries.get(queryId);
 		if (!entry) {
 			return emptyState(queryId, this.activeConnectionName);
@@ -165,7 +178,63 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 
 	get(queryId: string): INyalaQueryResultsState | undefined {
 		const entry = this.entries.get(queryId);
-		return entry ? stateOf(entry, this.executionService) : undefined;
+		return this.scripts.get(queryId)?.state() ?? (entry ? stateOf(entry, this.executionService) : undefined);
+	}
+
+	async runScript(queryId: string, sql: string, continueOnError: boolean): Promise<string | undefined> {
+		const context = this.contextService.get(queryId);
+		const binding = context?.binding;
+		if (!context || !binding || !context.readOnly || context.transaction || context.transactionIssue || !context.canExecute(this.contextService.runtimeState)) {
+			return localize('nyala.script.target', "Use a connected read-only tab outside a transaction.");
+		}
+		const current = this.executionService.getExecution(queryId);
+		if (this.scripts.get(queryId)?.running || (current && !isTerminalState(current.state))) {
+			return localize('nyala.script.busy', "This tab is busy. Wait for it to finish or cancel the active query.");
+		}
+		const dialect = binding.driver ?? 'sqlite';
+		if (sql.length > 1024 * 1024) {
+			return localize('nyala.script.large', "Select a smaller script of at most 1,048,576 characters.");
+		}
+		const parsed = splitSqlStatements(sql, dialect);
+		if (!parsed.ok || parsed.statements.length < 1 || parsed.statements.length > 64) {
+			return localize('nyala.script.invalid', "Select 1 to 64 complete statements. Check the quotes, comments and statement boundaries.");
+		}
+		if (parsed.statements.some(statement => countParameters(statement.text, dialect) !== 0)) {
+			return localize('nyala.script.parameters', "Run parameterized statements individually to bind their values.");
+		}
+		if (this.scripts.size >= MAX_QUERY_ENTRIES && !this.scripts.has(queryId)) {
+			const idle = [...this.scripts.values()].find(run => !run.running);
+			if (!idle) {
+				return localize('nyala.script.limit', "Two scripts are already running. Wait for one of them to finish.");
+			}
+			this.clearScript(idle.queryId);
+		}
+		this.clearScript(queryId);
+		const entry = this.entries.get(queryId);
+		if (entry) {
+			this.disposeLease(entry);
+			this.entries.delete(queryId);
+		}
+		const run = new NyalaScriptRun(queryId, binding, parsed.statements.length, this.contextService, this.executionService, () => this._onDidChange.fire(), rowBytes);
+		this.scripts.set(queryId, run);
+		run.watch(context.onDidChangeBinding, () => this.clearScript(queryId));
+		await run.run(parsed.statements, continueOnError);
+		return undefined;
+	}
+
+	selectStatement(index: number): void {
+		if (this.activeQueryId) {
+			this.scripts.get(this.activeQueryId)?.select(index);
+		}
+	}
+
+	private clearScript(queryId: string): void {
+		const script = this.scripts.get(queryId);
+		if (script) {
+			this.scripts.delete(queryId);
+			script.dispose();
+			this._onDidChange.fire();
+		}
 	}
 
 	private syncActiveEditor(): void {
@@ -195,9 +264,18 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 
 	private onExecutionChanged(record: INyalaExecutionRecord): void {
 		const queryId = record.snapshot.queryId;
-		if (record.abandoned || this.executionService.getExecution(queryId)?.requestId !== record.requestId) {
+		if (record.snapshot.scriptId) {
+			// A cancel reply may settle the script before query.getState returns its result IDs.
+			const script = this.scripts.get(queryId);
+			if (!script?.running || script.id !== record.snapshot.scriptId) {
+				NyalaScriptRun.release(this.executionService, record);
+			}
 			return;
 		}
+		if (isNyalaPreviewQuery(queryId) || record.abandoned || this.executionService.getExecution(queryId)?.requestId !== record.requestId) {
+			return;
+		}
+		this.clearScript(queryId);
 		let entry = this.entries.get(queryId);
 		if (!entry) {
 			this.makeRoom();
@@ -229,6 +307,7 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 			this.resetEntry(entry, record);
 		}
 
+		entry.dialect = record.snapshot.driver ?? 'sqlite';
 		entry.executionId = record.executionId;
 		entry.state = record.state;
 		entry.resultCount = record.resultIds.length;
@@ -273,6 +352,11 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 	}
 
 	async cancelActive(): Promise<void> {
+		const script = this.activeQueryId ? this.scripts.get(this.activeQueryId) : undefined;
+		if (script) {
+			await script.cancel();
+			return;
+		}
 		const entry = this.activeEntry;
 		if (entry?.lease && (entry.phase === 'loading' || entry.nextCursor !== null)) {
 			// Execution already handed off a cursor. Release that iterator, never cancel a
@@ -367,7 +451,7 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 				bytes += size;
 			}
 			let evicted = 0;
-			while (rows.length - evicted > MAX_ROWS || bytes > MAX_BYTES) {
+			while (rows.length - evicted > NYALA_MAX_CACHED_ROWS || bytes > MAX_BYTES) {
 				bytes -= rowBytes(rows[evicted++]);
 			}
 			entry.rows = evicted ? rows.slice(evicted) : rows;
@@ -401,22 +485,31 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 
 	private forget(queryId: string): void {
 		const entry = this.entries.get(queryId);
-		if (!entry) {
-			return;
+		if (entry) {
+			this.disposeLease(entry);
+			this.entries.delete(queryId);
 		}
-		this.disposeLease(entry);
-		this.entries.delete(queryId);
-		if (this.activeQueryId === queryId) {
+		const active = this.activeQueryId === queryId;
+		if (active) {
 			this.activeQueryId = undefined;
 			this.activeConnectionName = undefined;
 		}
-		this._onDidChange.fire();
+		if (this.scripts.has(queryId)) {
+			this.clearScript(queryId);
+		} else if (entry || active) {
+			this._onDidChange.fire();
+		}
 	}
 
 	private onRuntimeState(generation: number, status: string): void {
 		const changed = generation !== this.lastRuntimeGeneration || status !== this.lastRuntimeStatus;
 		this.lastRuntimeGeneration = generation;
 		this.lastRuntimeStatus = status;
+		if (changed) {
+			for (const queryId of this.scripts.keys()) {
+				this.clearScript(queryId);
+			}
+		}
 		if (!changed || (status === 'ready' && this.entries.size === 0)) {
 			return;
 		}
@@ -480,6 +573,9 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 	}
 
 	override dispose(): void {
+		for (const queryId of this.scripts.keys()) {
+			this.clearScript(queryId);
+		}
 		for (const entry of this.entries.values()) {
 			this.disposeLease(entry);
 		}
@@ -490,6 +586,7 @@ export class NyalaQueryResultsService extends Disposable implements INyalaQueryR
 
 function stateOf(entry: IQueryEntry, execution: INyalaQueryExecutionService): INyalaQueryResultsState {
 	return {
+		dialect: entry.dialect,
 		queryId: entry.queryId,
 		resultId: entry.resultId,
 		elapsedMs: entry.elapsedMs,

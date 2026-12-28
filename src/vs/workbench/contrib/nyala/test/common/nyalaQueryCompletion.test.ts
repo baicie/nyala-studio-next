@@ -108,7 +108,7 @@ suite('Nyala SQL completion', () => {
 			const result = await provider.provideCompletionItems(model, position, { triggerKind: CompletionTriggerKind.Invoke }, token);
 			return result?.suggestions ?? [];
 		};
-		return { model, context, complete, bind };
+		return { model, context, complete, bind, position };
 	}
 
 	test('only live Nyala SQL models receive suggestions and offline tabs only see keywords', async () => {
@@ -323,5 +323,96 @@ suite('Nyala SQL completion', () => {
 		metadata.canUsePostgreSQL = false;
 		assert.deepStrictEqual(await query.complete(), []);
 		assert.strictEqual(metadata.calls.length, 3);
+	});
+
+	test('offers CTE names, renamed projections, derived columns and editable SQL snippets while offline', async () => {
+		const joined = tab('WITH x(a, b) AS (SELECT id, site FROM t) SELECT d.| FROM x JOIN (SELECT id AS foo, source.label bar, 1 + 2 AS sum FROM source) AS d ON d.foo = x.a', '');
+		assert.deepStrictEqual((await joined.complete()).map(item => item.label), ['foo', 'bar', 'sum']);
+		const named = await tab('WITH x(a, b) AS (VALUES (1, 2)) SELECT x.| FROM x', '').complete();
+		assert.deepStrictEqual(named.map(item => item.insertText), ['"a"', '"b"']);
+		const cte = await tab('WITH sample AS (SELECT 1 AS value) SELECT * FROM sa|', '').complete();
+		assert.ok(cte.some(item => item.insertText === '"sample"'));
+		const snippets = await tab('sel|', '').complete();
+		assert.ok(snippets.some(item => item.kind === CompletionItemKind.Snippet && item.insertText.includes('${1:')));
+		assert.deepStrictEqual(metadata.calls, []);
+	});
+
+	test('resolves chained wildcard projections without treating a CTE or derived alias as a database table', async () => {
+		const query = tab('WITH a AS (SELECT p.* FROM analytics.records p), b AS (SELECT * FROM a) SELECT d.| FROM (SELECT b.* FROM b) d');
+		assert.ok((await query.complete()).some(item => item.label === 'only_a'));
+		assert.deepStrictEqual(metadata.calls, ['s_a:analytics:records']);
+		const shadow = await tab('WITH w AS (SELECT a AS label FROM events) SELECT z.| FROM w z JOIN wrong q ON true').complete();
+		assert.deepStrictEqual(shadow.map(item => item.label), ['label']);
+		assert.deepStrictEqual(metadata.calls, ['s_a:analytics:records']);
+	});
+
+	test('resolves correlated aliases, comma joins, nested CTE shadowing and set branches in the visible scope', async () => {
+		await tab('SELECT 1 FROM outer_table a WHERE EXISTS (SELECT a.| FROM inner_table b WHERE a.id = b.id)').complete();
+		await tab('SELECT c.| FROM first a, second b LEFT OUTER JOIN third c ON b.id=c.id').complete();
+		await tab('SELECT a FROM wrong z UNION ALL SELECT z.| FROM right_table z').complete();
+		assert.deepStrictEqual(metadata.calls, ['s_a:public:outer_table', 's_a:public:third', 's_a:public:right_table']);
+		const nested = await tab('WITH c AS (SELECT 1 AS a) SELECT * FROM c WHERE EXISTS (WITH c AS (SELECT 2 AS b) SELECT c.| FROM c)').complete();
+		assert.deepStrictEqual(nested.map(item => item.label), ['b']);
+	});
+
+	test('SQLite uses the tab catalog without a schema argument and supports escaped identifiers', async () => {
+		metadata.connections.push({
+			profile: { profileId: 's', displayName: 'local', target: { driver: 'sqlite', path: '/test.sqlite', readOnly: true } },
+			status: 'connected', handle: { profileId: 's', sessionId: 's_s', sessionGeneration: 2, runtimeGeneration: 3 },
+		});
+		metadata.root = { tables: ['Order'], views: ['Recent'], indexes: [] };
+		const cte = await tab('WITH Report AS (SELECT a AS col FROM base) SELECT r.| FROM report AS R', 's').complete();
+		assert.deepStrictEqual(cte.map(item => item.label), ['col']);
+		const derived = tab('WITH Report AS (SELECT a AS col FROM base) SELECT r.c|ol FROM report AS r', 's');
+		assert.strictEqual(await provider.symbolAt(derived.model, derived.position, CancellationToken.None), undefined);
+		assert.deepStrictEqual(metadata.calls, []);
+		assert.deepStrictEqual((await tab('SELECT * FROM |', 's').complete()).map(item => item.insertText), ['"Order"', '"Recent"']);
+		const fields = await tab('SELECT t.| FROM [Order] AS T', 's').complete();
+		assert.ok(fields.some(item => item.insertText === '"only_s"'));
+		assert.deepStrictEqual(metadata.calls, ['s_s::Order']);
+		await tab('SELECT t.| FROM [orDER] AS T', 's').complete();
+		const query = tab('SELECT t.Only_|S FROM [ORDER] t', 's');
+		const field = await provider.symbolAt(query.model, query.position, CancellationToken.None);
+		assert.strictEqual(field?.location.name, 'Order');
+		assert.strictEqual(field?.location.column, 'only_s');
+		const view = tab('SELECT * FROM re|cent', 's');
+		const table = await provider.symbolAt(view.model, view.position, CancellationToken.None);
+		assert.strictEqual(table?.location.name, 'Recent');
+		await tab('SELECT q.| FROM MAIN.recent q', 's').complete();
+		await tab('SELECT q.| FROM other.recent q', 's').complete();
+		assert.deepStrictEqual(metadata.calls, ['s_s::Order', 's_s::Recent', 's_s:main:Recent', 's_s:other:recent']);
+	});
+
+	test('hover and navigation identify the tab, resolved schema, quoted column or table and reuse the scoped catalog', async () => {
+		const query = tab('SELECT e."label|""with quote" FROM analytics.events e');
+		const symbol = await provider.symbolAt(query.model, query.position, CancellationToken.None);
+		assert.deepStrictEqual(symbol?.location, { handle: metadata.connections[0].handle, schema: 'analytics', name: 'events', column: 'label"with quote' });
+		assert.ok(symbol?.hover.contents[0].value.includes('text NOT NULL'));
+		assert.ok(!symbol?.hover.contents[0].isTrusted);
+		const relation = tab('SELECT * FROM analytics.ev|ents');
+		const table = await provider.symbolAt(relation.model, relation.position, CancellationToken.None);
+		assert.ok(table?.hover.contents[0].value.includes('only_a'));
+		assert.deepStrictEqual(metadata.calls, ['s_a:analytics:events']);
+		const mysql = tab('SELECT a.on|ly_one FROM Events a', 'one');
+		const target = await provider.symbolAt(mysql.model, mysql.position, CancellationToken.None);
+		assert.deepStrictEqual(target?.location, { handle: metadata.connections[2].handle, schema: 'ShopA', name: 'Events', column: 'only_one' });
+	});
+
+	test('symbol resolution rejects ambiguity, stale catalogs, comments, functions and offline lookups', async () => {
+		for (const sql of ['SELECT 1 -- ev|ents', 'SELECT COU|NT(1) FROM events', 'SELECT \'ev|ents\' FROM events']) {
+			const query = tab(sql);
+			assert.strictEqual(await provider.provideHover(query.model, query.position, CancellationToken.None), undefined);
+		}
+		const offline = tab('SELECT * FROM ev|ents', '');
+		assert.strictEqual(await provider.symbolAt(offline.model, offline.position, CancellationToken.None), undefined);
+		assert.deepStrictEqual(metadata.calls, []);
+		const join = tab('SELECT only_|a FROM events e JOIN orders o ON true');
+		assert.strictEqual(await provider.symbolAt(join.model, join.position, CancellationToken.None), undefined);
+		const pending = metadata.pending = new DeferredPromise<INyalaMetadataDescribeResult>();
+		const query = tab('SELECT p.on|ly_a FROM product p');
+		const lookup = provider.provideHover(query.model, query.position, CancellationToken.None);
+		metadata.root = catalog();
+		await pending.complete(columns('only_a'));
+		assert.strictEqual(await lookup, undefined);
 	});
 });

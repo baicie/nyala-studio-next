@@ -4,9 +4,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { $, append, sharedMutationObserver } from '../../../../../base/browser/dom.js';
+import { $, append, Dimension, sharedMutationObserver } from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { DeferredPromise, installFakeRunWhenIdle } from '../../../../../base/common/async.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -26,6 +27,7 @@ import { AccountsActivityActionViewItem, isAccountsActionVisible } from '../../.
 import { getPinnedViewContainers } from '../../../../browser/parts/paneCompositeBar.js';
 import { registerWorkbenchContribution2, WorkbenchContributionsRegistry, WorkbenchPhase } from '../../../../common/contributions.js';
 import { Extensions as ViewExtensions, IViewContainersRegistry, IViewDescriptorService, IViewsRegistry, ViewContainerLocation } from '../../../../common/views.js';
+import { IEditorGroup } from '../../../../services/editor/common/editorGroupsService.js';
 import { ILifecycleService, LifecyclePhase, ShutdownReason } from '../../../../services/lifecycle/common/lifecycle.js';
 import { IStatusbarEntry, IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '../../../../services/statusbar/browser/statusbar.js';
 import { ITestInstantiationService, TestLifecycleService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
@@ -35,6 +37,9 @@ import { connectionMenuActions, generateSelect, NYALA_ADD_MYSQL_CONNECTION_COMMA
 import { NYALA_CONNECTIONS_VIEW_ID, NyalaConnectionsView } from '../../bootstrap/browser/nyalaConnectionsView.js';
 import { INyalaCatalog, INyalaConnectionHandle, INyalaConnectionService, INyalaConnectionState, NyalaConnectionStatus } from '../../connections/common/nyalaConnectionService.js';
 import { INyalaConnectionNode, NyalaConnectionNodeKind, NyalaConnectionsDataSource } from '../../connections/browser/nyalaConnectionsTree.js';
+import { NyalaObjectEditor, NyalaObjectInput } from '../../connections/browser/nyalaObjectEditor.js';
+import { INyalaQueryContextService } from '../../query/common/nyalaQueryContext.js';
+import { INyalaQueryExecutionService } from '../../query/common/nyalaQueryExecutionService.js';
 import { NYALA_RESULTS_CONTAINER_ID, NyalaPanelDefaultsContribution } from '../../query/browser/nyalaResults.contribution.js';
 import { INyalaMetadataDescribeResult, INyalaMetadataListObjectsResult } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeContract.generated.js';
 import { INyalaRuntimeState } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeIpc.js';
@@ -133,6 +138,7 @@ class FakeConnectionService implements INyalaConnectionService {
 	/** Everything the view or the tree asked this service to do, in order. */
 	readonly calls: string[] = [];
 	describeFailure: string | undefined;
+	description: INyalaMetadataDescribeResult | undefined;
 
 	get connections(): readonly INyalaConnectionState[] {
 		return this.rows;
@@ -176,8 +182,8 @@ class FakeConnectionService implements INyalaConnectionService {
 		return this.catalogs.get(profileId);
 	}
 
-	async listObjects(handle: INyalaConnectionHandle, kinds: readonly ('schema' | 'table' | 'view' | 'index')[], cursor?: string, schema?: string): Promise<INyalaMetadataListObjectsResult> {
-		this.calls.push(`list:${handle.sessionId}:${kinds.join(',')}:${cursor ?? 'first'}${schema ? ':' + schema : ''}`);
+	async listObjects(handle: INyalaConnectionHandle, kinds: readonly ('schema' | 'table' | 'view' | 'index')[], cursor?: string, schema?: string, filter?: string): Promise<INyalaMetadataListObjectsResult> {
+		this.calls.push(`list:${handle.sessionId}:${kinds.join(',')}:${cursor ?? 'first'}${schema ? ':' + schema : ''}${filter ? ':' + filter : ''}`);
 		const page = this.pages.shift();
 		if (!page || page instanceof Error) {
 			throw page ?? new Error('Unexpected metadata request');
@@ -190,7 +196,7 @@ class FakeConnectionService implements INyalaConnectionService {
 		if (this.describeFailure) {
 			throw new Error(this.describeFailure);
 		}
-		return { columns: [{ ordinal: 0, name: 'id', nativeType: 'INTEGER', nullable: false, primaryKey: true }] };
+		return this.description ?? { columns: [{ ordinal: 0, name: 'id', nativeType: 'INTEGER', nullable: false, primaryKey: true }] };
 	}
 
 	dispose(): void {
@@ -655,6 +661,114 @@ suite('Nyala bootstrap contribution', () => {
 		assert.deepStrictEqual(connections.calls, ['describe:customers'], 'columns are fetched through the service, once');
 	});
 
+	test('object tabs are scoped by session and schema, and never expose a persisted resource', () => {
+		const input = store.add(new NyalaObjectInput({ handle: HANDLE, schema: 'catalog', name: 'items' }, 'Books'));
+		assert.strictEqual(input.resource, undefined);
+		assert.ok(input.refersTo({ handle: { ...HANDLE }, schema: 'catalog', name: 'items', column: 'id' }));
+		assert.ok(!input.refersTo({ handle: HANDLE, schema: 'other', name: 'items' }));
+		assert.ok(!input.refersTo({ handle: { ...HANDLE, sessionId: 's_2' }, schema: 'catalog', name: 'items' }));
+		assert.ok(!input.refersTo({ handle: { ...HANDLE, runtimeGeneration: 2 }, schema: 'catalog', name: 'items' }));
+	});
+
+	test('object details render as text, reveal the requested column and clear on disconnect', async () => {
+		const connections = createPagedConnections();
+		connections.description = {
+			columns: [{ ordinal: 0, name: 'code', nativeType: 'INT', nullable: false, defaultValue: '7', comment: '<script>text</script>' }],
+			details: {
+				comment: 'Catalog fixture', ddl: 'CREATE TABLE "books" ("code" INT)', ddlSource: 'reconstructed',
+				rowCount: '24', estimated: true, sizeBytes: '12345',
+				constraints: [{ name: 'author', kind: 'foreign', definition: 'REFERENCES authors (id)' }],
+				indexes: [{ name: 'by_id', unique: true, definition: 'UNIQUE (id)' }],
+			}
+		};
+		let clipboard: string | undefined;
+		const services = createWindowServices(connections, service => {
+			service.stub(INyalaQueryContextService, new class extends mock<INyalaQueryContextService>() { }());
+			service.stub(INyalaQueryExecutionService, new class extends mock<INyalaQueryExecutionService>() { }());
+			service.stub(IClipboardService, new class extends mock<IClipboardService>() {
+				override async writeText(value: string): Promise<void> { clipboard = value; }
+			}());
+		});
+		const group = new class extends mock<IEditorGroup>() { override windowId = mainWindow.vscodeWindowId; }();
+		const editor = store.add(services.createInstance(NyalaObjectEditor, group));
+		const container = append(mainWindow.document.body, $('div'));
+		store.add(toDisposable(() => container.remove()));
+		editor.create(container);
+		editor.layout(new Dimension(760, 540));
+		const input = store.add(new NyalaObjectInput({ handle: HANDLE, name: 'books' }, 'Books'));
+		await editor.setInput(input, undefined, {}, CancellationToken.None);
+		await afterTreeUpdate();
+		editor.revealColumn('code');
+		assert.strictEqual(container.querySelector('tr[aria-current=true] td')?.textContent, 'code');
+		assert.strictEqual(container.querySelector('script'), null);
+		assert.ok(container.textContent?.includes('<script>text</script>'));
+		assert.ok(container.textContent?.includes('About 24 rows'));
+		const radio = container.querySelectorAll<HTMLElement>('.monaco-custom-radio .monaco-button');
+		radio[1].click();
+		assert.ok(container.textContent?.includes('REFERENCES authors (id)'));
+		assert.ok(container.textContent?.includes('UNIQUE (id)'));
+		radio[2].click();
+		assert.strictEqual(container.querySelector('pre')?.textContent, connections.description.details?.ddl);
+		container.querySelector<HTMLElement>('.nyala-object-content .monaco-button')!.click();
+		assert.strictEqual(clipboard, connections.description.details?.ddl);
+		assert.deepStrictEqual(connections.calls, ['describe:books']);
+		connections.setRows([profileState('disconnected')]);
+		assert.strictEqual(container.querySelector('pre'), null);
+		assert.ok(container.textContent?.includes('original session'));
+		editor.clearInput();
+	});
+
+	test('profile folders, bookmarks and lazy key details have separate stable tree identities', async () => {
+		const connections = createPagedConnections();
+		const profile = connections.rows[0].profile;
+		connections.rows[0] = { ...connections.rows[0], profile: { ...profile, group: 'Publishing', favorites: [{ name: 'items', kind: 'table' }] } };
+		connections.description = {
+			columns: [{ ordinal: 0, name: 'book', nativeType: 'INT', nullable: false }],
+			details: {
+				constraints: [{ name: 'author', kind: 'foreign', definition: 'REFERENCES authors (id)' }],
+				indexes: [{ name: 'by_id', unique: true, definition: 'UNIQUE (id)' }]
+			}
+		};
+		const source = createDataSource(connections);
+		const [folder] = await source.getChildren(connections);
+		assert.strictEqual(folder.label, 'Publishing');
+		const [row] = await source.getChildren(folder);
+		assert.strictEqual(row.id, profile.profileId);
+		const [bookmarks, tables] = await source.getChildren(row);
+		const [favorite] = await source.getChildren(bookmarks);
+		assert.strictEqual(favorite.objectName, 'items');
+		connections.pages.push(tablePage(['items']));
+		const [item] = await source.getChildren(tables);
+		assert.notStrictEqual(favorite.id, item.id);
+		const [column, constraints, indexes] = await source.getChildren(item);
+		assert.strictEqual(column.label, 'book');
+		assert.strictEqual((await source.getChildren(constraints))[0].label, 'author');
+		assert.strictEqual((await source.getChildren(indexes))[0].label, 'by_id');
+		await source.getChildren(item);
+		assert.deepStrictEqual(connections.calls.filter(call => call.startsWith('describe:')), ['describe:items']);
+	});
+
+	test('filtering replaces one group page set, scopes its cursor and discards stale loads', async () => {
+		const connections = createPagedConnections();
+		const source = createDataSource(connections);
+		const [profile] = await source.getChildren(connections);
+		const [tables] = await source.getChildren(profile);
+		const pending = new DeferredPromise<INyalaMetadataListObjectsResult>();
+		connections.pages.push(pending.p, tablePage(['ab_1'], 'next'), tablePage(['ab_2']));
+		const load = source.getChildren(tables);
+		source.setFilter(tables, 'ab_');
+		const [first, next] = await source.getChildren(tables);
+		assert.strictEqual(first.label, 'ab_1');
+		await source.loadMore(next);
+		await pending.complete(tablePage(['old']));
+		assert.deepStrictEqual(await load, []);
+		assert.deepStrictEqual((await source.getChildren(tables)).map(item => item.label), ['ab_1', 'ab_2']);
+		assert.ok(connections.calls.at(-1)?.endsWith(':next:ab_'));
+		source.setFilter(tables, '');
+		connections.pages.push(tablePage(['all']));
+		assert.strictEqual((await source.getChildren(tables))[0].label, 'all');
+	});
+
 	test('a partial catalog pages each group independently and exposes the 1001st table on demand', async () => {
 		const connections = createPagedConnections();
 		const names = Array.from({ length: 1000 }, (_, i) => 'table_' + (i + 1));
@@ -935,6 +1049,7 @@ suite('Nyala bootstrap contribution', () => {
 		for (const group of ['tables', 'views', 'indexes'] as const) {
 			const actions = services.invokeFunction(connectionMenuActions, { ...row, group });
 			assert.strictEqual(actions.some(item => item.id === 'nyala.menu.select'), group !== 'indexes');
+			assert.strictEqual(actions.some(item => item.id === 'nyala.menu.count'), group !== 'indexes');
 			assert.ok(!actions.some(item => item.id === 'nyala.connection.disconnect'));
 			await actions.find(item => item.id === 'nyala.menu.refresh')!.run();
 		}

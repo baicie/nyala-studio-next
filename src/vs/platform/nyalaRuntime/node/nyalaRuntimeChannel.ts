@@ -56,6 +56,7 @@ export function runtimeStateOf(supervisor: NyalaRuntimeSupervisor | undefined): 
 				...(supportsMySQL ? { supportsMySQL } : {}),
 				...(supportsQueries && state.features.includes('transaction') ? { supportsTransactions: true } : {}),
 				...(supportsMySQLTools ? { supportsMySQLTools } : {}),
+				...(state.features.includes('query.bind') ? { supportsBindings: true } : {}),
 				...(supportsTools && state.features.includes('query.explain') ? { supportsExplain: true } : {}),
 				...(supportsTools && state.features.includes('result.export') ? { supportsResultExport: true } : {}),
 			};
@@ -130,6 +131,7 @@ export class NyalaRuntimeChannel implements IServerChannel<string> {
 			if ((driver === 'mysql' && !runtime.supportsMySQL)
 				|| (driver === 'postgresql' && !runtime.supportsPostgreSQL)
 				|| (Object.hasOwn(validated, 'ownerId') && !runtime.supportsTransactions)
+				|| (Object.hasOwn(validated, 'bindings') && !runtime.supportsBindings)
 				|| (mode === 'explain' && !runtime.supportsExplain)
 				|| (command === NyalaRuntimeCommand.ResultExport && !runtime.supportsResultExport)) {
 				throw new NyalaRuntimeError({
@@ -354,6 +356,34 @@ function isExecutionState(value: unknown): value is INyalaQueryStateChangedEvent
 	return typeof value === 'string' && EXECUTION_STATES.has(value);
 }
 
+function catalogText(value: unknown, max: number, allowEmpty = true): value is string {
+	return typeof value === 'string' && (allowEmpty || value.length > 0) &&
+		(value.length <= max || (value.length <= 2 * max && Array.from(value).length <= max));
+}
+
+function validObjectDetails(value: unknown): boolean {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) {
+		return false;
+	}
+	const data = value as Record<string, unknown>;
+	const count = (n: unknown) => typeof n === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(n);
+	const definition = (item: unknown) => {
+		if (!item || typeof item !== 'object' || Array.isArray(item)) {
+			return false;
+		}
+		const entry = item as Record<string, unknown>;
+		return catalogText(entry.name, 8192) && catalogText(entry.definition, 262144, false);
+	};
+	return (data.comment === undefined || catalogText(data.comment, 8192)) &&
+		(data.ddl === undefined ? data.ddlSource === undefined : catalogText(data.ddl, 262144, false) && (data.ddlSource === 'original' || data.ddlSource === 'reconstructed')) &&
+		(data.rowCount === undefined ? data.estimated === undefined : count(data.rowCount) && typeof data.estimated === 'boolean') &&
+		(data.sizeBytes === undefined || count(data.sizeBytes)) &&
+		Array.isArray(data.indexes) && data.indexes.length <= 1024 &&
+		data.indexes.every(entry => definition(entry) && typeof entry.unique === 'boolean') &&
+		Array.isArray(data.constraints) && data.constraints.length <= 1024 &&
+		data.constraints.every(entry => definition(entry) && ['primary', 'foreign', 'unique', 'check', 'exclude'].includes(entry.kind));
+}
+
 /**
  * Checks an answer against the v1 schema before it reaches the renderer. Only the fields the
  * workbench reads are validated; anything extra is left to the runtime, which owns the contract.
@@ -388,9 +418,17 @@ export function checkResultShape(command: NyalaRuntimeCommand, result: unknown, 
 			}
 			return undefined;
 		}
-		case NyalaRuntimeCommand.DescribeObject:
-			return Array.isArray(answer.columns) && answer.columns.every(column => column && Number.isSafeInteger(column.ordinal) && column.ordinal >= 0 &&
-				typeof column.name === 'string' && typeof column.nativeType === 'string' && typeof column.nullable === 'boolean') ? undefined : 'invalid column metadata';
+		case NyalaRuntimeCommand.DescribeObject: {
+			const detailed = (params as { details?: boolean }).details === true;
+			if (detailed ? !validObjectDetails(answer.details) : answer.details !== undefined) {
+				return 'unexpected or malformed object details';
+			}
+			return Array.isArray(answer.columns) && answer.columns.length <= 4096 && answer.columns.every(column => column && Number.isSafeInteger(column.ordinal) && column.ordinal >= 0 &&
+				typeof column.name === 'string' && typeof column.nativeType === 'string' && typeof column.nullable === 'boolean' &&
+				(column.primaryKey === undefined || typeof column.primaryKey === 'boolean') &&
+				(column.defaultValue === undefined || (detailed && catalogText(column.defaultValue, 262144))) &&
+				(column.comment === undefined || (detailed && catalogText(column.comment, 8192)))) ? undefined : 'invalid column metadata';
+		}
 		case NyalaRuntimeCommand.TransactionBegin:
 		case NyalaRuntimeCommand.TransactionCommit:
 		case NyalaRuntimeCommand.TransactionRollback: {

@@ -9,8 +9,8 @@ import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '.
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
 import { Action2, MenuId, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
-import { connectionParams, connectionTarget, INyalaNetworkTarget, NyalaRequestError } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeRequest.js';
-import { IInputBox, IQuickInputService, QuickInputType } from '../../../../../platform/quickinput/common/quickInput.js';
+import { connectionTarget, INyalaNetworkTarget, NyalaRequestError } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeRequest.js';
+import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
 import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { basename } from '../../../../../base/common/path.js';
@@ -23,12 +23,16 @@ import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase 
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
+import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
 import { registerIcon } from '../../../../../platform/theme/common/iconRegistry.js';
 import { Extensions as ViewExtensions, IViewContainersRegistry, IViewsRegistry, ViewContainerLocation } from '../../../../common/views.js';
 import { ViewPaneContainer } from '../../../../browser/parts/views/viewPaneContainer.js';
 import { NYALA_CONNECTIONS_CONTAINER_ID, NyalaActivityBarContribution } from './nyalaActivityBar.js';
 import { NYALA_ADD_MYSQL_CONNECTION_COMMAND_ID, NYALA_ADD_POSTGRESQL_CONNECTION_COMMAND_ID, NYALA_ADD_SQLITE_CONNECTION_COMMAND_ID, NYALA_CONNECT_COMMAND_ID, NYALA_DISCONNECT_COMMAND_ID, NYALA_REFRESH_CONNECTIONS_COMMAND_ID } from './nyalaConnectionMenu.js';
 import { NYALA_CONNECTIONS_VIEW_ID, NyalaConnectionsView } from './nyalaConnectionsView.js';
+import { findDatabaseObject } from '../../connections/browser/nyalaFindObjects.js';
+import { promptConnectionPassword } from '../../connections/browser/nyalaProfileActions.js';
+import '../../connections/browser/nyalaObject.contribution.js';
 import './nyalaOutput.js';
 
 // Set the product default without writing user settings or overriding a chosen theme.
@@ -88,6 +92,27 @@ registerAction2(class extends Action2 {
 			return;
 		}
 		await addProfileForUri(connectionService, notificationService, file);
+	}
+});
+
+registerAction2(class extends Action2 {
+	constructor() {
+		super({
+			id: 'nyala.connection.findObject',
+			title: localize2('nyala.connection.findObject', "Nyala: Find Database Object"),
+			icon: Codicon.search,
+			menu: {
+				id: MenuId.ViewTitle,
+				when: ContextKeyExpr.equals('view', NYALA_CONNECTIONS_VIEW_ID),
+				group: 'navigation',
+				order: 2,
+			},
+			f1: true,
+		});
+	}
+
+	override run(accessor: ServicesAccessor): Promise<void> {
+		return findDatabaseObject(accessor);
 	}
 });
 
@@ -200,24 +225,7 @@ async function addNetworkProfile(connections: INyalaConnectionService, input: IQ
 		return;
 	}
 	const target: INyalaNetworkTarget = { ...defaults, host, port: Number(port), database, user, sslMode: mode.label };
-	const prompt = input.input({
-		title: localize('nyala.connection.password', "{0}: Password", name),
-		prompt: localize('nyala.connection.passwordPrompt', "Stored in secret storage. Leave blank for a connection without a password."),
-		password: true,
-		validateInput: async value => {
-			try {
-				connectionParams({ ...target, password: value });
-				return undefined;
-			} catch {
-				return localize('nyala.connection.invalidPassword', "Use up to 4096 UTF-8 bytes without a null character.");
-			}
-		},
-	});
-	// Quick Input reuses its DOM input after hiding. Clear it while the controller
-	// still owns the field, both after acceptance and on Escape or focus loss.
-	const box = input.currentQuickInput?.type === QuickInputType.InputBox ? input.currentQuickInput as IInputBox : undefined;
-	const cleanup = box?.onWillHide(() => { box.value = ''; });
-	const password = await prompt.finally(() => cleanup?.dispose());
+	const password = await promptConnectionPassword(input, target, name);
 	if (password === undefined) {
 		return;
 	}
@@ -305,7 +313,8 @@ Registry.as<IViewsRegistry>(ViewExtensions.ViewsRegistry).registerViews([{
 	canMoveView: true,
 	openCommandActionDescriptor: {
 		id: NYALA_FOCUS_CONNECTIONS_COMMAND_ID,
-		title: localize2('nyala.focusConnections', 'Nyala: Focus Connections')
+		title: localize2('nyala.focusConnections', 'Nyala: Focus Connections'),
+		keybindings: { primary: KeyMod.CtrlCmd | KeyMod.Alt | KeyMod.Shift | KeyCode.KeyC },
 	}
 }], nyalaConnectionsContainer);
 

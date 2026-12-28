@@ -19,14 +19,19 @@ import { InstantiationType, registerSingleton } from '../../../../../platform/in
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
+import { INyalaQueryExecuteParamsBindingsItem } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeContract.generated.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
 import { INyalaQueryContextService } from '../common/nyalaQueryContext.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { NyalaQueryEditorInput } from '../common/nyalaQueryEditorInput.js';
 import { INyalaQueryExecutionService, NyalaQueryExecutionService, singleSelectMessage, supportsExplain } from '../common/nyalaQueryExecutionService.js';
-import { countStatements, NyalaSqlDialect, statementAt } from '../common/nyalaSqlStatements.js';
+import { INyalaQueryResultsService } from '../common/nyalaQueryResultsService.js';
+import { parseBinding } from '../common/nyalaBindings.js';
+import { countParameters, countStatements, NyalaSqlDialect, statementAt } from '../common/nyalaSqlStatements.js';
 import { NYALA_QUERY_SCHEME } from '../common/nyalaQueryResource.js';
 import { NyalaQueryEditorPane } from './nyalaQueryEditorPane.js';
+import { promptSecret } from '../../bootstrap/browser/nyalaSecretInput.js';
 
 export const NYALA_EXPLAIN_COMMAND_ID = 'nyala.query.explain';
 export const NYALA_EXECUTE_COMMAND_ID = 'nyala.query.execute';
@@ -45,13 +50,13 @@ const QUERY_EDITOR_WHEN = ContextKeyExpr.and(
 	ContextKeyExpr.has('editorTextFocus'),
 );
 
-type ExecutionCommand = 'execute' | 'selection' | 'script';
+type ExecutionCommand = 'execute' | 'selection';
 
 /**
  * Resolves what to run for one command. `undefined` means the command refused, and the notification
  * already explained why; the caller must not send anything.
  */
-function resolveSql(pane: NyalaQueryEditorPane, command: ExecutionCommand, driver: NyalaSqlDialect | undefined, notify: (message: string) => void): { sql: string; mode: 'statement' | 'selection' | 'script' } | undefined {
+function resolveSql(pane: NyalaQueryEditorPane, command: ExecutionCommand, driver: NyalaSqlDialect | undefined, notify: (message: string) => void): { sql: string; mode: 'statement' | 'selection' } | undefined {
 	const selection = pane.getSelectionText();
 	// A selection of spaces or newlines is still a selection: the user deliberately selected
 	// something, so the command must not fall back to the statement under the cursor. Falling back
@@ -59,19 +64,6 @@ function resolveSql(pane: NyalaQueryEditorPane, command: ExecutionCommand, drive
 	const hasSelection = pane.hasSelection();
 
 	const singleSelect = driver && driver !== 'sqlite' ? singleSelectMessage(driver) : undefined;
-
-	if (command === 'script') {
-		if (singleSelect) {
-			notify(singleSelect);
-			return undefined;
-		}
-		const sql = pane.getText();
-		if (sql.trim().length === 0) {
-			notify(localize('nyala.query.execute.emptyScript', 'This query tab has no SQL to run.'));
-			return undefined;
-		}
-		return { sql, mode: 'script' };
-	}
 
 	if (command === 'selection' || (command === 'execute' && hasSelection)) {
 		if (!hasSelection || selection.trim().length === 0) {
@@ -127,7 +119,44 @@ async function runExecutionCommand(accessor: ServicesAccessor, command: Executio
 		return;
 	}
 
-	const result = await executionService.execute(input.queryId, resolved.sql, command === 'explain' ? 'explain' : resolved.mode);
+	const context = input.getContext();
+	const binding = context.binding;
+	const dialect = binding?.driver ?? 'sqlite';
+	const count = countParameters(resolved.sql, dialect);
+	if (count === undefined) {
+		notifications.warn(localize('nyala.query.bind.invalid', "Use one complete statement with up to 64 parameters. Use ? for SQLite or MySQL, or consecutive $1, $2, … for PostgreSQL."));
+		return;
+	}
+	const bindings: INyalaQueryExecuteParamsBindingsItem[] = [];
+	if (count) {
+		if (command === 'explain' || !binding || !context.readOnly) {
+			notifications.warn(localize('nyala.query.bind.single', "To bind parameters, execute a single statement on a read-only connection."));
+			return;
+		}
+		const quickInput = accessor.get(IQuickInputService);
+		const version = input.getModel().getVersionId();
+		const transaction = context.transaction;
+		for (let index = 1; index <= count; index++) {
+			const value = await promptSecret(quickInput, {
+				title: localize('nyala.query.bind.title', "{0} · Parameter {1} of {2}", binding.profileName, index, count),
+				prompt: localize('nyala.query.bind.prompt', "Enter a number, true, false, NULL or text. Prefix with text: to force a string."),
+				placeHolder: dialect === 'postgresql' ? '$' + index : '? ' + index,
+				validateInput: async text => parseBinding(text) ? undefined : localize('nyala.query.bind.size', "Enter a 64-bit integer, a finite number or up to 4,096 bytes of text.")
+			});
+			if (value === undefined) {
+				return;
+			}
+			const param = parseBinding(value);
+			if (!param || editorService.activeEditor !== input || input.isDisposed() || input.getModel().getVersionId() !== version
+				|| context.binding !== binding || context.transaction !== transaction || context.isDisposed) {
+				notifications.warn(localize('nyala.query.bind.changed', "The editor or session changed. Run the statement again."));
+				return;
+			}
+			bindings.push(param);
+		}
+	}
+
+	const result = await executionService.execute(input.queryId, resolved.sql, command === 'explain' ? 'explain' : resolved.mode, bindings.length ? { bindings } : undefined);
 	if (!result.ok) {
 		notifications.warn(result.message);
 	}
@@ -175,11 +204,57 @@ class NyalaExecuteSelectionAction extends Action2 {
 	}
 }
 
+async function runScriptCommand(accessor: ServicesAccessor, selected: boolean, continueOnError: boolean): Promise<void> {
+	const editors = accessor.get(IEditorService);
+	const notifications = accessor.get(INotificationService);
+	const input = editors.activeEditor;
+	const pane = editors.activeEditorPane;
+	if (!(input instanceof NyalaQueryEditorInput) || !(pane instanceof NyalaQueryEditorPane)) {
+		notifications.info(localize('nyala.script.editor', "Open a Nyala query tab first."));
+		return;
+	}
+	if (input.getContext().transaction) {
+		notifications.warn(localize('nyala.script.transaction', "Use Nyala: Execute to run one read-only statement at a time in a transaction."));
+		return;
+	}
+	const sql = selected ? pane.getSelectionText() : pane.getText();
+	if (!sql.trim()) {
+		notifications.warn(selected
+			? localize('nyala.script.select', "Select the SQL statements to run.")
+			: localize('nyala.script.empty', "This query tab has no SQL to run."));
+		return;
+	}
+	const failure = await accessor.get(INyalaQueryResultsService).runScript(input.queryId, sql, continueOnError);
+	if (failure) {
+		notifications.warn(failure);
+	}
+}
+
+for (const [id, title, selected, continueOnError] of [
+	['nyala.query.executeSelectedScript', localize2('nyala.script.selected', "Nyala: Execute Selected Script"), true, false],
+	['nyala.query.continueScript', localize2('nyala.script.continue', "Nyala: Execute Script and Continue on Error"), false, true],
+	['nyala.query.continueSelectedScript', localize2('nyala.script.continueSelected', "Nyala: Execute Selected Script and Continue on Error"), true, true],
+] as const) {
+	registerAction2(class extends Action2 {
+		constructor() {
+			super({
+				id, title, f1: true,
+				precondition: ContextKeyExpr.equals('resourceScheme', NYALA_QUERY_SCHEME),
+				menu: { id: MenuId.EditorTitle, group: 'nyala_script', when: ContextKeyExpr.equals('resourceScheme', NYALA_QUERY_SCHEME) },
+			});
+		}
+		override run(accessor: ServicesAccessor): Promise<void> {
+			return runScriptCommand(accessor, selected, continueOnError);
+		}
+	});
+}
+
 class NyalaExecuteScriptAction extends Action2 {
 
 	constructor() {
 		super({
 			id: NYALA_EXECUTE_SCRIPT_COMMAND_ID,
+			menu: { id: MenuId.EditorTitle, group: 'nyala_script', order: 1, when: ContextKeyExpr.equals('resourceScheme', NYALA_QUERY_SCHEME) },
 			title: localize2('nyala.query.executeScript', 'Nyala: Execute Script'),
 			f1: true,
 			keybinding: {
@@ -191,7 +266,7 @@ class NyalaExecuteScriptAction extends Action2 {
 	}
 
 	override async run(accessor: ServicesAccessor): Promise<void> {
-		await runExecutionCommand(accessor, 'script');
+		await runScriptCommand(accessor, false, false);
 	}
 }
 

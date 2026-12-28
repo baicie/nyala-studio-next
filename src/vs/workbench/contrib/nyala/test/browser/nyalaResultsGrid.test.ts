@@ -4,12 +4,16 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import * as sinon from 'sinon';
 import { $, append } from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
+import { IAction, SubmenuAction } from '../../../../../base/common/actions.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { isMacintosh } from '../../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { NyalaResultsGrid } from '../../query/browser/nyalaResultsGrid.js';
+import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
+import { TestContextMenuService, TestQuickInputService } from '../../../../test/browser/workbenchTestServices.js';
+import { INyalaGridServices, NyalaResultsGrid } from '../../query/browser/nyalaResultsGrid.js';
 import { INyalaQueryResultsState } from '../../query/common/nyalaQueryResultsService.js';
 
 suite('Nyala results grid', () => {
@@ -17,12 +21,12 @@ suite('Nyala results grid', () => {
 
 	const command = isMacintosh ? { metaKey: true } : { ctrlKey: true };
 
-	function createGrid(next: () => void = () => assert.fail('selection must not fetch a page')) {
+	function createGrid(next: () => void = () => assert.fail('selection must not fetch a page'), services?: INyalaGridServices) {
 		const root = append(mainWindow.document.body, $('.nyala-results'));
 		root.style.cssText = 'width: 640px; height: 260px; position: absolute; top: 0;';
 		store.add(toDisposable(() => root.remove()));
 		const copied: string[] = [];
-		const grid = store.add(new NyalaResultsGrid(root, next, text => copied.push(text)));
+		const grid = store.add(new NyalaResultsGrid(root, next, text => copied.push(text), services));
 		const scroller = root.querySelector<HTMLElement>('.nyala-results-table-container')!;
 		const keydown = (key: string, keyCode: number, modifiers: KeyboardEventInit = {}) => {
 			scroller.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key, keyCode, bubbles: true, cancelable: true, ...modifiers }));
@@ -169,5 +173,149 @@ suite('Nyala results grid', () => {
 		scroller.dispatchEvent(new mainWindow.Event('scroll'));
 		await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
 		assert.strictEqual(calls, 1);
+	});
+
+	function gridWithMenus() {
+		const contextMenus = new TestContextMenuService();
+		const quickInput = new TestQuickInputService();
+		const notifications = new TestNotificationService();
+		const actions: IAction[] = [];
+		quickInput.input = async () => '240';
+		contextMenus.showContextMenu = delegate => {
+			actions.splice(0, actions.length, ...delegate.getActions?.() ?? []);
+		};
+		const fixture = createGrid(undefined, { contextMenus, quickInput, notifications });
+		const action = (name: string) => {
+			const result = actions.find(a => a.id === 'nyala.grid.' + name);
+			assert.ok(result, name);
+			return result;
+		};
+		return { ...fixture, action, quickInput };
+	}
+
+	test('header toggles sort on just the cached rows and automatic paging waits for reset', async () => {
+		let calls = 0;
+		const { grid, scroller, root, click, copied } = createGrid(() => calls++);
+		const data = state(50);
+		grid.update(data, 'db');
+		const sort = () => root.querySelector<HTMLElement>('.nyala-results-column')!.click();
+		sort();
+		sort();
+		assert.strictEqual(root.querySelector('.nyala-results-column')?.getAttribute('aria-sort'), 'descending');
+		assert.ok(root.querySelector('.nyala-grid-window')!.textContent?.includes('400 of 400'));
+		assert.strictEqual(root.querySelector('.nyala-results-row .nyala-results-index')?.textContent, '450');
+		click(0, 0);
+		grid.copy(false);
+		assert.deepStrictEqual(copied, ['44900']);
+		scroller.scrollTop = scroller.scrollHeight;
+		scroller.dispatchEvent(new mainWindow.Event('scroll'));
+		await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+		assert.strictEqual(calls, 0);
+		grid.nextPage();
+		assert.strictEqual(calls, 1);
+		grid.update(state(51), 'db');
+		assert.strictEqual(grid.hasSelection, false);
+		sort();
+		assert.strictEqual(root.querySelector<HTMLElement>('.nyala-grid-window')?.hidden, true);
+		assert.strictEqual(root.querySelector('.nyala-results-cell')?.textContent, '5100');
+	});
+
+	test('keyboard menu freezes, resizes, hides and restores by ordinal on wide results', async () => {
+		const { grid, root, scroller, keydown, click, action } = gridWithMenus();
+		const data = state(0);
+		grid.update(data, 'db');
+		click(0, 2);
+		keydown('F10', 121, { shiftKey: true });
+		await action('pin').run();
+		assert.strictEqual(root.querySelector('.nyala-results-cell.nyala-grid-pinned')?.textContent, '2');
+		scroller.scrollLeft = scroller.scrollWidth;
+		grid.update({ ...data, phase: 'loading' }, 'db');
+		assert.strictEqual(root.querySelector('.nyala-results-cell')?.textContent, '2');
+		assert.ok(root.querySelectorAll('.nyala-results-column').length < 12);
+		grid.showActions(0);
+		await action('width').run();
+		assert.strictEqual(root.querySelector<HTMLElement>('.nyala-results-column')?.style.width, '240px');
+		grid.showActions(0);
+		await action('hide').run();
+		assert.strictEqual(scroller.getAttribute('aria-colcount'), '100');
+		assert.strictEqual(root.querySelector('.nyala-results-cell')?.textContent, '0');
+		grid.showActions();
+		await action('restore').run();
+		assert.strictEqual(scroller.getAttribute('aria-colcount'), '101');
+		assert.strictEqual(root.querySelector('.nyala-grid-pinned'), null);
+	});
+
+	test('column filters apply to cached rows only and an outdated prompt cannot change another result', async () => {
+		const { grid, root, click, copied, action, quickInput } = gridWithMenus();
+		const choice = { label: 'Contains', operator: 'contains' };
+		const pick = sinon.stub(quickInput, 'pick').resolves(choice);
+		store.add(toDisposable(() => pick.restore()));
+		grid.update(state(0), 'db');
+		grid.showActions();
+		await action('filter').run();
+		assert.ok(root.querySelector('.nyala-grid-window')?.textContent?.includes('5 of 400'));
+		assert.ok(root.querySelector('.nyala-grid-filtered'));
+		click(0, 0);
+		grid.copy(false);
+		assert.deepStrictEqual(copied, ['2400']);
+		grid.showActions();
+		await action('removeFilter').run();
+		assert.strictEqual(root.querySelector<HTMLElement>('.nyala-grid-window')?.hidden, true);
+		grid.showActions();
+		const pending = action('filter').run();
+		grid.update({ ...state(0), resultId: 'another' }, 'db');
+		await pending;
+		assert.strictEqual(root.querySelector('.nyala-grid-filtered'), null);
+		assert.strictEqual(root.querySelector('.nyala-results-cell')?.textContent, '0');
+	});
+
+	test('context copying uses the selection in display order and rejects an outdated menu', async () => {
+		const { grid, click, scroller, copied, action } = gridWithMenus();
+		grid.update(state(0), 'db');
+		click(0, 1);
+		click(1, 1, true);
+		scroller.querySelector<HTMLElement>('.nyala-results-row [aria-colindex="3"]')!.dispatchEvent(new mainWindow.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+		const menu = action('copyAs');
+		assert.ok(menu instanceof SubmenuAction);
+		await menu.actions.find(item => item.id === 'nyala.grid.csv')!.run();
+		assert.deepStrictEqual(copied, ['"same"\r\n1\r\n101']);
+		grid.update({ ...state(0), resultId: 'another' }, 'db');
+		await menu.actions.find(item => item.id === 'nyala.grid.sql')!.run();
+		assert.strictEqual(copied.length, 1);
+	});
+
+	test('Enter opens an inert JSON viewer, keeps numeric text, and Escape restores focus', () => {
+		const { grid, click, scroller, root, keydown } = createGrid();
+		const data = state(0);
+		const value = '{"label":"<img>","id":9223372036854775807,"nested":[null]}';
+		grid.update({ ...data, columns: data.columns.slice(0, 1), rows: [[{ type: 'string', value }]] }, 'db');
+		click(0, 0);
+		keydown('Enter', 13);
+		const inspector = root.querySelector<HTMLElement>('.nyala-grid-inspector')!;
+		const button = (name: string) => [...inspector.querySelectorAll<HTMLElement>('.monaco-button')].find(item => item.textContent === name)!;
+		assert.strictEqual(inspector.querySelector('pre')?.textContent, value);
+		button('Formatted').click();
+		assert.ok(inspector.querySelector('pre')?.textContent?.includes('\n  "id": 9223372036854775807'));
+		button('Tree').click();
+		assert.ok(inspector.querySelector('details')?.textContent?.includes('9223372036854775807'));
+		assert.strictEqual(inspector.querySelectorAll('img').length, 0);
+		inspector.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+		assert.strictEqual(root.querySelector('.nyala-grid-inspector'), null);
+		assert.strictEqual(mainWindow.document.activeElement, scroller);
+	});
+
+	test('double-click shows untruncated text in pages and replacement discards the old inspector', () => {
+		const { grid, click, scroller, root } = createGrid();
+		const data = state(0);
+		const value = 'x'.repeat(65535) + '😀' + 'END';
+		grid.update({ ...data, columns: data.columns.slice(0, 1), rows: [[{ type: 'string', value }]] }, 'db');
+		click(0, 0);
+		scroller.querySelector<HTMLElement>('.nyala-results-cell')!.dispatchEvent(new mainWindow.MouseEvent('dblclick', { bubbles: true }));
+		const first = root.querySelector('pre')!.textContent;
+		[...root.querySelectorAll<HTMLElement>('.nyala-grid-inspector .monaco-button')].find(item => item.textContent === 'Next')!.click();
+		assert.strictEqual(first + root.querySelector('pre')!.textContent, value);
+		grid.update({ ...state(0), resultId: 'r_2' }, 'db');
+		assert.strictEqual(root.querySelector('.nyala-grid-inspector'), null);
+		assert.strictEqual(scroller.hidden, false);
 	});
 });

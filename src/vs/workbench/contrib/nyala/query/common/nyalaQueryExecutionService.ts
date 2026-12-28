@@ -23,6 +23,7 @@
 // continuation that adopts the execution id has not run yet. Those events are buffered per
 // execution id and replayed when the id is adopted (bounded, and dropped across generations).
 
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { localize } from '../../../../../nls.js';
@@ -32,7 +33,7 @@ import {
 	INyalaRuntimeState,
 	NyalaRuntimeCommand,
 } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeIpc.js';
-import { INyalaQueryGetStateResult, INyalaResultExportParams, INyalaResultExportResult, INyalaResultFetchPageResult, INyalaResultReleaseResult, INyalaRuntimeErrorObject } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeContract.generated.js';
+import { INyalaQueryExecuteParamsBindingsItem, INyalaQueryGetStateResult, INyalaResultExportParams, INyalaResultExportResult, INyalaResultFetchPageResult, INyalaResultReleaseResult, INyalaRuntimeErrorObject } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeContract.generated.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
 import { INyalaConnectionService, INyalaRuntimeBridge, networkDriverName } from '../../connections/common/nyalaConnectionService.js';
 import { INyalaQueryContextService } from './nyalaQueryContext.js';
@@ -83,6 +84,12 @@ export interface INyalaResultLease extends IDisposable {
 	readonly isDisposed: boolean;
 }
 
+export interface INyalaRunOptions {
+	/** Sent once to the driver. Never copied into an execution snapshot. */
+	readonly bindings?: readonly INyalaQueryExecuteParamsBindingsItem[];
+	readonly script?: { readonly id: string; readonly token: CancellationToken };
+}
+
 export type NyalaExecutionStartResult =
 	| { readonly ok: true; readonly record: INyalaExecutionRecord }
 	| { readonly ok: false; readonly message: string };
@@ -94,7 +101,7 @@ export interface INyalaQueryExecutionService {
 	/** Fires whenever a run's state, results or error changes. */
 	readonly onDidChangeExecution: Event<INyalaExecutionRecord>;
 	/** Starts one run. Rejects synchronously (as a value) when the tab cannot run. */
-	execute(queryId: string, sql: string, mode: INyalaExecutionSnapshot['mode']): Promise<NyalaExecutionStartResult>;
+	execute(queryId: string, sql: string, mode: INyalaExecutionSnapshot['mode'], options?: INyalaRunOptions): Promise<NyalaExecutionStartResult>;
 	/** The newest run of a query, finished or not. */
 	getExecution(queryId: string): INyalaExecutionRecord | undefined;
 	getExecutionById(executionId: string): INyalaExecutionRecord | undefined;
@@ -152,6 +159,8 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 	private readonly byExecution = new Map<string, INyalaExecutionRecord>();
 	private readonly results = new Map<string, IResultEntry>();
 	private readonly calibrating = new WeakSet<INyalaExecutionRecord>();
+	/** A completed cancel reply can still owe us result IDs after the tab has gone. */
+	private readonly pendingMetadata = new WeakSet<INyalaExecutionRecord>();
 	/** Events for an execution id the service has not adopted yet; bounded, see `bufferEarly`. */
 	private readonly early = new Map<string, INyalaQueryStateChangedEvent[]>();
 	/** Remember rejected handles only while their execution is reachable. */
@@ -238,7 +247,7 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 		return this.byExecution.get(executionId);
 	}
 
-	async execute(queryId: string, sql: string, mode: INyalaExecutionSnapshot['mode']): Promise<NyalaExecutionStartResult> {
+	async execute(queryId: string, sql: string, mode: INyalaExecutionSnapshot['mode'], options?: INyalaRunOptions): Promise<NyalaExecutionStartResult> {
 		// Everything up to the first await is the snapshot: the context may change while the runtime
 		// opens the run, but this execution must keep the target it saw here.
 		const context = this.contextService.get(queryId);
@@ -247,6 +256,12 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 		}
 		const runtime = this.contextService.runtimeState;
 		const tx = context.transaction;
+		if (options?.bindings && (!runtime.supportsBindings || !context.readOnly || mode === 'explain' || mode === 'script')) {
+			return { ok: false, message: localize('nyala.query.bind.unsupported', "Parameter binding requires a current read-only connection and a single statement.") };
+		}
+		if (options?.script && (tx || !context.readOnly || mode !== 'statement' || options.script.token.isCancellationRequested)) {
+			return { ok: false, message: localize('nyala.script.unavailable', "Run scripts on a read-only connection outside a manual transaction.") };
+		}
 		if (context.transactionIssue) {
 			return { ok: false, message: context.transactionIssue.message };
 		}
@@ -294,7 +309,8 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 			...(tx ? { transactionId: tx.transactionId } : {}),
 			sql,
 			mode,
-			...(mode !== 'explain' && supportsExport(binding.driver, runtime) ? { exportable: true } : {}),
+			...(options?.script ? { scriptId: options.script.id } : {}),
+			...(!options?.script && mode !== 'explain' && supportsExport(binding.driver, runtime) ? { exportable: true } : {}),
 			readOnly: context.readOnly,
 			startedAt: Date.now(),
 		};
@@ -327,7 +343,7 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 		// The wait above is the first one, so the target has to be re-checked: a restart or a rebind
 		// during it would otherwise send the request to a session that no longer exists.
 		const current = this.contextService.runtimeState;
-		if (this._store.isDisposed || context.isDisposed || context.binding !== binding || context.transaction !== tx || this.contextService.transactions.get(binding) !== tx || !context.canExecute(current) || current.generation !== snapshot.runtimeGeneration) {
+		if (this._store.isDisposed || options?.script?.token.isCancellationRequested || context.isDisposed || context.binding !== binding || context.transaction !== tx || this.contextService.transactions.get(binding) !== tx || !context.canExecute(current) || current.generation !== snapshot.runtimeGeneration) {
 			const error: INyalaRuntimeErrorObject = { code: -32012, message: 'The Nyala runtime is not available', data: { kind: 'RUNTIME_LOST', retryable: true, safeDetail: 'the runtime or the binding changed before the query was sent' } };
 			markNotSent(record, error, Date.now());
 			this._onDidChangeExecution.fire(record);
@@ -342,6 +358,7 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 				...(tx ? { runtimeGeneration: snapshot.runtimeGeneration, ownerId: tx.ownerId, transactionId: snapshot.transactionId } : {}),
 				sql,
 				mode,
+				...(options?.bindings ? { bindings: options.bindings } : {}),
 				timeoutMs: DEFAULT_TIMEOUT_MS,
 				maxInitialRows: MAX_INITIAL_ROWS,
 			});
@@ -533,16 +550,20 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 		}
 		// The cancel reply has no sequence: it may settle a terminal outcome, but it may not
 		// rewrite the record's state sequence.
-		applyCancelReply(record, answer.result.state, answer.result.accepted, Date.now());
+		const update = applyCancelReply(record, answer.result.state, answer.result.accepted, Date.now());
+		// Only the first terminal reply starts a read. Even an abandoned completion may own a
+		// runtime result. Keep its identity until getState returns, so the usual ownerless
+		// cleanup can release those IDs without touching a replacement process or execution.
+		if (update.kind === 'applied' && update.becameTerminal && !record.resultIds.length &&
+			(record.state === 'completed' || this.byQuery.get(record.snapshot.queryId) === record)) {
+			this.pendingMetadata.add(record);
+			void this.calibrateMetadata(record).finally(() => {
+				this.pendingMetadata.delete(record);
+				this.settleOwnerless(record);
+			}).catch(() => undefined);
+		}
 		this.settleOwnerless(record);
 		this._onDidChangeExecution.fire(record);
-		// A terminal reply may be the only place the outcome is ever reported. Its missing result
-		// ids and error are recovered from `query.getState`; otherwise the results would be lost
-		// because a terminal record ignores every later notification. An ownerless record that is
-		// already forgotten has nobody to serve, so it is not worth a round trip.
-		if (isTerminalState(record.state) && record.resultIds.length === 0 && this.byExecution.get(executionId) === record) {
-			void this.calibrateMetadata(record).catch(() => undefined);
-		}
 	}
 
 	override dispose(): void {
@@ -930,7 +951,7 @@ export class NyalaQueryExecutionService extends Disposable implements INyalaQuer
 	 * ever started, each holding its SQL text.
 	 */
 	private pruneExecution(record: INyalaExecutionRecord | undefined): void {
-		if (!record || !record.executionId) {
+		if (!record || !record.executionId || this.pendingMetadata.has(record)) {
 			return;
 		}
 		if (this.byQuery.get(record.snapshot.queryId) === record) {

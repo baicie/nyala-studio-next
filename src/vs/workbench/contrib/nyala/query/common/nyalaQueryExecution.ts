@@ -51,6 +51,7 @@ export interface INyalaExecutionSnapshot {
 	readonly sql: string;
 	readonly mode: NyalaExecuteMode;
 	readonly exportable?: boolean;
+	readonly scriptId?: string;
 	readonly readOnly: boolean;
 	readonly startedAt: number;
 }

@@ -496,6 +496,31 @@ fn an_execution_prepared_from_bad_sql_is_retained_as_failed() {
 }
 
 #[test]
+fn a_long_script_does_not_evict_another_tabs_unreleased_result() {
+	let mut registry = ids("s_1");
+	let reader = begun(&mut registry, "SELECT 1", "statement");
+	registry.finished(&reader, completed_outcome(vec![collected(3)]), TTL);
+	let page = |cursor: Value| object(json!({"resultId":"s_1r1", "cursor":cursor, "limit":2}));
+	let first = registry.fetch_page(&page(Value::Null)).unwrap();
+	for _ in 0..2 * MAX_RETAINED_EXECUTIONS {
+		let id = begun(&mut registry, "SELECT 2", "statement");
+		registry.finished(&id, completed_outcome(Vec::new()), TTL);
+	}
+	assert_eq!(registry.entries.len(), MAX_RETAINED_EXECUTIONS);
+	let last = registry
+		.fetch_page(&page(first["nextCursor"].clone()))
+		.unwrap();
+	assert_eq!(last["rows"][0][0]["text"], "2");
+	assert_eq!(registry.state_of(&reader), Some(State::Completed));
+	registry
+		.release(&object(json!({"resultId":"s_1r1"})))
+		.unwrap();
+	let next = begun(&mut registry, "SELECT 3", "statement");
+	registry.finished(&next, completed_outcome(Vec::new()), TTL);
+	assert_eq!(registry.state_of(&reader), None);
+}
+
+#[test]
 fn the_oldest_terminal_executions_are_forgotten_first() {
 	let mut registry = ids("s_1");
 	let mut oldest = None;
