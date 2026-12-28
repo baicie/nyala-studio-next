@@ -12,7 +12,7 @@ import {
 
 const steps = '.nyala-script-steps [data-status]';
 
-async function expectSteps(page: Page, statuses: string[]): Promise<void> {
+export async function expectSteps(page: Page, statuses: string[]): Promise<void> {
 	await until('script ' + statuses.join(', '), async () => {
 		const actual = await page.locator(steps).evaluateAll(buttons => buttons.map(button => button.getAttribute('data-status')));
 		return actual.join(',') === statuses.join(',');

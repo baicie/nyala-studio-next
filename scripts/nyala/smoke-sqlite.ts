@@ -20,7 +20,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { parseArgs } from 'node:util';
 import type { Browser, Page } from 'playwright-core';
 import { checkCatalog } from './smoke-catalog.ts';
-import { checkQueryWorkbench } from './smoke-workbench.ts';
+import { checkQueryWorkbench, expectSteps } from './smoke-workbench.ts';
 import { disableHistory, recordHistory, restoreHistory, verifyHistoryOff } from './smoke-history.ts';
 import { api, check, checkWorkbench, closeWindow, connect, connectionRow, executeAndWait, expectResult, focusEditor, isPortOpen, launch, modifier, openTreeMenu, packagedSmokeApp, pick, pickTreeAction, QUICK_INPUT, replaceEditorText, ROW_LABEL, runCommand, selectConnection, smokeTempRoot, stop, texts, transactionCommand, TREE, TREE_ROW, until, whenRestored, type ISmokeConnection, type ISmokeContext, type ISmokeExecution } from './smoke-sql.ts';
 
@@ -849,16 +849,28 @@ async function main(): Promise<void> {
 			return `selection '${execution.sql}' -> 42`;
 		});
 
-		await step('A3 execute the script and preserve result order', async page => {
-			const execution = await executeAndWait(page, queryA, requestA, `Shift+${modifier}+Enter`);
-			requestA = execution.requestId;
-			check(execution.sql === script, `sql: ${execution.sql}`);
-			check(execution.mode === 'script', `mode: ${execution.mode}`);
-			check(execution.resultIds.length === 2, `result ids: ${JSON.stringify(execution.resultIds)}`);
+		await step('A3 execute selected SQL, then the full script in order', async page => {
+			const verify = async (count: number) => {
+				await expectSteps(page, Array<string>(count).fill('completed'));
+				const execution = await api<ISmokeExecution>(page, 'execution', [queryA]);
+				check(execution.requestId !== requestA && execution.profileName === basename(databaseA), 'Wrong request or connection');
+				check(execution.mode === 'statement' && /^SELECT 42 AS answer;?$/.test(execution.sql.trim()), 'Expected one statement per request');
+				check(execution.resultIds.length === 1, 'Expected one result from the final statement');
+				requestA = execution.requestId;
+				await expectResult(page, 'answer', '42');
+			};
+			await runCommand(page, 'Nyala: Execute Selected Script');
+			await verify(1);
+			// Execute Script uses the full document even while line two is selected.
+			await page.keyboard.press(`Shift+${modifier}+Enter`);
+			await verify(2);
+			const results = page.locator('.nyala-script-steps [data-status]');
+			await results.first().click();
 			await expectResult(page, 'label', 'A');
-			await page.getByRole('button', { name: 'Next Result', exact: true }).click({ timeout: 8_000 });
+			await results.last().click();
 			await expectResult(page, 'answer', '42');
-			return `${execution.resultIds.length} results in order: A, 42`;
+			check((await api<ISmokeExecution>(page, 'execution', [queryA])).requestId === requestA, 'Switching results executed SQL');
+			return 'selection returned 42, full script returned A and 42 in separate tabs';
 		});
 
 		if (values.transactions) {
