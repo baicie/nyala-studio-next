@@ -1,5 +1,11 @@
 # Nyala Studio · 项目进度快照
 
+## 2026-12-28 · P7 数据库工作台
+
+[1.0.0-rc.2 试用与恢复](RELEASE-1.0.0-rc.2.md) · [验收矩阵](docs/15-testing-performance.md#p7-工作台验收) · [工作台范围](docs/20-backlog.md#p7-数据库工作台)
+
+从 [P6 候选版](https://github.com/baicie/nyala-studio-next/commit/603dd2ea32d0a50a8e3d5798f5f69a7eb23a544c) 接续，先独立复核桌面依赖，再验证目录和对象页、结果网格、SQL 编辑器、脚本和中文桌面。验收包按最终主线提交记录双平台安装、三库和 Codex 结果、回滚副本与校验和。运行时随应用整体替换，不单独更新。
+
 ## 2026-12-27 · P6 内部候选版
 
 [1.0.0-rc.1 试用与恢复](RELEASE-1.0.0-rc.1.md) · [六项验收](docs/15-testing-performance.md#p6-内部候选版) · [决策与边界](../adr/0019-internal-candidate.md)

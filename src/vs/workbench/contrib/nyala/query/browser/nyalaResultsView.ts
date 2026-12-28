@@ -4,9 +4,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/nyalaResults.css';
-import { append, $, clearNode, isAncestorOfActiveElement } from '../../../../../base/browser/dom.js';
+import { append, $, clearNode, isAncestorOfActiveElement, isHTMLElement } from '../../../../../base/browser/dom.js';
 import { Button } from '../../../../../base/browser/ui/button/button.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
 import { defaultButtonStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { localize } from '../../../../../nls.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
@@ -24,6 +25,7 @@ import { NyalaResultsGrid } from './nyalaResultsGrid.js';
 import { IViewDescriptorService } from '../../../../common/views.js';
 import { ViewPane } from '../../../../browser/parts/views/viewPane.js';
 import { IViewletViewOptions } from '../../../../browser/parts/views/viewsViewlet.js';
+import { INyalaScriptProgress, NyalaScriptStatus } from '../common/nyalaScriptRun.js';
 import { INyalaResultExportService } from '../common/nyalaResultExport.js';
 import { INyalaQueryResultsService, INyalaQueryResultsState } from '../common/nyalaQueryResultsService.js';
 
@@ -45,19 +47,20 @@ export class NyalaResultsView extends ViewPane {
 		options: IViewletViewOptions,
 		@IThemeService themeService: IThemeService,
 		@IKeybindingService keybindingService: IKeybindingService,
-		@IContextMenuService contextMenuService: IContextMenuService,
+		@IContextMenuService private readonly gridMenus: IContextMenuService,
 		@IConfigurationService configurationService: IConfigurationService,
 		@IContextKeyService contextKeyService: IContextKeyService,
 		@IViewDescriptorService viewDescriptorService: IViewDescriptorService,
 		@IInstantiationService instantiationService: IInstantiationService,
 		@IOpenerService openerService: IOpenerService,
 		@IHoverService hoverService: IHoverService,
+		@IQuickInputService private readonly quickInput: IQuickInputService,
 		@IClipboardService private readonly clipboardService: IClipboardService,
 		@INotificationService private readonly notificationService: INotificationService,
 		@INyalaResultExportService private readonly exportsService: INyalaResultExportService,
 		@INyalaQueryResultsService private readonly resultsService: INyalaQueryResultsService,
 	) {
-		super(options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
+		super(options, keybindingService, gridMenus, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
 	}
 
 	protected override renderBody(container: HTMLElement): void {
@@ -73,7 +76,7 @@ export class NyalaResultsView extends ViewPane {
 			this.clipboardService.writeText(text).catch(() => {
 				this.notificationService.error(localize('nyala.results.clipboardFailed', "Could not write the selection to the clipboard."));
 			});
-		}));
+		}, { contextMenus: this.gridMenus, quickInput: this.quickInput, notifications: this.notificationService }));
 		this._register(this.grid.onDidChangeSelection(change => {
 			if (change === 'expired') {
 				this.notificationService.warn(localize('nyala.results.expiredSelection', "The selection was cleared because some rows are no longer cached. Run the query again to select those rows."));
@@ -131,6 +134,9 @@ export class NyalaResultsView extends ViewPane {
 			return;
 		}
 
+		if (state.script) {
+			this.renderScript(root, state.script);
+		}
 		const toolbar = append(root, $('.nyala-results-toolbar'));
 		const source = append(toolbar, $('span.nyala-results-source'));
 		source.textContent = title;
@@ -149,6 +155,7 @@ export class NyalaResultsView extends ViewPane {
 		}
 		if (!state.isExplain && state.rows.length && this.grid) {
 			const grid = this.grid;
+			this.button(toolbar, localize('nyala.results.actions', "Grid Actions…"), () => grid.showActions());
 			const copy = this.button(toolbar, localize('nyala.results.copy', "Copy"), () => grid.copy(false));
 			const headers = this.button(toolbar, localize('nyala.results.copyWithHeaders', "Copy with Headers"), () => grid.copy(true));
 			const updateButtons = () => {
@@ -162,13 +169,13 @@ export class NyalaResultsView extends ViewPane {
 			this.button(toolbar, localize('nyala.results.exportJson', 'Export JSON'), () => this.exportsService.save('json'));
 		}
 		if (state.canCancel) {
-			const label = state.resultId ? localize('nyala.results.stop', 'Stop Reading') : localize('nyala.results.cancel', 'Cancel Query');
+			const label = state.script ? localize('nyala.script.cancel', "Cancel Script") : state.resultId ? localize('nyala.results.stop', 'Stop Reading') : localize('nyala.results.cancel', 'Cancel Query');
 			this.button(toolbar, label, () => this.resultsService.cancelActive());
 		}
 		if (state.phase !== 'ready' && state.phase !== 'stopped') {
 			return;
 		}
-		if (state.resultCount && state.resultIndex && state.resultCount > 1) {
+		if (!state.script && state.resultCount && state.resultIndex && state.resultCount > 1) {
 			append(toolbar, $('span')).textContent = localize('nyala.results.number', 'Result {0} of {1}', state.resultIndex, state.resultCount);
 			if (state.resultIndex < state.resultCount) {
 				this.button(toolbar, localize('nyala.results.nextResult', 'Next Result'), () => this.resultsService.nextResult());
@@ -177,9 +184,35 @@ export class NyalaResultsView extends ViewPane {
 		if (state.hasMore) {
 			this.button(toolbar, localize('nyala.results.nextPage', 'Next Page'), () => this.grid?.nextPage());
 		}
-		if (state.phase === 'ready' && state.rows.length === 0) {
+		if (state.phase === 'ready' && state.rows.length === 0 && !state.message) {
 			append(root, $('p.nyala-results-empty-rows')).textContent = localize('nyala.results.noRows', 'The query returned no rows.');
 		}
+	}
+
+	private renderScript(root: HTMLElement, script: INyalaScriptProgress): void {
+		const bar = append(root, $('.nyala-script-controls'));
+		const strip = append(bar, $('.nyala-script-steps'));
+		strip.setAttribute('role', 'group');
+		strip.setAttribute('aria-label', localize('nyala.script.results', "Statement results"));
+		for (const [index, step] of script.steps.entries()) {
+			const text = scriptStepText(index, step.status, step.elapsedMs);
+			const button = this.button(strip, text, () => this.resultsService.selectStatement(index));
+			button.element.setAttribute('aria-pressed', String(script.selected === index));
+			button.element.dataset.status = step.status;
+			button.element.title = step.message ? text + ' · ' + step.message : text;
+		}
+		const selectedStep = strip.children.item(script.selected);
+		if (isHTMLElement(selectedStep)) {
+			strip.scrollLeft = Math.max(0, selectedStep.offsetLeft - strip.clientWidth / 2);
+		}
+		this.button(bar, localize('nyala.script.log', "Execution Log…"), async () => {
+			const selected = await this.quickInput.pick(script.steps.map((step, index) => ({
+				index, label: scriptStepText(index, step.status, step.elapsedMs), description: step.message,
+			})), { placeHolder: localize('nyala.script.log.pick', "Select a statement to show its result") });
+			if (selected && this.resultsService.active.script?.id === script.id) {
+				this.resultsService.selectStatement(selected.index);
+			}
+		});
 	}
 
 	private button(container: HTMLElement, label: string, run: () => void): Button {
@@ -194,6 +227,21 @@ export class NyalaResultsView extends ViewPane {
 		this.content?.style.setProperty('height', `${height}px`);
 		this.content?.style.setProperty('width', `${width}px`);
 	}
+}
+
+function scriptStepText(index: number, status: NyalaScriptStatus, elapsed?: number): string {
+	const labels: Record<NyalaScriptStatus, string> = {
+		pending: localize('nyala.script.pending', "Pending"),
+		running: localize('nyala.script.running', "Running"),
+		completed: localize('nyala.script.done', "Completed"),
+		skipped: localize('nyala.script.skipped', "Skipped"),
+		failed: localize('nyala.script.error', "Failed"),
+		cancelled: localize('nyala.script.cancelled', "Cancelled"),
+		unknown: localize('nyala.script.unknownStatus', "Unknown"),
+	};
+	return elapsed === undefined
+		? localize('nyala.script.step', "{0} · {1}", index + 1, labels[status])
+		: localize('nyala.script.time', "{0} · {1} · {2} ms", index + 1, labels[status], elapsed);
 }
 
 function statusText(state: INyalaQueryResultsState): string {

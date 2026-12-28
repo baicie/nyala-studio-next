@@ -38,7 +38,7 @@ export type NyalaSqlSplitResult =
  * Splits `sql` on top-level semicolons. Empty fragments (whitespace, comments, consecutive `;`)
  * are dropped: they are not statements, and the runtime refuses a text with no statement anyway.
  */
-export function splitSqlStatements(sql: string, dialect: NyalaSqlDialect = 'sqlite'): NyalaSqlSplitResult {
+export function splitSqlStatements(sql: string, dialect: NyalaSqlDialect = 'sqlite', onParameter?: (position?: number) => void): NyalaSqlSplitResult {
 	const statements: INyalaSqlStatement[] = [];
 	const length = sql.length;
 	let start = 0;
@@ -118,6 +118,19 @@ export function splitSqlStatements(sql: string, dialect: NyalaSqlDialect = 'sqli
 				}
 				index = close + tag.length;
 				continue;
+			}
+		}
+		if (onParameter) {
+			if (postgres && char === '$' && /[0-9]/.test(sql.charAt(index + 1))) {
+				const from = ++index;
+				while (/[0-9]/.test(sql.charAt(index))) {
+					index++;
+				}
+				onParameter(Number(sql.slice(from, index)));
+				continue;
+			}
+			if (!postgres && char === '?') {
+				onParameter(/[0-9]/.test(sql.charAt(index + 1)) ? 0 : undefined);
 			}
 		}
 		const escapeString = postgres && (char === 'E' || char === 'e') && sql[index + 1] === '\'';
@@ -202,6 +215,21 @@ export function splitSqlStatements(sql: string, dialect: NyalaSqlDialect = 'sqli
 
 	push(start, length);
 	return { ok: true, statements };
+}
+
+/** Require contiguous PostgreSQL ordinals and anonymous markers for SQLite and MySQL. */
+export function countParameters(sql: string, dialect: NyalaSqlDialect): number | undefined {
+	const indexes = new Set<number>();
+	let invalid = false;
+	const scan = splitSqlStatements(sql, dialect, position => {
+		const next = position ?? indexes.size + 1;
+		if (next < 1 || next > 64) {
+			invalid = true;
+		} else {
+			indexes.add(next);
+		}
+	});
+	return scan.ok && scan.statements.length === 1 && !invalid && Math.max(0, ...indexes) === indexes.size ? indexes.size : undefined;
 }
 
 /**

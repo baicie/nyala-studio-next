@@ -1,5 +1,5 @@
-{"jsonrpc":"2.0","id":"rq_001","method":"runtime.hello","params":{"protocolMajor":1,"protocolMinor":0,"clientBuild":"1.0.0-rc.1","supportedFeatures":["sqlite","metadata.listObjects","query.execute","query.cancel","result.fetchPage","result.release"]}}
-{"jsonrpc":"2.0","id":"rq_001","result":{"protocolMajor":1,"protocolMinor":5,"runtimeBuild":"1.0.0-rc.1","features":["sqlite","metadata.listObjects","query.execute","query.cancel","result.fetchPage","result.release"],"limits":{"frameMaxBytes":8388608,"maxInitialRows":200,"maxPageRows":1000,"maxResultTtlSecs":300,"maxConcurrentExecutions":4}}}
+{"jsonrpc":"2.0","id":"rq_001","method":"runtime.hello","params":{"protocolMajor":1,"protocolMinor":0,"clientBuild":"1.0.0-rc.2","supportedFeatures":["sqlite","metadata.listObjects","metadata.details","query.execute","query.cancel","result.fetchPage","result.release"]}}
+{"jsonrpc":"2.0","id":"rq_001","result":{"protocolMajor":1,"protocolMinor":6,"runtimeBuild":"1.0.0-rc.2","features":["sqlite","metadata.listObjects","metadata.details","query.execute","query.cancel","result.fetchPage","result.release"],"limits":{"frameMaxBytes":8388608,"maxInitialRows":200,"maxPageRows":1000,"maxResultTtlSecs":300,"maxConcurrentExecutions":4}}}
 {"jsonrpc":"2.0","id":"rq_001a","method":"connection.test","params":{"driver":"mysql","host":"db.example","port":3306,"database":"shop","user":"reader","sslMode":"verify-full","readOnly":true}}
 {"jsonrpc":"2.0","id":"rq_001a","error":{"code":-32011,"message":"Protocol mismatch","data":{"kind":"PROTOCOL_MISMATCH","retryable":false}}}
 {"jsonrpc":"2.0","id":"rq_002","method":"runtime.health","params":{}}
@@ -10,6 +10,10 @@
 {"jsonrpc":"2.0","id":"rq_004","result":{"sessionId":"s_001","sessionGeneration":1,"capabilities":{"driver":"sqlite","readOnly":true,"cancel":"none","supportsTransactions":true,"supportsMetadata":true}}}
 {"jsonrpc":"2.0","id":"rq_005","method":"metadata.listObjects","params":{"sessionId":"s_001","sessionGeneration":1,"kinds":["table","view"],"cursor":null,"limit":50}}
 {"jsonrpc":"2.0","id":"rq_005","result":{"objects":[{"name":"customers","kind":"table","schema":"main"},{"name":"recent_orders","kind":"view","schema":"main"}],"hasMore":false,"nextCursor":null}}
+{"jsonrpc":"2.0","id":"rq_search","method":"metadata.listObjects","params":{"sessionId":"s_001","sessionGeneration":1,"kinds":["table","view"],"limit":1,"filter":"UST"}}
+{"jsonrpc":"2.0","id":"rq_search","result":{"objects":[{"name":"customers","kind":"table","schema":"main"}],"hasMore":false,"nextCursor":null}}
+{"jsonrpc":"2.0","id":"rq_describe","method":"metadata.describe","params":{"sessionId":"s_001","sessionGeneration":1,"object":{"schema":"main","name":"customers"},"details":true}}
+{"jsonrpc":"2.0","id":"rq_describe","result":{"columns":[{"ordinal":0,"name":"id","nativeType":"INTEGER","primaryKey":true,"nullable":true},{"ordinal":1,"name":"name","nativeType":"TEXT","nullable":false}],"details":{"ddlSource":"original","ddl":"CREATE TABLE customers(id INTEGER PRIMARY KEY, name TEXT NOT NULL)","rowCount":"2","estimated":false,"sizeBytes":"4096","constraints":[{"name":"PRIMARY KEY","kind":"primary","definition":"PRIMARY KEY (\"id\")"}],"indexes":[{"name":"customers_by_name","unique":false,"definition":"CREATE INDEX customers_by_name ON customers(name)"}]}}}
 {"jsonrpc":"2.0","id":"rq_006","method":"query.execute","params":{"sessionId":"s_001","sessionGeneration":1,"sql":"SELECT 1 AS answer","mode":"statement","timeoutMs":30000,"maxInitialRows":200}}
 {"jsonrpc":"2.0","id":"rq_006","result":{"executionId":"ex_001","state":"queued","sequence":1}}
 {"jsonrpc":"2.0","method":"query.stateChanged","params":{"executionId":"ex_001","sequence":2,"state":"running"}}
@@ -40,4 +44,4 @@
 {"jsonrpc":"2.0","id":"rq_tx3","error":{"code":-32011,"message":"Protocol mismatch","data":{"kind":"PROTOCOL_MISMATCH","retryable":false,"safeDetail":"method needs a feature this runtime did not negotiate"}}}
 {"jsonrpc":"2.0","id":"rq_014","method":"connection.close","params":{"sessionId":"s_001","sessionGeneration":1}}
 {"jsonrpc":"2.0","id":"rq_014","result":{"closed":true}}
-{"jsonrpc":"2.0","method":"runtime.restarted","params":{"reason":"unexpected-exit","pendingExecutions":"unknown","previousBuild":"1.0.0-rc.1"}}
+{"jsonrpc":"2.0","method":"runtime.restarted","params":{"reason":"unexpected-exit","pendingExecutions":"unknown","previousBuild":"1.0.0-rc.2"}}

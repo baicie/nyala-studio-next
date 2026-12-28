@@ -70,7 +70,9 @@ impl<'db> Cursor<'db> {
 	) -> Result<Collected, RpcError> {
 		let columns = column_objects(&statement);
 		let reader = Reader::try_new(MutBorrow::new(statement), |owner| {
-			owner.borrow_mut().query([])
+			owner
+				.borrow_mut()
+				.query(rusqlite::params_from_iter(job.request.bindings.iter()))
 		})
 		.map_err(|error| query_error(error, true))?;
 		let initial = job.request.max_rows.min(MAX_INITIAL_ROWS as usize);

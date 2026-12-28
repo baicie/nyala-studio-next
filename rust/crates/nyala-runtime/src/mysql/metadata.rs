@@ -7,17 +7,22 @@
 //! The selected database comes first. Index names are scoped to a table in MySQL.
 
 use super::{invalid, mysql_error, ErrorKind, RpcError};
-use crate::metadata::schema;
+use crate::metadata::details::{bounded, Description, MAX_NAME, MAX_TEXT};
+use crate::metadata::{schema, wants_details};
 use crate::remote::{mysql_name, mysql_schema, List};
 use crate::worker::MetadataCall;
+use futures_util::TryStreamExt;
 use serde_json::{json, Map, Value};
 use sqlx_core::{query::query, row::Row};
 use sqlx_mysql::{MySqlConnection, MySqlRow};
+
+mod details;
 
 const SCHEMAS: &str = "
  SELECT 'schema', SCHEMA_NAME
  FROM information_schema.SCHEMATA
  WHERE SCHEMA_NAME NOT IN ('information_schema','mysql','performance_schema','sys')
+ AND LOCATE(CAST(LOWER(CONVERT(? USING utf8mb4)) AS BINARY), CAST(LOWER(SCHEMA_NAME) AS BINARY))>0
  AND (CAST(SCHEMA_NAME AS BINARY) <> CAST(? AS BINARY), CAST(SCHEMA_NAME AS BINARY))
      > (?, CAST(? AS BINARY))
  ORDER BY CAST(SCHEMA_NAME AS BINARY) <> CAST(? AS BINARY), CAST(SCHEMA_NAME AS BINARY)
@@ -34,11 +39,14 @@ const OBJECTS: &str = "
      WHERE CAST(TABLE_SCHEMA AS BINARY)=CAST(? AS BINARY) AND SEQ_IN_INDEX=1
  ) objects
  WHERE ((kind='table' AND ?) OR (kind='view' AND ?) OR (kind='index' AND ?))
+ AND LOCATE(CAST(LOWER(CONVERT(? USING utf8mb4)) AS BINARY), CAST(LOWER(object_name) AS BINARY))>0
  AND (kind, CAST(object_name AS BINARY)) > (?, CAST(? AS BINARY))
  ORDER BY kind, CAST(object_name AS BINARY) LIMIT ?";
 
 const DESCRIBE: &str = "
- SELECT COLUMN_NAME,COLUMN_TYPE,IS_NULLABLE,COLUMN_KEY
+ SELECT COLUMN_NAME,COLUMN_TYPE,IS_NULLABLE,COLUMN_KEY,
+   IF(?,LEFT(COLUMN_DEFAULT,262145),NULL), IF(?,LEFT(COLUMN_COMMENT,8193),NULL),
+   IF(?,EXTRA,NULL), IF(?,LEFT(GENERATION_EXPRESSION,262145),NULL)
  FROM information_schema.COLUMNS
  WHERE CAST(TABLE_SCHEMA AS BINARY)=CAST(? AS BINARY)
  AND CAST(TABLE_NAME AS BINARY)=CAST(? AS BINARY)
@@ -68,6 +76,7 @@ pub(super) async fn read(
 		let rows = if schemas {
 			let after_selected = !list.after_name.is_empty() && list.after_name != database;
 			query(SCHEMAS)
+				.bind(&list.filter)
 				.bind(database)
 				.bind(after_selected)
 				.bind(&list.after_name)
@@ -85,6 +94,7 @@ pub(super) async fn read(
 				.bind(list.kinds.contains(&"table"))
 				.bind(list.kinds.contains(&"view"))
 				.bind(list.kinds.contains(&"index"))
+				.bind(&list.filter)
 				.bind(&list.after_kind)
 				.bind(&list.after_name)
 				.bind(count)
@@ -109,10 +119,12 @@ pub(super) async fn read(
 		}
 		return Ok(json!({"objects":objects,"hasMore":has_more,"nextCursor":cursor}));
 	}
-	if params
-		.keys()
-		.any(|k| !matches!(k.as_str(), "sessionId" | "sessionGeneration" | "object"))
-	{
+	if params.keys().any(|k| {
+		!matches!(
+			k.as_str(),
+			"sessionId" | "sessionGeneration" | "object" | "details"
+		)
+	}) {
 		return Err(invalid());
 	}
 	let object = params
@@ -134,24 +146,32 @@ pub(super) async fn read(
 	if !visible(&database) {
 		return Err(invalid());
 	}
-	let rows = query(DESCRIBE)
-		.bind(&database)
-		.bind(name)
-		.fetch_all(client)
-		.await
-		.map_err(mysql_error)?;
-	if rows.is_empty() {
+	let detailed = wants_details(params)?;
+	let mut output = Description::new(detailed);
+	let mut lines = Vec::new();
+	{
+		let mut rows = query(DESCRIBE)
+			.bind(detailed)
+			.bind(detailed)
+			.bind(detailed)
+			.bind(detailed)
+			.bind(&database)
+			.bind(name)
+			.fetch(&mut *client);
+		while let Some(row) = rows.try_next().await.map_err(mysql_error)? {
+			let mut column = json!({"ordinal":output.columns.len(),"name":text(&row,0)?,"nativeType":text(&row,1)?,
+				"nullable":text(&row,2)?=="YES","primaryKey":text(&row,3)?=="PRI"});
+			if detailed {
+				lines.push(details::column(&row, &mut column)?);
+			}
+			output.column(column)?;
+		}
+	}
+	if output.columns.is_empty() {
 		return Err(RpcError::new(ErrorKind::PermissionDenied));
 	}
-	if rows.len() > 4096 {
-		return Err(RpcError::new(ErrorKind::ResourceLimit));
+	if detailed {
+		details::read(client, &database, name, &mut output, lines).await?;
 	}
-	let mut columns = Vec::new();
-	for (ordinal, row) in rows.iter().enumerate() {
-		columns.push(
-			json!({"ordinal":ordinal,"name":text(row,0)?,"nativeType":text(row,1)?,
-			"nullable":text(row,2)?=="YES","primaryKey":text(row,3)?=="PRI"}),
-		);
-	}
-	Ok(json!({"columns":columns}))
+	output.finish()
 }

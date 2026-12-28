@@ -152,6 +152,7 @@ enum Mode {
 
 /// The validated parameters of `query.execute`.
 struct Request {
+	bindings: Vec<crate::binding::Binding>,
 	sql: String,
 	mode: Mode,
 	timeout: Duration,
@@ -171,6 +172,7 @@ impl Request {
 					| "sql"
 					| "mode"
 					| "timeoutMs"
+					| "bindings"
 					| "maxInitialRows"
 					| "cancelTokenId"
 					| "ownerId"
@@ -217,7 +219,13 @@ impl Request {
 		} else {
 			usize::try_from(max_initial_rows).unwrap_or(MAX_RESULT_ROWS)
 		};
+		let bindings = match params.get("bindings") {
+			None => Vec::new(),
+			Some(input) if mode == Mode::Single && read_only => crate::binding::parse(input)?,
+			Some(_) => return Err(invalid("parameters require a single read-only query")),
+		};
 		Ok(Request {
+			bindings,
 			sql: sql.to_owned(),
 			mode,
 			timeout: Duration::from_millis(timeout_ms),
@@ -780,6 +788,28 @@ fn serve_session(
 				);
 				let outcome = match database {
 					SessionDatabase::Sqlite(db) => run_session(db, &job, &mut cursors),
+					SessionDatabase::Network(Remote::Postgres(db))
+						if !job.request.bindings.is_empty() =>
+					{
+						db.execute_bound(
+							&job.request.sql,
+							job.request.timeout,
+							&job.stop,
+							job.request.manual,
+							&job.request.bindings,
+						)
+					}
+					SessionDatabase::Network(Remote::MySql(db))
+						if !job.request.bindings.is_empty() =>
+					{
+						db.execute_bound(
+							&job.request.sql,
+							job.request.timeout,
+							&job.stop,
+							job.request.manual,
+							&job.request.bindings,
+						)
+					}
 					SessionDatabase::Network(Remote::Postgres(db)) if job.request.manual => {
 						db.execute_in_transaction(&job.request.sql, job.request.timeout, &job.stop)
 					}
@@ -814,10 +844,23 @@ fn serve_session(
 				request,
 			} => {
 				let result = match database {
-					SessionDatabase::Sqlite(db) => match call {
-						MetadataCall::ListObjects => db.list_objects(&params),
-						MetadataCall::Describe => db.describe(&params),
-					},
+					SessionDatabase::Sqlite(db) => {
+						// Detailed catalog reads can inspect many B-tree pages. The worker
+						// owns the progress hook only while it is servicing this request.
+						let deadline = Instant::now() + Duration::from_secs(10);
+						let stop = Stop::flag();
+						arm(db, deadline, Arc::clone(&stop)).and_then(|()| {
+							let reply = match call {
+								MetadataCall::ListObjects => db.list_objects(&params),
+								MetadataCall::Describe => db.describe(&params),
+							};
+							disarm(db);
+							if Stop::load(&stop) == Stop::TimedOut || Instant::now() >= deadline {
+								return Err(RpcError::new(ErrorKind::QueryTimeout));
+							}
+							reply
+						})
+					}
 					SessionDatabase::Network(Remote::Postgres(db)) => db.metadata(call, &params),
 					SessionDatabase::Network(Remote::MySql(db)) => db.metadata(call, &params),
 				};
@@ -849,6 +892,11 @@ fn prepare(database: &Database, job: &Job) -> Result<(), RpcError> {
 	else {
 		return Err(invalid("the SQL text contains no statement"));
 	};
+	if statement.parameter_count() != request.bindings.len() {
+		return Err(invalid(
+			"the number of bound parameters does not match the statement",
+		));
+	}
 	if request.manual
 		&& (!statement.readonly() || statement.is_explain() != 0 || statement.column_count() == 0)
 	{
@@ -1076,7 +1124,7 @@ fn step<'db>(
 	let mut seen: Vec<Option<&'static str>> = vec![None; columns.len()];
 	let collection = (|| -> Result<(), RpcError> {
 		let mut query = statement
-			.query([])
+			.query(rusqlite::params_from_iter(request.bindings.iter()))
 			.map_err(|error| query_error(error, request.read_only))?;
 		while let Some(row) = query
 			.next()

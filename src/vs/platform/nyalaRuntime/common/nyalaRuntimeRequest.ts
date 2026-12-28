@@ -161,12 +161,12 @@ export function sessionRef(params: unknown): INyalaSessionRef {
 }
 
 /** `metadata.listObjects` parameters. */
-export function listObjectsParams(params: unknown): { sessionId: string; sessionGeneration: number; schema?: string; kinds?: string[]; cursor?: string | null; limit: number } {
+export function listObjectsParams(params: unknown): { sessionId: string; sessionGeneration: number; schema?: string; kinds?: string[]; cursor?: string | null; limit: number; filter?: string } {
 	if (!isRecord(params)) {
 		fail('parameters must be an object');
 	}
 	const session = sessionRef(params);
-	const result: { sessionId: string; sessionGeneration: number; schema?: string; kinds?: string[]; cursor?: string | null; limit: number } = {
+	const result: { sessionId: string; sessionGeneration: number; schema?: string; kinds?: string[]; cursor?: string | null; limit: number; filter?: string } = {
 		...session,
 		limit: limit(params.limit),
 	};
@@ -175,6 +175,12 @@ export function listObjectsParams(params: unknown): { sessionId: string; session
 			fail('schema must be a non-empty string');
 		}
 		result.schema = params.schema;
+	}
+	if (params.filter !== undefined) {
+		if (typeof params.filter !== 'string' || !params.filter || params.filter.length > 256 || params.filter.includes('\0') || /[\ud800-\udfff]/u.test(params.filter) || Array.from(params.filter).length > 128) {
+			fail('filter must contain 1 to 128 Unicode characters without NUL');
+		}
+		result.filter = params.filter;
 	}
 	if (params.kinds !== undefined) {
 		if (!Array.isArray(params.kinds) || params.kinds.length === 0) {
@@ -200,7 +206,7 @@ export function listObjectsParams(params: unknown): { sessionId: string; session
 }
 
 /** `metadata.describe` parameters. */
-export function describeParams(params: unknown): { sessionId: string; sessionGeneration: number; object: { schema?: string; name: string } } {
+export function describeParams(params: unknown): { sessionId: string; sessionGeneration: number; object: { schema?: string; name: string }; details?: boolean } {
 	if (!isRecord(params)) {
 		fail('parameters must be an object');
 	}
@@ -212,8 +218,12 @@ export function describeParams(params: unknown): { sessionId: string; sessionGen
 	if (object.schema !== undefined && (typeof object.schema !== 'string' || object.schema.length === 0)) {
 		fail('object.schema must be a non-empty string');
 	}
+	if (params.details !== undefined && typeof params.details !== 'boolean') {
+		fail('details must be a boolean');
+	}
 	return {
 		...session,
+		...(params.details !== undefined ? { details: params.details } : {}),
 		object: object.schema === undefined ? { name: object.name } : { schema: object.schema, name: object.name },
 	};
 }
@@ -268,9 +278,28 @@ export function executeParams(params: unknown): INyalaExecuteRequest {
 	if (params.mode !== 'statement' && params.mode !== 'selection' && params.mode !== 'script' && params.mode !== 'explain') {
 		fail('mode must be statement, selection, script or explain');
 	}
+	let bindings: INyalaExecuteRequest['bindings'];
+	if (params.bindings !== undefined) {
+		if ((params.mode !== 'statement' && params.mode !== 'selection') || !Array.isArray(params.bindings) || params.bindings.length < 1 || params.bindings.length > 64) {
+			fail('invalid parameter list');
+		}
+		const encoder = new TextEncoder();
+		bindings = Array.from(params.bindings, (entry: unknown) => {
+			if (!isRecord(entry) || Object.keys(entry).length !== 2 || !Object.hasOwn(entry, 'type') || !Object.hasOwn(entry, 'value')) {
+				fail('invalid binding');
+			}
+			const { type, value } = entry;
+			if ((type !== 'text' && type !== 'integer' && type !== 'real' && type !== 'boolean' && type !== 'null')
+				|| typeof value !== 'string' || value.length > 4096 || value.includes('\0') || encoder.encode(value).length > 4096 || (type === 'null' && value !== '')) {
+				fail('invalid binding type or size');
+			}
+			return { type, value };
+		});
+	}
 	return {
 		...session,
 		sql,
+		...(bindings ? { bindings } : {}),
 		mode: params.mode,
 		timeoutMs: boundedInteger(params.timeoutMs, 'timeoutMs', 1, 600_000),
 		maxInitialRows: boundedInteger(params.maxInitialRows, 'maxInitialRows', 1, 10_000),

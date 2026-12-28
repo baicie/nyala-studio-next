@@ -108,10 +108,15 @@ for s in a b; do
 	run "$bin/mysql" --defaults-file="$dir/admin.cnf" --no-login-paths --protocol=SOCKET --socket="$socket" --default-character-set=utf8mb4 <<SQL
 CREATE DATABASE $db;
 USE $db;
-CREATE TABLE source_marker(label varchar(16) NOT NULL, INDEX source_marker_label_idx(label));
+CREATE TABLE source_marker(label varchar(16) NOT NULL, UNIQUE INDEX source_marker_label_idx(label));
 INSERT INTO source_marker VALUES (upper('$s'));
 CREATE SQL SECURITY DEFINER VIEW marker_view AS SELECT label FROM source_marker;
-CREATE TABLE completion_probe(shared_id int PRIMARY KEY, only_${s}_marker varchar(16) NOT NULL);
+CREATE TABLE completion_probe(
+  shared_id int DEFAULT 7 PRIMARY KEY COMMENT 'Stable id',
+  only_${s}_marker varchar(16) NOT NULL,
+  CHECK (shared_id > 0),
+  FOREIGN KEY (only_${s}_marker) REFERENCES source_marker(label)
+) COMMENT 'Catalog fixture';
 INSERT INTO completion_probe VALUES (1, upper('$s'));
 CREATE TABLE export_rows(n int PRIMARY KEY, note varchar(32) NOT NULL);
 SET SESSION cte_max_recursion_depth=5000;

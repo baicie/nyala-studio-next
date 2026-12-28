@@ -58,6 +58,8 @@ function exercise(systemTrash: boolean): void {
 		assert.deepStrictEqual(inspectBundle(app, sha), expected);
 		assertStopped(app);
 
+		execFileSync(process.execPath, ['--experimental-strip-types', join(import.meta.dirname, 'smoke-sqlite.ts'), '--app', app,
+			'--catalog-only', '--evidence', join(root, 'workbench')], { stdio: 'inherit', timeout: 240_000 });
 		execFileSync(process.execPath, ['--experimental-strip-types', join(import.meta.dirname, 'smoke-assistant-mcp.ts'), '--runtime', join(app, 'Contents', 'MacOS', 'nyala-runtime')], { stdio: 'inherit', timeout: 60_000 });
 		const runs = readdirSync(root).filter(entry => /^nyala-sqlite-smoke-\d+$/.test(entry));
 		assert.equal(runs.length, 1);

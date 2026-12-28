@@ -7,6 +7,7 @@
 // contains no second tab system. The view reads the window-level result model.
 
 import { Codicon } from '../../../../../base/common/codicons.js';
+import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { localize, localize2 } from '../../../../../nls.js';
 import { Action2, registerAction2 } from '../../../../../platform/actions/common/actions.js';
@@ -27,6 +28,7 @@ import { DEBUG_PANEL_ID } from '../../../debug/common/debug.js';
 import { Markers } from '../../../markers/common/markers.js';
 import { TERMINAL_VIEW_ID } from '../../../terminal/common/terminal.js';
 import { Testing } from '../../../testing/common/constants.js';
+import { isNyalaPreviewQuery } from '../../connections/common/nyalaCatalog.js';
 import { INyalaQueryExecutionService } from '../common/nyalaQueryExecutionService.js';
 import { INyalaQueryResultsService, NyalaQueryResultsService } from '../common/nyalaQueryResultsService.js';
 import { INyalaResultExportService, NyalaResultExportService } from '../common/nyalaResultExport.js';
@@ -75,6 +77,7 @@ Registry.as<IViewsRegistry>(ViewExtensions.ViewsRegistry).registerViews([{
 	openCommandActionDescriptor: {
 		id: 'nyala.results.focus',
 		title: localize2('nyala.results.focus', 'Nyala: Focus Results'),
+		keybindings: { primary: KeyMod.CtrlCmd | KeyMod.Alt | KeyMod.Shift | KeyCode.KeyR },
 	},
 }], container);
 
@@ -125,10 +128,11 @@ class NyalaResultsRevealContribution extends Disposable {
 	) {
 		super();
 		this._register(executionService.onDidChangeExecution(record => {
-			if (record.abandoned || record.requestId === this.lastRequestId || executionService.getExecution(record.snapshot.queryId)?.requestId !== record.requestId) {
+			const revealId = record.snapshot.scriptId ?? record.requestId;
+			if (isNyalaPreviewQuery(record.snapshot.queryId) || record.abandoned || revealId === this.lastRequestId || executionService.getExecution(record.snapshot.queryId)?.requestId !== record.requestId) {
 				return;
 			}
-			this.lastRequestId = record.requestId;
+			this.lastRequestId = revealId;
 			void viewsService.openView(NYALA_RESULTS_VIEW_ID, false).catch(() => undefined);
 		}));
 	}

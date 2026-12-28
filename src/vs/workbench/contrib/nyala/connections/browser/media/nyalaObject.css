@@ -1,0 +1,147 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.nyala-object {
+	box-sizing: border-box;
+	display: flex;
+	flex-direction: column;
+	overflow: auto;
+	padding: var(--vscode-spacing-size160);
+	gap: var(--vscode-spacing-size120);
+	color: var(--vscode-editor-foreground);
+	background: var(--vscode-editor-background);
+}
+
+.nyala-object-header,
+.nyala-object-toolbar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+}
+
+.nyala-object-header h2,
+.nyala-object-structure h3 {
+	margin: 0;
+	font-size: var(--vscode-fontSize-heading3);
+	font-weight: var(--vscode-fontWeight-semiBold);
+	overflow-wrap: anywhere;
+}
+
+.nyala-object-header h2 {
+	margin-right: auto;
+}
+
+.nyala-object-toolbar > .monaco-custom-radio {
+	margin-right: auto;
+}
+
+.nyala-object-toolbar > .monaco-button {
+	width: auto;
+}
+
+.nyala-object-statistics,
+.nyala-object-hint,
+.nyala-object-page {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-label1);
+	line-height: 1.5;
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+
+.nyala-object-content {
+	flex: 1;
+	display: flex;
+	flex-direction: column;
+	gap: var(--vscode-spacing-size80);
+	min-width: 0;
+	min-height: 5em;
+}
+
+.nyala-object-structure {
+	flex: 1;
+	overflow: auto;
+	min-height: 0;
+	user-select: text;
+	-webkit-user-select: text;
+}
+
+.nyala-object-structure:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
+}
+
+.nyala-object-structure h3 {
+	margin-block: var(--vscode-spacing-size160) var(--vscode-spacing-size80);
+}
+
+.nyala-object-structure h3:first-child {
+	margin-block-start: 0;
+}
+
+.nyala-object-structure > p {
+	margin-bottom: var(--vscode-spacing-size80);
+}
+
+.nyala-object-structure table {
+	width: 100%;
+	border-spacing: 0;
+	line-height: 1.5;
+	text-align: left;
+}
+
+.nyala-object-structure th,
+.nyala-object-structure td {
+	padding: var(--vscode-spacing-size60) var(--vscode-spacing-size100);
+	vertical-align: top;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	min-width: 7em;
+	scroll-margin-top: 3em;
+}
+
+.nyala-object-structure th {
+	position: sticky;
+	top: 0;
+	background-color: var(--vscode-editor-background);
+	border-bottom: var(--vscode-strokeThickness) solid var(--vscode-panel-border);
+	color: var(--vscode-descriptionForeground);
+	font-weight: var(--vscode-fontWeight-semiBold);
+	white-space: nowrap;
+}
+
+.nyala-object-structure td.absent {
+	color: var(--vscode-descriptionForeground);
+}
+
+.nyala-object-structure tbody tr:nth-child(odd) {
+	background-color: var(--vscode-tree-tableOddRowsBackground);
+}
+
+.nyala-object-structure tbody tr:hover {
+	background-color: var(--vscode-list-hoverBackground);
+	color: var(--vscode-list-hoverForeground);
+}
+
+.nyala-object-structure tbody tr.nyala-object-selected {
+	background-color: var(--vscode-list-activeSelectionBackground);
+	color: var(--vscode-list-activeSelectionForeground);
+	outline: var(--vscode-strokeThickness) solid var(--vscode-contrastActiveBorder, transparent);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
+}
+
+.nyala-object-structure tr.nyala-object-selected td.absent {
+	color: inherit;
+}
+
+.nyala-object-ddl {
+	font-family: var(--vscode-editor-font-family);
+	font-size: var(--vscode-editor-font-size);
+	line-height: 1.6;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	tab-size: 4;
+}

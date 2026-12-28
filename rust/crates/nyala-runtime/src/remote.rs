@@ -5,7 +5,7 @@
 
 //! Shared validation and asynchronous admission for network sessions.
 use crate::error::{ErrorKind, RpcError};
-use crate::metadata::{kinds, limit, schema};
+use crate::metadata::{filter, kinds, limit, schema};
 use crate::{mysql, postgres};
 use serde_json::{json, Map, Value};
 use std::net::IpAddr;
@@ -161,6 +161,7 @@ pub(crate) struct List {
 	pub(crate) schema: String,
 	pub(crate) kinds: Vec<&'static str>,
 	pub(crate) limit: usize,
+	pub(crate) filter: String,
 	pub(crate) after_kind: String,
 	pub(crate) after_name: String,
 }
@@ -175,7 +176,13 @@ impl List {
 		if params.keys().any(|k| {
 			!matches!(
 				k.as_str(),
-				"sessionId" | "sessionGeneration" | "schema" | "kinds" | "cursor" | "limit"
+				"sessionId"
+					| "sessionGeneration"
+					| "schema"
+					| "kinds"
+					| "cursor"
+					| "limit"
+					| "filter"
 			)
 		}) {
 			return Err(invalid());
@@ -196,11 +203,13 @@ impl List {
 		} else {
 			kinds(params)?
 		};
+		let filter = filter(params)?.to_owned();
 		let scope = json!([
 			params.get("sessionId"),
 			params.get("sessionGeneration"),
 			schema,
-			kinds
+			kinds,
+			filter
 		]);
 		let (after_kind, after_name) = match params.get("cursor") {
 			None | Some(Value::Null) => (String::new(), String::new()),
@@ -223,6 +232,7 @@ impl List {
 			schema,
 			kinds,
 			limit,
+			filter,
 			after_kind,
 			after_name,
 		})

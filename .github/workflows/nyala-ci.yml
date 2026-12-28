@@ -149,6 +149,9 @@ jobs:
           --run src/vs/workbench/contrib/nyala/test/common/nyalaConnectionService.test.ts
           --run src/vs/workbench/contrib/nyala/test/common/nyalaQueryContext.test.ts
           --run src/vs/workbench/contrib/nyala/test/common/nyalaSqlStatements.test.ts
+          --run src/vs/workbench/contrib/nyala/test/common/nyalaSqlLanguage.test.ts
+          --run src/vs/workbench/contrib/nyala/test/common/nyalaQueryCompletion.test.ts
+          --run src/vs/workbench/contrib/nyala/test/common/nyalaGridWindow.test.ts
           --run src/vs/workbench/contrib/nyala/test/common/nyalaQueryExecution.test.ts
           --run src/vs/workbench/contrib/nyala/test/common/nyalaQueryExecutionService.test.ts
           --run src/vs/workbench/contrib/nyala/test/common/nyalaQueryResultsService.test.ts
@@ -319,3 +322,4 @@ jobs:
           --run src/vs/workbench/contrib/nyala/test/browser/nyalaBootstrap.test.ts
           --run src/vs/workbench/contrib/nyala/test/browser/nyalaQueryEditor.test.ts
           --run src/vs/workbench/contrib/nyala/test/browser/nyalaQueryExecution.test.ts
+          --run src/vs/workbench/contrib/nyala/test/browser/nyalaResultsGrid.test.ts

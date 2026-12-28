@@ -13,6 +13,7 @@ import { IConfigurationService } from '../../../../../platform/configuration/com
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
 import { NyalaExecuteMode } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeRequest.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
+import { isNyalaPreviewQuery } from '../../connections/common/nyalaCatalog.js';
 import { PROFILE_ID_PATTERN } from '../../connections/common/nyalaConnectionService.js';
 import { historySql, isHistorySql } from './nyalaHistorySql.js';
 import { INyalaExecutionRecord, isTerminalState } from './nyalaQueryExecution.js';
@@ -186,6 +187,9 @@ export class NyalaQueryHistoryService extends Disposable implements INyalaQueryH
 	 * outcome becomes visible. Metadata refreshes and result paging are not new runs. */
 	record(record: INyalaExecutionRecord): void {
 		const { snapshot, state } = record;
+		if (isNyalaPreviewQuery(snapshot.queryId)) {
+			return;
+		}
 		if (!this.seen.has(record)) {
 			this.seen.add(record);
 			if (this.mode !== 'off' && state === 'queued' && !record.executionId && !record.abandoned && PROFILE_ID_PATTERN.test(snapshot.profileId)) {

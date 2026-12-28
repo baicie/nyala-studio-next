@@ -17,7 +17,7 @@ import { after, before, describe, test } from 'node:test';
 import { assertStopped, inspectBundle } from './macos-bundle.ts';
 
 const commit = 'abcde12345'.repeat(4);
-const version = '1.0.0-rc.1';
+const version = '1.0.0-rc.2';
 const product = {
 	nameShort: 'Nyala Studio', nameLong: 'Nyala Studio', applicationName: 'nyala-studio', urlProtocol: 'nyala',
 	dataFolderName: '.nyala-studio', darwinBundleIdentifier: 'dev.nyala.studio', version, commit,

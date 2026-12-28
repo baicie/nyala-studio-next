@@ -738,6 +738,15 @@ impl Server {
 					),
 				));
 			}
+			if request.params.contains_key("bindings") && !self.features.contains("query.bind") {
+				return Reply::send(failure(
+					Some(&request.id),
+					&RpcError::with_detail(
+						ErrorKind::ProtocolMismatch,
+						"query.bind was not negotiated",
+					),
+				));
+			}
 			if request.params.get("mode").and_then(Value::as_str) == Some("explain")
 				&& !self.features.contains("query.explain")
 			{
@@ -771,6 +780,17 @@ impl Server {
 			"metadata.listObjects" | "metadata.describe"
 		) && self.ready_for(&request.method)
 		{
+			if !self.features.contains("metadata.details")
+				&& (request.params.contains_key("filter") || request.params.contains_key("details"))
+			{
+				return Reply::send(failure(
+					Some(&request.id),
+					&RpcError::with_detail(
+						ErrorKind::ProtocolMismatch,
+						"metadata.details was not negotiated",
+					),
+				));
+			}
 			let call = if request.method == "metadata.listObjects" {
 				MetadataCall::ListObjects
 			} else {
@@ -1347,6 +1367,29 @@ mod tests {
 	/// A statement that steps until something stops it.
 	const FOREVER: &str =
 		"WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT count(*) FROM n";
+
+	#[test]
+	fn filters_details_and_query_bindings_require_explicit_negotiation() {
+		let mut server = Server::new();
+		call(
+			&mut server,
+			"runtime.hello",
+			hello_with(&["sqlite", "metadata.listObjects", "query.execute"]),
+		);
+		for (method, args) in [
+			("metadata.listObjects", json!({"filter":"t"})),
+			("metadata.describe", json!({"details":true})),
+			(
+				"query.execute",
+				json!({"bindings":[{"type":"text","value":"test"}]}),
+			),
+		] {
+			assert_eq!(
+				error_kind(&call(&mut server, method, args)),
+				"PROTOCOL_MISMATCH"
+			);
+		}
+	}
 
 	#[test]
 	fn network_tools_need_their_own_features_and_reject_sqlite_sessions() {

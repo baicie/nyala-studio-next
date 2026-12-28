@@ -44,6 +44,7 @@ import { INyalaQueryDocumentService, NyalaQueryDocumentService } from '../../que
 import { NyalaQueryEditorInput } from '../../query/common/nyalaQueryEditorInput.js';
 import { NyalaQueryEditorPane } from '../../query/browser/nyalaQueryEditorPane.js';
 import { NyalaQueryExecutionService, INyalaQueryExecutionService } from '../../query/common/nyalaQueryExecutionService.js';
+import { INyalaQueryResultsService } from '../../query/common/nyalaQueryResultsService.js';
 import {
 	NYALA_ACKNOWLEDGE_TRANSACTION_COMMAND_ID,
 	NYALA_BEGIN_TRANSACTION_COMMAND_ID,
@@ -117,6 +118,7 @@ suite('Nyala query execution commands', () => {
 	let notifications: string[];
 	let button: number;
 	let prompts: string[];
+	let scripts: { queryId: string; sql: string; continueOnError: boolean }[];
 
 	setup(() => {
 		bridge = new FakeBridge();
@@ -145,6 +147,13 @@ suite('Nyala query execution commands', () => {
 		}());
 		executionService = store.add(new NyalaQueryExecutionService(bridge, contextService, connections, new NullLogService()));
 		instantiationService.stub(INyalaQueryExecutionService, executionService);
+		scripts = [];
+		instantiationService.stub(INyalaQueryResultsService, new class extends mock<INyalaQueryResultsService>() {
+			override async runScript(queryId: string, sql: string, continueOnError: boolean) {
+				scripts.push({ queryId, sql, continueOnError });
+				return undefined;
+			}
+		}());
 		documentService = store.add(instantiationService.createInstance(NyalaQueryDocumentService));
 		instantiationService.stub(INyalaQueryDocumentService, documentService);
 	});
@@ -401,14 +410,14 @@ suite('Nyala query execution commands', () => {
 		assert.strictEqual(bridge.requests.length, 4);
 	});
 
-	test('MySQL rejects scripts and chooses a single statement with its own quoting rules', async () => {
+	test('MySQL routes scripts to the queue and chooses a single statement with its own quoting rules', async () => {
 		const sql = 'SELECT `a;b` FROM `db`.`items` # ;\n;';
 		const { input, pane } = await openTab('q_mysql', 'SELECT 1;\n' + sql);
 		const context = input.getContext();
 		context.bind({ ...context.binding!, driver: 'mysql' }, { readOnly: true });
 		await runCommand(NYALA_EXECUTE_SCRIPT_COMMAND_ID);
 		assert.strictEqual(executeRequests().length, 0);
-		assert.match(notifications[0], /MySQL.*read-only SELECT/);
+		assert.deepStrictEqual(scripts, [{ queryId: input.queryId, sql: 'SELECT 1;\n' + sql, continueOnError: false }]);
 		pane.getControl()!.setPosition({ lineNumber: 2, column: 5 });
 		const running = startCommand(NYALA_EXECUTE_COMMAND_ID);
 		await flushUntilExecuteRequest();
@@ -476,16 +485,19 @@ suite('Nyala query execution commands', () => {
 		});
 	});
 
-	test('Shift+Ctrl/Cmd+Enter sends the whole document as a script', async () => {
+	test('script actions keep the chosen source range, policy and query tab', async () => {
 		const { pane } = await openTab('q_1', 'SELECT 1;\nSELECT 2;');
 		pane.getControl()!.setPosition({ lineNumber: 1, column: 1 });
 
-		const running = startCommand(NYALA_EXECUTE_SCRIPT_COMMAND_ID);
-		await flushUntilExecuteRequest();
-		answerExecute();
-		await running;
-
-		assert.deepStrictEqual(executeRequests().map(request => ({ sql: request.sql, mode: request.mode })), [{ sql: 'SELECT 1;\nSELECT 2;', mode: 'script' }]);
+		await runCommand(NYALA_EXECUTE_SCRIPT_COMMAND_ID);
+		pane.getControl()!.setSelection({ startLineNumber: 2, startColumn: 1, endLineNumber: 2, endColumn: 10 });
+		await runCommand('nyala.query.continueSelectedScript');
+		assert.deepStrictEqual(scripts.map(({ sql, continueOnError }) => ({ sql, continueOnError })), [
+			{ sql: 'SELECT 1;\nSELECT 2;', continueOnError: false },
+			{ sql: 'SELECT 2;', continueOnError: true }
+		]);
+		assert.strictEqual(scripts[0].queryId, scripts[1].queryId);
+		assert.strictEqual(executeRequests().length, 0);
 	});
 
 	test('an unbound tab reports a readable error and never reaches the runtime', async () => {

@@ -9,7 +9,8 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { countStatements, splitSqlStatements, statementAt } from '../../query/common/nyalaSqlStatements.js';
+import { parseBinding } from '../../query/common/nyalaBindings.js';
+import { countParameters, countStatements, splitSqlStatements, statementAt } from '../../query/common/nyalaSqlStatements.js';
 
 function texts(sql: string): readonly string[] {
 	const result = splitSqlStatements(sql);
@@ -20,6 +21,34 @@ function texts(sql: string): readonly string[] {
 suite('Nyala SQL statements', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('typed parameters preserve 64-bit integers and distinguish null, text and empty strings', () => {
+		assert.deepStrictEqual(parseBinding('9223372036854775807'), { type: 'integer', value: '9223372036854775807' });
+		assert.deepStrictEqual(parseBinding('NULL'), { type: 'null', value: '' });
+		assert.deepStrictEqual(parseBinding('text:NULL'), { type: 'text', value: 'NULL' });
+		assert.deepStrictEqual(parseBinding(''), { type: 'text', value: '' });
+		assert.deepStrictEqual(parseBinding('001'), { type: 'text', value: '001' });
+		assert.deepStrictEqual(parseBinding('false'), { type: 'boolean', value: 'false' });
+		assert.deepStrictEqual(parseBinding('2.5e-2'), { type: 'real', value: '2.5e-2' });
+		assert.strictEqual(parseBinding('0.' + '0'.repeat(4094))?.type, 'real');
+		assert.strictEqual(parseBinding('0.' + '0'.repeat(4095)), undefined);
+		assert.strictEqual(parseBinding('text:' + 'a'.repeat(4096))?.value.length, 4096);
+		assert.strictEqual(parseBinding('text:' + 'a'.repeat(4097)), undefined);
+		for (const invalid of ['-9223372036854775809', '1e9999', '\0', '\uDEAD', '字'.repeat(1500)]) {
+			assert.strictEqual(parseBinding(invalid), undefined);
+		}
+	});
+
+	test('numbers positional bindings only outside literals, identifiers and comments', () => {
+		assert.strictEqual(countParameters('SELECT \'?\', ?, ? /* ? */ -- ?', 'sqlite'), 2);
+		assert.strictEqual(countParameters('SELECT \`?\`, ? # ?\n;', 'mysql'), 1);
+		assert.strictEqual(countParameters('SELECT $2, $1, $1, $tag$ $3 $tag$, id$8, \'?\' /* $9 */', 'postgresql'), 2);
+		assert.strictEqual(countParameters('SELECT $2', 'postgresql'), undefined);
+		assert.strictEqual(countParameters('SELECT $0', 'postgresql'), undefined);
+		assert.strictEqual(countParameters('SELECT ?3', 'sqlite'), undefined);
+		assert.strictEqual(countParameters('SELECT ' + '?,'.repeat(65) + '1', 'mysql'), undefined);
+		assert.strictEqual(countParameters('SELECT 1; SELECT 2', 'sqlite'), undefined);
+	});
 
 	test('MySQL handles escaped strings, backticks, hash comments and whitespace-sensitive double dashes', () => {
 		const first = 'SELECT `a``;b`, "a\\";b", \'it\\\'s;ok\' FROM `t` # comment;\n;';

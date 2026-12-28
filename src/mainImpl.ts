@@ -229,7 +229,12 @@ async function onReady() {
 			resolveNlsConfiguration()
 		]);
 
-		await startup(codeCachePath, { ...nlsConfig, regionalLocale: app.getSystemLocale().toLowerCase() });
+		// Nyala ships a partial desktop translation. Explicit language packs take precedence.
+		const bundledMessages = path.join(import.meta.dirname, 'nls.nyala.zh-cn.json');
+		const locale = nlsConfig.userLocale === 'zh-cn' && !nlsConfig.languagePack && fs.existsSync(bundledMessages)
+			? { ...nlsConfig, resolvedLanguage: 'zh-cn', defaultMessagesFile: bundledMessages }
+			: nlsConfig;
+		await startup(codeCachePath, { ...locale, regionalLocale: app.getSystemLocale().toLowerCase() });
 	} catch (error) {
 		console.error(error);
 	}

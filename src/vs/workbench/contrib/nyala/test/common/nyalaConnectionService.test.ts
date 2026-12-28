@@ -5,7 +5,8 @@
 
 import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
-import { Emitter, Event } from '../../../../../base/common/event.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
+import { Emitter } from '../../../../../base/common/event.js';
 import { hasKey } from '../../../../../base/common/types.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -13,9 +14,12 @@ import { ExtensionIdentifier, IExtensionDescription } from '../../../../../platf
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { TestSecretStorageService } from '../../../../../platform/secrets/test/common/testSecretStorageService.js';
 import { StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
-import { INyalaRuntimeCallResult, INyalaRuntimeState, NyalaRuntimeCommand } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeIpc.js';
+import { INyalaQueryStateChangedEvent, INyalaRuntimeCallResult, INyalaRuntimeState, NyalaRuntimeCommand } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeIpc.js';
 import { NyalaRequestError } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeRequest.js';
 import { TestStorageService } from '../../../../test/common/workbenchTestServices.js';
+import { NyalaQueryContextService } from '../../query/common/nyalaQueryContextService.js';
+import { NyalaQueryExecutionService } from '../../query/common/nyalaQueryExecutionService.js';
+import { loadObjectPage, previewQuery } from '../../connections/common/nyalaObjectPreview.js';
 import { INyalaConnectionService, INyalaRuntimeBridge, NyalaConnectionService, NYALA_PROFILES_STORAGE_KEY, PROFILE_ID_PATTERN, parseStoredProfiles } from '../../connections/common/nyalaConnectionService.js';
 
 /**
@@ -31,7 +35,8 @@ class FakeBridge implements INyalaRuntimeBridge {
 	readonly calls: { command: string; params: unknown }[] = [];
 	readonly states = new Emitter<INyalaRuntimeState>();
 	readonly onDidChangeState = this.states.event;
-	readonly onDidChangeQueryState = Event.None;
+	readonly queries = new Emitter<INyalaQueryStateChangedEvent>();
+	readonly onDidChangeQueryState = this.queries.event;
 	state: INyalaRuntimeState = { generation: 1, status: 'ready' };
 	/** Per-command answer; the default succeeds. */
 	/** A command's answer, or `{ throws }` when the bridge call itself rejects. */
@@ -96,6 +101,7 @@ class FakeBridge implements INyalaRuntimeBridge {
 
 	dispose(): void {
 		this.states.dispose();
+		this.queries.dispose();
 	}
 }
 
@@ -169,6 +175,126 @@ suite('Nyala connection service', () => {
 			result: { objects: [{ kind: 'schema', name: 'public' }], hasMore: true, nextCursor: 'more_schemas' },
 		});
 	}
+
+	test('renaming and grouping retain the live handle and the connection copy has its own credential', async () => {
+		enablePostgreSQL();
+		const id = await service.addProfile(POSTGRES, 'first-input');
+		await service.connect(id);
+		const handle = stateOf(id).handle;
+		const favorite = { kind: 'table', name: 'authors', schema: 'public' } as const;
+		service.manageProfile(id, { kind: 'rename', name: 'Books' });
+		service.manageProfile(id, { kind: 'group', name: 'Publishing' });
+		service.manageProfile(id, { kind: 'favorite', object: favorite });
+		assert.strictEqual(stateOf(id).handle, handle);
+		const copy = service.manageProfile(id, { kind: 'duplicate', name: 'Review' });
+		assert.notStrictEqual(copy, id);
+		assert.strictEqual(stateOf(copy).status, 'disconnected');
+		assert.strictEqual(stateOf(copy).profile.favorites, undefined);
+		assert.strictEqual((await secrets.keys()).length, 1);
+		service.dispose();
+		service = createService();
+		await service.restoreProfiles();
+		await service.refreshRuntime();
+		assert.strictEqual(stateOf(id).profile.displayName, 'Books');
+		assert.deepStrictEqual(stateOf(id).profile.favorites, [favorite]);
+		assert.strictEqual(stateOf(copy).profile.group, 'Publishing');
+		assert.strictEqual(stateOf(copy).profile.displayName, 'Review');
+		const before = bridge.calls.length;
+		await service.connect(copy);
+		assert.strictEqual(bridge.calls.length, before, 'no password is sent for a new copy');
+		await service.setPassword(copy, 'second-input');
+		await service.connect(copy);
+		assert.deepStrictEqual(bridge.calls[before].params, { ...POSTGRES.target, password: 'second-input' });
+		assert.strictEqual((await secrets.keys()).length, 2);
+		assert.strictEqual(await service.addProfile(POSTGRES, 'updated-input'), id);
+		assert.ok(!storage.get(NYALA_PROFILES_STORAGE_KEY, StorageScope.PROFILE, '').includes('-input'));
+		service.manageProfile(id, { kind: 'favorite', object: favorite });
+		assert.deepStrictEqual(stateOf(id).profile.favorites, []);
+		assert.throws(() => service.manageProfile(id, { kind: 'rename', name: ' ' }));
+		assert.throws(() => service.manageProfile(id, { kind: 'group', name: 'a\nb' }));
+	});
+
+	test('object preview quotes schema, table and all key parts and rejects invalid offsets', () => {
+		const table = { name: 'a`b', schema: 's.ch' };
+		assert.strictEqual(previewQuery(table, ['x', 'y`z'], 'mysql', 100), 'SELECT * FROM `s.ch`.`a``b` ORDER BY `x`, `y``z` LIMIT 101 OFFSET 100');
+		assert.strictEqual(previewQuery({ name: 'a"b' }, [], 'sqlite', 0), 'SELECT * FROM "a""b" LIMIT 101 OFFSET 0');
+		assert.throws(() => previewQuery(table, [], 'postgresql', -1));
+		assert.throws(() => previewQuery({ name: 'a' }, [], 'postgresql', 0));
+	});
+
+	async function previewServices(readOnly = true) {
+		const id = await addProfile({ ...PROFILE, target: { ...PROFILE.target, readOnly } });
+		await service.connect(id);
+		const handle = stateOf(id).handle!;
+		const contexts = store.add(new NyalaQueryContextService(service, new NullLogService(), bridge));
+		const executions = store.add(new NyalaQueryExecutionService(bridge, contexts, service, new NullLogService()));
+		bridge.answers.set(NyalaRuntimeCommand.QueryExecute, { ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'running', sequence: 1 } });
+		bridge.answers.set(NyalaRuntimeCommand.ResultRelease, { ok: true, runtimeGeneration: 1, result: { released: true } });
+		return { contexts, executions, location: { handle, name: 'items' } };
+	}
+
+	test('object preview rejects a writable SQLite session before submitting any statement', async () => {
+		const { contexts, executions, location } = await previewServices(false);
+		bridge.answers.set(NyalaRuntimeCommand.QueryExecute, { ok: true, runtimeGeneration: 1, result: { executionId: 'ex_1', state: 'completed', sequence: 1 } });
+		const before = bridge.calls.length;
+		await assert.rejects(loadObjectPage(contexts, executions, location, [], 0, CancellationToken.None), /read-only/);
+		assert.deepStrictEqual(bridge.commands(before), []);
+	});
+
+	test('preview adopts only the original session, respects frame boundaries and releases the result', async () => {
+		const { contexts, executions, location } = await previewServices();
+		const columns = [{ name: 'id', ordinal: 0, nativeType: 'INT' }];
+		const rows = [[{ type: 'int64', text: '1' }]];
+		bridge.answers.set(NyalaRuntimeCommand.ResultFetchPage, { ok: true, runtimeGeneration: 1, result: { columns, rows, hasMore: true, nextCursor: 'next' } });
+		const page = loadObjectPage(contexts, executions, location, ['id'], 50, CancellationToken.None);
+		await timeout(0);
+		bridge.queries.fire({ runtimeGeneration: 1, state: 'completed', executionId: 'ex_1', sequence: 2, resultIds: ['rs_1'] });
+		const result = await page;
+		assert.strictEqual(result.hasMore, true);
+		assert.deepStrictEqual(result.rows, rows);
+		assert.strictEqual(result.rowOffset, 50);
+		assert.strictEqual(contexts.get(result.queryId!), undefined);
+		assert.strictEqual(bridge.commands().filter(command => command === NyalaRuntimeCommand.ResultRelease).length, 1);
+		await service.disconnect(location.handle.profileId);
+		const calls = bridge.calls.length;
+		await assert.rejects(loadObjectPage(contexts, executions, location, [], 0, CancellationToken.None));
+		assert.strictEqual(bridge.calls.length, calls, 'never reconnects');
+		await service.connect(location.handle.profileId);
+		const reopened = bridge.calls.length;
+		await assert.rejects(loadObjectPage(contexts, executions, location, [], 0, CancellationToken.None));
+		assert.strictEqual(bridge.calls.length, reopened, 'never adopts a replacement session');
+	});
+
+	test('stopping an object preview releases its context and cancels the specific execution', async () => {
+		const { contexts, executions, location } = await previewServices();
+		const cancel = store.add(new CancellationTokenSource());
+		bridge.answers.set(NyalaRuntimeCommand.QueryCancel, { ok: true, runtimeGeneration: 1, result: { accepted: true, state: 'cancelled' } });
+		const page = loadObjectPage(contexts, executions, location, [], 0, cancel.token);
+		await timeout(0);
+		const id = executions.getExecutionById('ex_1')!.snapshot.queryId;
+		cancel.cancel();
+		await assert.rejects(page);
+		assert.strictEqual(contexts.get(id), undefined);
+		assert.strictEqual(bridge.commands().at(-1), NyalaRuntimeCommand.QueryCancel);
+	});
+
+	test('object filters and extra metadata require the exact live handle', async () => {
+		const profile = await addProfile();
+		await service.connect(profile);
+		const handle = stateOf(profile).handle!;
+		const { sessionId, sessionGeneration } = handle;
+		await service.listObjects(handle, ['view'], undefined, undefined, '%_');
+		await service.describe(handle, { name: 'items' }, true);
+		assert.deepStrictEqual(bridge.calls.slice(-2).map(call => call.params), [
+			{ sessionId, sessionGeneration, kinds: ['view'], filter: '%_', limit: 1000 },
+			{ sessionId, sessionGeneration, object: { name: 'items' }, details: true },
+		]);
+		await assert.rejects(service.describe({ ...handle, sessionGeneration: sessionGeneration + 1 }, { name: 'items' }, true));
+		bridge.answers.set(NyalaRuntimeCommand.DescribeObject, { ok: true, result: { columns: [] }, runtimeGeneration: handle.runtimeGeneration + 1 });
+		await assert.rejects(service.describe(handle, { name: 'items' }, true));
+		await service.disconnect(profile);
+		await assert.rejects(service.listObjects(handle, ['table']));
+	});
 
 	test('MySQL and PostgreSQL with identical endpoints keep separate profiles, secrets and live sessions', async () => {
 		enablePostgreSQL();

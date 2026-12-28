@@ -27,11 +27,12 @@ import { IStorageService, StorageScope, StorageTarget } from '../../../../../pla
 import { INyalaMetadataDescribeResult, INyalaMetadataListObjectsResult, NYALA_ERROR_KINDS } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeContract.generated.js';
 import { INyalaQueryStateChangedEvent, INyalaRuntimeCallResult, INyalaRuntimeState, NyalaRuntimeCommand } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeIpc.js';
 import { INyalaRuntimeErrorObject } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeProtocol.js';
-import { asRuntimeError, connectionTarget, INyalaConnectionTarget, INyalaNetworkTarget, NyalaRequestError } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeRequest.js';
+import { asRuntimeError, connectionParams, connectionTarget, INyalaConnectionTarget, INyalaNetworkTarget, NyalaRequestError } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeRequest.js';
 import { IExtensionService } from '../../../../services/extensions/common/extensions.js';
+import { favoriteOf, INyalaProfilePreferences, NYALA_FAVORITE_LIMIT, NyalaProfileEdit, profileLabelError, profilePreferences, sameFavorite } from './nyalaCatalog.js';
 
 /** A connection the user added: a persisted target and the session opened for it. */
-export interface INyalaConnectionProfile {
+export interface INyalaConnectionProfile extends INyalaProfilePreferences {
 	/** Stable within the workbench; the runtime knows no profile ids. */
 	readonly profileId: string;
 	readonly displayName: string;
@@ -121,6 +122,9 @@ export interface INyalaConnectionService {
 	 * of the new or existing profile.
 	 */
 	addProfile(profile: Omit<INyalaConnectionProfile, 'profileId'>, password?: string): Promise<string>;
+	/** Profile editing is only available on the window service which owns persistent profiles. */
+	manageProfile?(profileId: string, edit: NyalaProfileEdit): string;
+	setPassword?(profileId: string, password: string): Promise<void>;
 	/** Loads the profiles saved by earlier windows; sessions are not restored. */
 	restoreProfiles(): Promise<void>;
 	/** Asks the main process where this window's runtime is; resolves the live state. */
@@ -133,8 +137,8 @@ export interface INyalaConnectionService {
 	/** The root catalog a connected profile last loaded. */
 	catalog(profileId: string): INyalaCatalog | undefined;
 	/** Resume a page only with the cursor returned for the same kinds. */
-	listObjects(handle: INyalaConnectionHandle, kinds: readonly ('schema' | 'table' | 'view' | 'index')[], cursor?: string, schema?: string): Promise<INyalaMetadataListObjectsResult>;
-	describe(handle: INyalaConnectionHandle, object: { readonly schema?: string; readonly name: string }): Promise<INyalaMetadataDescribeResult>;
+	listObjects(handle: INyalaConnectionHandle, kinds: readonly ('schema' | 'table' | 'view' | 'index')[], cursor?: string, schema?: string, filter?: string): Promise<INyalaMetadataListObjectsResult>;
+	describe(handle: INyalaConnectionHandle, object: { readonly schema?: string; readonly name: string }, details?: boolean): Promise<INyalaMetadataDescribeResult>;
 }
 
 /** The stable part of the tree a profile expands into. */
@@ -250,19 +254,10 @@ export class NyalaConnectionService extends Disposable implements INyalaConnecti
 		const target = connectionTarget(profile.target);
 		const key = targetKey(target);
 		return this.additions.queue(key, async () => {
-			const existing = this.connections.find(row => targetKey(row.profile.target) === key);
+			const existing = this.connections.find(row => !row.profile.duplicate && targetKey(row.profile.target) === key);
 			const profileId = existing?.profile.profileId ?? `p_${generateUuid()}`;
 			if (target.driver !== 'sqlite') {
-				if (!supportsDriver(this, target.driver) || !this.secrets) {
-					throw new NyalaRequestError(connectorUnavailable(target.driver));
-				}
-				// Bind the secret to the exact endpoint. A changed plain profile must never
-				// redirect a saved password to another server or downgrade its TLS policy.
-				try {
-					await this.secrets.set(credentialKey(profileId), JSON.stringify([key, password ?? '']));
-				} catch {
-					throw new NyalaRequestError(localize('nyala.connection.secretWrite', "The {0} password could not be saved.", networkDriverName(target.driver)));
-				}
+				await this.storePassword(profileId, target, password ?? '');
 			}
 			if (!existing) {
 				this.states.set(profileId, { profile: { profileId, displayName: profile.displayName, target }, status: 'disconnected' });
@@ -271,6 +266,72 @@ export class NyalaConnectionService extends Disposable implements INyalaConnecti
 			}
 			return profileId;
 		});
+	}
+
+	/** A label, folder or bookmark change must not invalidate an in-flight session. */
+	manageProfile(profileId: string, edit: NyalaProfileEdit): string {
+		const state = this.states.get(profileId);
+		if (!state) {
+			throw new NyalaRequestError(localize('nyala.profile.missing', "The connection is no longer available."));
+		}
+		const { profile } = state;
+		let id = profileId;
+		if (edit.kind === 'favorite') {
+			const item = favoriteOf(edit.object);
+			if (!item) {
+				throw new NyalaRequestError(localize('nyala.profile.invalidFavorite', "This object cannot be added to favorites."));
+			}
+			const favorites = [...profile.favorites ?? []];
+			const index = favorites.findIndex(candidate => sameFavorite(candidate, item));
+			if (index >= 0) {
+				favorites.splice(index, 1);
+			} else if (favorites.length < NYALA_FAVORITE_LIMIT) {
+				favorites.push(item);
+			} else {
+				throw new NyalaRequestError(localize('nyala.profile.favoriteLimit', "Remove a favorite first. This connection already has {0} favorites.", NYALA_FAVORITE_LIMIT));
+			}
+			this.states.set(id, { ...state, profile: { ...profile, favorites } });
+		} else {
+			const error = profileLabelError(edit.name, edit.kind === 'group');
+			if (error) {
+				throw new NyalaRequestError(error);
+			}
+			const name = edit.name.trim();
+			if (edit.kind === 'duplicate') {
+				id = `p_${generateUuid()}`;
+				this.states.set(id, {
+					profile: { profileId: id, displayName: name, group: profile.group, target: connectionTarget(profile.target), duplicate: true },
+					status: 'disconnected',
+				});
+			} else {
+				const patch = edit.kind === 'rename' ? { displayName: name } : { group: name || undefined };
+				this.states.set(id, { ...state, profile: { ...profile, ...patch } });
+			}
+		}
+		this.saveProfiles();
+		this._onDidChangeConnections.fire();
+		return id;
+	}
+
+	async setPassword(profileId: string, password: string): Promise<void> {
+		const target = this.states.get(profileId)?.profile.target;
+		if (!target || target.driver === 'sqlite') {
+			throw new NyalaRequestError(localize('nyala.profile.networkOnly', "Select a network connection to set a password."));
+		}
+		await this.additions.queue(targetKey(target), () => this.storePassword(profileId, target, password));
+	}
+
+	/** Bind credentials to both a profile and its validated endpoint, including TLS policy. */
+	private async storePassword(profileId: string, target: INyalaNetworkTarget, password: string): Promise<void> {
+		if (!supportsDriver(this, target.driver) || !this.secrets) {
+			throw new NyalaRequestError(connectorUnavailable(target.driver));
+		}
+		try {
+			connectionParams({ ...target, password });
+			await this.secrets.set(credentialKey(profileId), JSON.stringify([targetKey(target), password]));
+		} catch {
+			throw new NyalaRequestError(localize('nyala.connection.secretWrite', "The {0} password could not be saved.", networkDriverName(target.driver)));
+		}
 	}
 
 	async restoreProfiles(): Promise<void> {
@@ -283,7 +344,7 @@ export class NyalaConnectionService extends Disposable implements INyalaConnecti
 		for (const profile of stored) {
 			const target = storedTarget(profile);
 			const key = targetKey(target);
-			if (usedTargets.has(key)) {
+			if (!profile.duplicate && usedTargets.has(key)) {
 				migrated = true;
 				continue;
 			}
@@ -297,7 +358,9 @@ export class NyalaConnectionService extends Disposable implements INyalaConnecti
 				migrated = true;
 			}
 			usedIds.add(profileId);
-			usedTargets.add(key);
+			if (!profile.duplicate) {
+				usedTargets.add(key);
+			}
 			if (this.states.has(profileId)) {
 				// A second restore must not replace a live row (and forget the session it holds).
 				continue;
@@ -306,6 +369,7 @@ export class NyalaConnectionService extends Disposable implements INyalaConnecti
 				profile: {
 					profileId,
 					displayName: profile.displayName,
+					...profilePreferences(profile),
 					target,
 				},
 				status: 'disconnected',
@@ -322,7 +386,7 @@ export class NyalaConnectionService extends Disposable implements INyalaConnecti
 		if (!this.storageService) {
 			return;
 		}
-		const stored = this.connections.map(({ profile: { profileId, displayName, target } }) => storedProfile(profileId, displayName, target));
+		const stored = this.connections.map(({ profile }) => storedProfile(profile.profileId, profile.displayName, profile.target, profile));
 		this.storageService.store(NYALA_PROFILES_STORAGE_KEY, JSON.stringify(stored), StorageScope.PROFILE, StorageTarget.MACHINE);
 	}
 
@@ -346,7 +410,7 @@ export class NyalaConnectionService extends Disposable implements INyalaConnecti
 			return undefined;
 		}
 		if (!Array.isArray(credential) || credential[0] !== targetKey(target) || typeof credential[1] !== 'string') {
-			throw new NyalaRequestError(localize('nyala.connection.secretMissing', "Add this {0} connection again to enter its password.", networkDriverName(target.driver)));
+			throw new NyalaRequestError(localize('nyala.connection.secretMissing', "Use Set Password on this {0} connection, then reconnect.", networkDriverName(target.driver)));
 		}
 		if (!supportsDriver(this, target.driver)) {
 			throw new NyalaRequestError(connectorUnavailable(target.driver));
@@ -589,7 +653,7 @@ export class NyalaConnectionService extends Disposable implements INyalaConnecti
 		return result;
 	}
 
-	async listObjects(handle: INyalaConnectionHandle, kinds: readonly ('schema' | 'table' | 'view' | 'index')[], cursor?: string, schema?: string): Promise<INyalaMetadataListObjectsResult> {
+	async listObjects(handle: INyalaConnectionHandle, kinds: readonly ('schema' | 'table' | 'view' | 'index')[], cursor?: string, schema?: string, filter?: string): Promise<INyalaMetadataListObjectsResult> {
 		this.assertCurrent(handle);
 		const result = await this.requestMetadata<INyalaMetadataListObjectsResult>(handle, NyalaRuntimeCommand.ListObjects, {
 			sessionId: handle.sessionId,
@@ -597,24 +661,28 @@ export class NyalaConnectionService extends Disposable implements INyalaConnecti
 			kinds,
 			...(schema !== undefined ? { schema } : {}),
 			...(cursor !== undefined ? { cursor } : {}),
+			...(filter !== undefined ? { filter } : {}),
 			limit: 1000,
 		});
 		if (!result.ok) {
 			throw result.error;
 		}
+		this.assertCurrent(handle, result.runtimeGeneration);
 		return result.result;
 	}
 
-	async describe(handle: INyalaConnectionHandle, object: { readonly schema?: string; readonly name: string }): Promise<INyalaMetadataDescribeResult> {
+	async describe(handle: INyalaConnectionHandle, object: { readonly schema?: string; readonly name: string }, details?: boolean): Promise<INyalaMetadataDescribeResult> {
 		this.assertCurrent(handle);
 		const result = await this.requestMetadata<INyalaMetadataDescribeResult>(handle, NyalaRuntimeCommand.DescribeObject, {
 			sessionId: handle.sessionId,
 			sessionGeneration: handle.sessionGeneration,
 			object,
+			...(details ? { details } : {}),
 		});
 		if (!result.ok) {
 			throw result.error;
 		}
+		this.assertCurrent(handle, result.runtimeGeneration);
 		return result.result;
 	}
 
@@ -634,11 +702,12 @@ export class NyalaConnectionService extends Disposable implements INyalaConnecti
 	}
 
 	/** Refuses a handle from an earlier runtime generation before a request is sent at all. */
-	private assertCurrent(handle: INyalaConnectionHandle): void {
+	private assertCurrent(handle: INyalaConnectionHandle, generation = handle.runtimeGeneration): void {
 		if (this.isPinned(handle.profileId, 'metadata')) {
 			throw new NyalaRequestError(localize('nyala.connection.transactionMetadata', "Finish the transaction before loading database objects."));
 		}
-		if (this.currentRuntimeState.status !== 'ready' || this.currentRuntimeState.generation !== handle.runtimeGeneration) {
+		if (generation !== handle.runtimeGeneration || this.currentRuntimeState.status !== 'ready' || this.currentRuntimeState.generation !== handle.runtimeGeneration ||
+			this.states.get(handle.profileId)?.status !== 'connected' || !this.sameHandle(handle.profileId, handle)) {
 			throw new NyalaRequestError(localize('nyala.connection.staleGeneration', 'The runtime restarted; this connection must be opened again.'));
 		}
 	}
@@ -850,13 +919,14 @@ export const NYALA_PROFILES_STORAGE_KEY = 'nyala.connections.profiles';
 export const PROFILE_ID_PATTERN = /^p_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Preserve the original flat SQLite record so that old profiles keep their IDs. */
-export type INyalaStoredProfile = Pick<INyalaConnectionProfile, 'profileId' | 'displayName'> &
+export type INyalaStoredProfile = Pick<INyalaConnectionProfile, 'profileId' | 'displayName'> & INyalaProfilePreferences &
 	(INyalaNetworkTarget | { readonly path: string; readonly readOnly: boolean });
 
-function storedProfile(profileId: string, displayName: string, target: INyalaConnectionTarget): INyalaStoredProfile {
+function storedProfile(profileId: string, displayName: string, target: INyalaConnectionTarget, preferences: INyalaProfilePreferences): INyalaStoredProfile {
+	const identity = { profileId, displayName, ...profilePreferences(preferences) };
 	return target.driver === 'sqlite'
-		? { profileId, displayName, path: target.path, readOnly: target.readOnly }
-		: { profileId, displayName, ...target };
+		? { ...identity, path: target.path, readOnly: target.readOnly }
+		: { ...identity, ...target };
 }
 
 function storedTarget(entry: INyalaStoredProfile): INyalaConnectionTarget {
@@ -892,7 +962,7 @@ export function parseStoredProfiles(raw: string | undefined): INyalaStoredProfil
 		}
 		try {
 			const target = connectionTarget(driver === undefined ? { driver: 'sqlite', path, readOnly } : entry);
-			profiles.push(storedProfile(profileId, displayName, target));
+			profiles.push(storedProfile(profileId, displayName, target, entry));
 		} catch {
 			// A malformed profile must not prevent other profiles from loading.
 		}

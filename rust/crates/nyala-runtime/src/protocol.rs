@@ -16,7 +16,7 @@ use crate::error::{ErrorKind, RpcError};
 
 pub const JSONRPC_VERSION: &str = "2.0";
 pub const PROTOCOL_MAJOR: i64 = 1;
-pub const PROTOCOL_MINOR: i64 = 5;
+pub const PROTOCOL_MINOR: i64 = 6;
 
 /// Reported as `runtimeBuild` in the `runtime.hello` result.
 pub const RUNTIME_BUILD: &str = env!("CARGO_PKG_VERSION");
@@ -34,7 +34,9 @@ pub const RUNTIME_FEATURES: &[&str] = &[
 	"mysql.tools",
 	"transaction",
 	"metadata.listObjects",
+	"metadata.details",
 	"query.execute",
+	"query.bind",
 	"query.explain",
 	"query.cancel",
 	"result.fetchPage",

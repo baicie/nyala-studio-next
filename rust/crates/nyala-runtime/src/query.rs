@@ -722,8 +722,8 @@ impl Executions {
 		self.handles.retain(|handle| handle.expires_at > now);
 	}
 
-	/// Keeps the replies bounded: terminal executions beyond the retention limit are forgotten,
-	/// and their handles with them. An execution that has not finished is never forgotten.
+	/// Evict the oldest unowned terminal replies. A script in another tab must not
+	/// invalidate an open page or export. At most four handles can be live.
 	fn trim(&mut self) {
 		let mut terminal = self
 			.entries
@@ -733,18 +733,22 @@ impl Executions {
 		if terminal <= MAX_RETAINED_EXECUTIONS {
 			return;
 		}
+		self.expire(Instant::now());
 		let mut index = 0;
 		while terminal > MAX_RETAINED_EXECUTIONS && index < self.entries.len() {
-			if !self.entries[index].state.is_terminal() {
+			let entry = &self.entries[index];
+			if !entry.state.is_terminal()
+				|| self
+					.handles
+					.iter()
+					.any(|handle| entry.result_ids.contains(&handle.id))
+			{
 				index += 1;
 				continue;
 			}
-			let stale = self.entries.remove(index);
-			self.handles
-				.retain(|handle| !stale.result_ids.contains(&handle.id));
+			self.entries.remove(index);
 			terminal -= 1;
 		}
-		self.expire(Instant::now());
 	}
 }
 

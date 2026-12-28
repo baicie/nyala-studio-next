@@ -170,6 +170,40 @@ fn fixture_params() -> Value {
 
 #[test]
 #[ignore = "requires NYALA_TEST_PG_FIXTURE"]
+fn live_postgres_bindings_use_prepared_values() {
+	let db = connect(fixture_params().as_object().unwrap(), true).unwrap();
+	let raw = "x'; DROP TABLE source_marker; --";
+	let values = [
+		Binding::Text(raw.into()),
+		Binding::Integer(i64::MAX),
+		Binding::Null,
+	];
+	let sql = "SELECT $1::text AS label, $2::bigint AS n, $3::text AS optional";
+	validate(sql).unwrap();
+	let stop = AtomicU8::new(0);
+	for manual in [false, true] {
+		if manual {
+			db.begin_transaction().unwrap();
+		}
+		let result = db.execute_bound(sql, Duration::from_secs(5), &stop, manual, &values);
+		assert_eq!(result.state, State::Completed, "{:?}", result.error);
+		let row = &result.results[0].rows[0];
+		assert_eq!(row[0]["value"], raw);
+		assert_eq!(row[1]["text"], "9223372036854775807");
+		assert_eq!(row[2]["type"], "null");
+		if manual {
+			db.rollback_transaction().unwrap();
+		}
+	}
+	assert_eq!(
+		db.execute_bound(sql, Duration::from_secs(5), &stop, false, &values[..1])
+			.state,
+		State::Failed
+	);
+}
+
+#[test]
+#[ignore = "requires NYALA_TEST_PG_FIXTURE"]
 fn live_postgres_manual_snapshot_and_aborted_transaction() {
 	let db = connect(fixture_params().as_object().unwrap(), true).unwrap();
 	let stop = AtomicU8::new(0);
@@ -688,4 +722,11 @@ fn live_postgres_tools_use_the_original_session_and_its_completed_handle() {
 		rpc("result.export", export)["error"]["data"]["kind"],
 		"INVALID_SESSION"
 	);
+}
+
+#[test]
+#[ignore = "requires NYALA_TEST_PG_FIXTURE"]
+fn live_postgres_catalog_details_and_filters() {
+	let db = connect(fixture_params().as_object().unwrap(), true).unwrap();
+	crate::metadata::verify_remote_catalog("public", |call, params| db.metadata(call, params));
 }

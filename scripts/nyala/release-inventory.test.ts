@@ -14,7 +14,7 @@ import { checkDesktopPolicy, checkModuleVersions, desktopComponents, makeBill, r
 
 test('the runtime inventory excludes local paths, deduplicates repeated crates and preserves separate versions', () => {
 	const tree = [
-		'nyala-runtime v1.0.0-rc.1 (/private/checkout/repo)|MIT',
+		'nyala-runtime v1.0.0-rc.2 (/private/checkout/repo)|MIT',
 		'fixture v1.0.0|MIT OR Apache-2.0',
 		'fixture v1.0.0|MIT OR Apache-2.0 (*)',
 		'fixture v1.1.0|'
@@ -24,11 +24,11 @@ test('the runtime inventory excludes local paths, deduplicates repeated crates a
 	assert.doesNotMatch(JSON.stringify(components), /checkout/);
 	assert.equal(components[1].license, 'MIT OR Apache-2.0');
 	assert.equal(components[2].license, undefined);
-	const bill = makeBill(components, '1.0.0-rc.1', 'abc', 'test');
+	const bill = makeBill(components, '1.0.0-rc.2', 'abc', 'test');
 	assert.equal(bill.bomFormat, 'CycloneDX');
 	assert.equal(bill.components[2].purl, 'pkg:cargo/fixture@1.1.0');
 	assert.equal(bill.components[2].licenses, undefined);
-	assert.equal(bill.metadata.component.version, '1.0.0-rc.1');
+	assert.equal(bill.metadata.component.version, '1.0.0-rc.2');
 	assert.throws(() => runtimeComponents('fixture v1|MIT'));
 	assert.throws(() => runtimeComponents('nyala-runtime v1.2.3|MIT\nbad data'));
 });
@@ -66,7 +66,7 @@ test('a development dependency listed in the lock can still fail the installed p
 	checkDesktopPolicy(expected);
 	for (const extra of [pkg('tar', '7.5.24'), pkg('zod', '3.25.76'), pkg('@vscode/copilot-api', '0.5.2')]) {
 		const items = [...expected, extra];
-		checkModuleVersions(items, ['packages:', ...items.map(item => "  '" + item.name + "@" + item.version + "': {}")].join('\n'));
+		checkModuleVersions(items, ['packages:', ...items.map(item => `  '${item.name}@${item.version}': {}`)].join('\n'));
 		assert.throws(() => checkDesktopPolicy(items), /Unexpected desktop|Copilot API/);
 	}
 });

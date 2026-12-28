@@ -25,7 +25,6 @@ import { IInstantiationService, ServicesAccessor } from '../../../../../platform
 import { Action2, MenuId, MenuRegistry, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
 import { ITextModel } from '../../../../../editor/common/model.js';
-import { ILanguageFeaturesService } from '../../../../../editor/common/services/languageFeatures.js';
 import { IModelService } from '../../../../../editor/common/services/model.js';
 import { ITextModelService } from '../../../../../editor/common/services/resolverService.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
@@ -37,15 +36,15 @@ import { NYALA_CONNECTIONS_VIEW_ID } from '../../bootstrap/browser/nyalaConnecti
 import { generateUuid } from '../../../../../base/common/uuid.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { connectionTargetDescription, INyalaConnectionService } from '../../connections/common/nyalaConnectionService.js';
-import { NyalaQueryCompletionProvider } from '../common/nyalaQueryCompletion.js';
 import { INyalaQueryContextService } from '../common/nyalaQueryContext.js';
 import { NyalaQueryContextService } from '../common/nyalaQueryContextService.js';
 import { INyalaQueryDocumentService, NyalaQueryDocumentService } from '../common/nyalaQueryDocumentService.js';
 import { INyalaQueryExecutionService } from '../common/nyalaQueryExecutionService.js';
 import { INyalaQueryHistoryService, NyalaQueryHistoryService } from '../common/nyalaQueryHistory.js';
 import { NyalaQueryEditorInput } from '../common/nyalaQueryEditorInput.js';
-import { NYALA_QUERY_LANGUAGE_ID, NYALA_QUERY_SCHEME, nyalaQueryResource, queryIdOf } from '../common/nyalaQueryResource.js';
+import { NYALA_QUERY_SCHEME, nyalaQueryResource, queryIdOf } from '../common/nyalaQueryResource.js';
 import { NyalaQueryEditorPane } from './nyalaQueryEditorPane.js';
+import { NyalaQueryLanguage } from './nyalaQueryLanguage.contribution.js';
 import { NyalaWorkspaceConnections } from './nyalaWorkspaceConnections.js';
 // The execution commands register themselves; this import keeps them in the same contribution.
 import './nyalaAssistant.contribution.js';
@@ -139,17 +138,13 @@ class NyalaQueryEditorResolverContribution extends Disposable implements IWorkbe
 		@ITextModelService textModelService: ITextModelService,
 		@IModelService modelService: IModelService,
 		@INyalaQueryDocumentService documents: INyalaQueryDocumentService,
-		@INyalaConnectionService connections: INyalaConnectionService,
-		@ILanguageFeaturesService languageFeatures: ILanguageFeaturesService,
 		@ILogService logService: ILogService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 	) {
 		super();
-		// Word-based suggestions from other SQL buffers must not cross query bindings.
-		this._register(languageFeatures.completionProvider.register(
-			{ scheme: NYALA_QUERY_SCHEME, language: NYALA_QUERY_LANGUAGE_ID, exclusive: true },
-			new NyalaQueryCompletionProvider(documents, connections)
-		));
+		// Register the SQL providers once, when the first query model actually needs them.
+		let language: NyalaQueryLanguage | undefined;
+		this._register(NyalaQueryLanguage.registerDefinition(() => language));
 		// Monaco features such as word highlighting resolve the live buffer by URI.
 		// Keep a reference while the query document owns the model, so releasing a
 		// temporary editor reference cannot destroy unsaved SQL.
@@ -163,6 +158,8 @@ class NyalaQueryEditorResolverContribution extends Disposable implements IWorkbe
 			}
 			const lifetime = new DisposableStore();
 			models.set(model, lifetime);
+			language ??= this._register(instantiationService.createInstance(NyalaQueryLanguage));
+			lifetime.add(language.track(model));
 			lifetime.add(model.onWillDispose(() => models.deleteAndDispose(model)));
 			void textModelService.createModelReference(model.uri).then(reference => {
 				if (lifetime.isDisposed) {

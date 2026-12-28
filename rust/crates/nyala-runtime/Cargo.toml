@@ -1,7 +1,7 @@
 [package]
 name = "nyala-runtime"
 # Reported as `runtimeBuild` in the runtime.hello result.
-version = "1.0.0-rc.1"
+version = "1.0.0-rc.2"
 description = "Nyala Studio SQL Runtime sidecar speaking Nyala RPC v1 over stdio"
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# PostgreSQL parameter encoding uses the driver buffer directly.
+bytes = "1"
 # `column_decltype`: the declared type of a result column (N-105/N-106).
 # `hooks`: SQLite's progress callback, which is how a query timeout ends a running statement.
 rusqlite = { version = "0.41.1", default-features = false, features = ["bundled", "column_decltype", "hooks"] }

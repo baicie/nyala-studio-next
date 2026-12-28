@@ -14,7 +14,7 @@ import { INyalaConnectionService } from '../../connections/common/nyalaConnectio
 import { INyalaExecutionRecord } from '../../query/common/nyalaQueryExecution.js';
 import { INyalaQueryContextService } from '../../query/common/nyalaQueryContext.js';
 import { NyalaQueryEditorInput } from '../../query/common/nyalaQueryEditorInput.js';
-import { INyalaQueryExecutionService, INyalaResultLease, INyalaResultPage } from '../../query/common/nyalaQueryExecutionService.js';
+import { INyalaQueryExecutionService, INyalaResultLease, INyalaResultPage, INyalaRunOptions, NyalaExecutionStartResult } from '../../query/common/nyalaQueryExecutionService.js';
 import { NyalaQueryResultsService } from '../../query/common/nyalaQueryResultsService.js';
 import { INyalaRuntimeState } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeIpc.js';
 
@@ -34,6 +34,17 @@ class FakeExecutionService extends Disposable {
 	readonly onDidChangeExecutionEmitter = this._register(new Emitter<INyalaExecutionRecord>());
 	readonly onDidChangeExecution = this.onDidChangeExecutionEmitter.event;
 	readonly leases: FakeLease[] = [];
+	readonly statements: string[] = [];
+	start?: (statement: string) => INyalaExecutionRecord;
+	async execute(queryId: string, sql: string, mode: string, options: INyalaRunOptions): Promise<NyalaExecutionStartResult> {
+		assert.ok(options.script);
+		assert.strictEqual(mode, 'statement');
+		this.statements.push(sql);
+		const record = this.start!(sql);
+		record.snapshot = { ...record.snapshot, queryId, scriptId: options.script.id };
+		this.fire(record);
+		return { ok: true, record };
+	}
 	readonly pages: DeferredPromise<INyalaResultPage>[] = [];
 	readonly executions = new Map<string, INyalaExecutionRecord>();
 
@@ -44,6 +55,10 @@ class FakeExecutionService extends Disposable {
 
 	getExecution(queryId: string): INyalaExecutionRecord | undefined {
 		return this.executions.get(queryId);
+	}
+
+	getExecutionById(executionId: string): INyalaExecutionRecord | undefined {
+		return [...this.executions.values()].find(record => record.executionId === executionId);
 	}
 
 	acquireResult(executionId: string, resultId: string): INyalaResultLease | undefined {
@@ -87,7 +102,9 @@ class FakeLease implements INyalaResultLease {
 
 class FakeContextService extends Disposable {
 	readonly bindingChange = this._register(new Emitter<void>());
-	get() { return { onDidChangeBinding: this.bindingChange.event }; }
+	readonly binding = { profileName: 'fixture-a.sqlite', readOnly: true };
+	readonly context = { onDidChangeBinding: this.bindingChange.event, readOnly: true, binding: this.binding, canExecute: () => true };
+	get() { return this.context; }
 
 	readonly onDidReleaseEmitter = this._register(new Emitter<string>());
 	readonly onDidRelease = this.onDidReleaseEmitter.event;
@@ -170,6 +187,168 @@ suite('Nyala query results service', () => {
 		await Promise.resolve();
 		await Promise.resolve();
 	}
+
+	test('scripts preserve each result, release the old page and keep per-step errors', async () => {
+		const query = input('q_batch', 'fixture-a.sqlite');
+		editorService.setActive(query);
+		const model = createModel();
+		executionService.start = sql => {
+			const index = executionService.statements.length;
+			const record = execution('q_batch', 'rq' + index, ['rs_' + index]);
+			if (sql === 'bad;') {
+				record.state = 'failed';
+				record.resultIds.length = 0;
+				record.error = { code: -32001, message: 'syntax error', data: { kind: 'SQL_SYNTAX', retryable: false } };
+			}
+			return record;
+		};
+		const running = model.runScript('q_batch', 'SELECT \';\'; bad; SELECT 3', true);
+		await flush();
+		const initial = model.active.script!;
+		assert.deepStrictEqual(executionService.statements, ['SELECT \';\';']);
+		await executionService.pages[0].complete(page('1'));
+		for (let i = 0; i < 12 && executionService.pages.length < 2; i++) {
+			await flush();
+		}
+		await executionService.pages[1].complete(page('3'));
+		await running;
+		assert.deepStrictEqual(executionService.statements, ['SELECT \';\';', 'bad;', 'SELECT 3']);
+		assert.ok(executionService.leases.every(lease => lease.isDisposed));
+		assert.deepStrictEqual(model.active.script?.steps.map(step => step.status), ['completed', 'failed', 'completed']);
+		assert.deepStrictEqual(initial.steps.map(step => step.status), ['running', 'pending', 'pending']);
+		assert.strictEqual(initial.id, model.active.script?.id);
+		assert.ok(model.active.script?.steps.every(step => !Object.hasOwn(step, 'rows') && !Object.hasOwn(step, 'columns')));
+		model.selectStatement(0);
+		assert.deepStrictEqual(model.active.rows, page('1').rows);
+		model.selectStatement(1);
+		assert.match(model.active.message!, /SQL_SYNTAX/);
+		model.selectStatement(2);
+		assert.deepStrictEqual(model.active.rows, page('3').rows);
+		contextService.bindingChange.fire();
+		assert.strictEqual(model.active.script, undefined);
+	});
+
+	test('scripts refuse ambiguous input and stop before starting the next statement on failure', async () => {
+		editorService.setActive(input('q_batch', 'fixture-a.sqlite'));
+		const model = createModel();
+		executionService.start = () => ({ ...execution('q_batch', 'rq'), state: 'failed' });
+		assert.ok(await model.runScript('q_batch', 'SELECT 1; SELECT \'oops', false));
+		assert.ok(await model.runScript('q_batch', 'SELECT 1; SELECT ?', false));
+		assert.deepStrictEqual(executionService.statements, []);
+		await model.runScript('q_batch', 'SELECT missing; SELECT 2', false);
+		assert.deepStrictEqual(executionService.statements, ['SELECT missing;']);
+		assert.deepStrictEqual(model.active.script?.steps.map(step => step.status), ['failed', 'skipped']);
+	});
+
+	test('script cancellation stops the active execution and never dispatches its successor', async () => {
+		editorService.setActive(input('q_batch', 'fixture-a.sqlite'));
+		const model = createModel();
+		const record = execution('q_batch', 'rq');
+		record.state = 'running';
+		record.executionId = 'ex_1';
+		executionService.start = () => record;
+		const run = model.runScript('q_batch', 'SELECT 1; SELECT 2', true);
+		await flush();
+		await model.cancelActive();
+		assert.deepStrictEqual(executionService.cancellations, ['ex_1']);
+		record.state = 'cancelled';
+		executionService.fire(record);
+		await run;
+		assert.deepStrictEqual(model.active.script?.steps.map(step => step.status), ['cancelled', 'skipped']);
+		assert.deepStrictEqual(executionService.statements, ['SELECT 1;']);
+	});
+
+	test('the script preview budget is shared between statements and cannot pull extra pages', async () => {
+		editorService.setActive(input('q_batch'));
+		const model = createModel();
+		const sql = 'SELECT 1;'.repeat(64);
+		assert.ok(await model.runScript('q_batch', sql + 'SELECT 2', false));
+		executionService.start = () => {
+			const index = executionService.statements.length;
+			return execution('q_batch', 'rq' + index, index === 1 ? ['rs_1'] : []);
+		};
+		const run = model.runScript('q_batch', sql, false);
+		await flush();
+		await executionService.pages[0].complete({
+			...page('1'),
+			rows: [[{ type: 'int64', text: '1' }], [{ type: 'string', value: 'x'.repeat(132000) }]],
+			hasMore: true, nextCursor: 'more',
+		});
+		await run;
+		assert.strictEqual(executionService.statements.length, 64);
+		assert.deepStrictEqual(executionService.cursors, [null]);
+		assert.strictEqual(executionService.leases[0].isDisposed, true);
+		model.selectStatement(0);
+		assert.deepStrictEqual(model.active.rows, page('1').rows);
+		assert.ok(model.active.message);
+	});
+
+	test('a refused start cannot reuse the completed record for the previous statement', async () => {
+		editorService.setActive(input('q_batch'));
+		const model = createModel();
+		executionService.start = () => execution('q_batch', 'rq');
+		const first = executionService.execute.bind(executionService);
+		executionService.execute = async (...args) => executionService.statements.length ? { ok: false, message: 'refused' } : first(...args);
+		await model.runScript('q_batch', 'SELECT 1; SELECT 2; SELECT 3', true);
+		assert.deepStrictEqual(model.active.script?.steps.map(step => step.status), ['completed', 'failed', 'skipped']);
+	});
+
+	for (const outcome of ['unknown', 'completed', 'failed'] as const) {
+		test(`cancelling a script preserves a concurrent ${outcome} outcome and stops the queue`, async () => {
+			editorService.setActive(input('q_batch'));
+			const model = createModel();
+			const record = execution('q_batch', 'rq');
+			record.executionId = 'ex_1';
+			record.state = 'running';
+			executionService.start = () => record;
+			const run = model.runScript('q_batch', 'SELECT 1; SELECT 2', true);
+			await flush();
+			await model.cancelActive();
+			record.state = outcome;
+			executionService.fire(record);
+			await run;
+			assert.deepStrictEqual(model.active.script?.steps.map(step => step.status), [outcome, 'skipped']);
+			assert.deepStrictEqual(executionService.statements, ['SELECT 1;']);
+			if (outcome === 'completed') {
+				// The cancel reply may precede query.getState, which supplies the result ID.
+				record.resultIds.push('rs_1');
+				executionService.fire(record);
+				assert.strictEqual(executionService.leases[0].isDisposed, true);
+				assert.strictEqual(executionService.pages.length, 0);
+			}
+		});
+	}
+
+	test('cancelling a result preview preserves completion and closing a script clears its active connection', async () => {
+		editorService.setActive(input('q_batch'));
+		const model = createModel();
+		executionService.start = () => execution('q_batch', 'rq', ['rs_1']);
+		const run = model.runScript('q_batch', 'SELECT 1; SELECT 2', true);
+		await flush();
+		await model.cancelActive();
+		assert.strictEqual(executionService.leases[0].isDisposed, true);
+		await executionService.pages[0].error(new Error('Disposed'));
+		await run;
+		assert.deepStrictEqual(model.active.script?.steps.map(step => step.status), ['completed', 'skipped']);
+		assert.ok(model.active.message);
+		contextService.onDidReleaseEmitter.fire('q_batch');
+		assert.strictEqual(model.active.queryId, undefined);
+		assert.strictEqual(model.active.connectionName, undefined);
+		assert.strictEqual(model.get('q_batch'), undefined);
+	});
+
+	test('a preview read failure does not overwrite a confirmed execution outcome or advance the queue', async () => {
+		editorService.setActive(input('q_batch'));
+		const model = createModel();
+		executionService.start = () => execution('q_batch', 'rq', ['rs_1']);
+		const run = model.runScript('q_batch', 'SELECT 1; SELECT 2', true);
+		await flush();
+		await executionService.pages[0].error(new Error('private details'));
+		await run;
+		assert.deepStrictEqual(model.active.script?.steps.map(step => step.status), ['completed', 'skipped']);
+		assert.strictEqual(executionService.leases[0].isDisposed, true);
+		assert.ok(model.active.message && !model.active.message.includes('private details'));
+	});
 
 	test('follows the active query and fetches its first page once', async () => {
 		const query = input('q_1', 'fixture-a.sqlite');
