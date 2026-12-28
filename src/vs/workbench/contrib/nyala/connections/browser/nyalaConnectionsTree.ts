@@ -338,10 +338,10 @@ export class NyalaConnectionsDataSource implements IAsyncDataSource<INyalaConnec
 			const mysql = this.stateOf(parent)?.profile.target.driver === 'mysql';
 			rows.push({
 				kind: NyalaConnectionNodeKind.Status, id: parent.id + ':@empty', profileId,
-				label: filter ? localize('nyala.connections.noMatches', "No matches for “{0}”", filter)
+				label: filter ? localize('nyala.connections.noMatches', "No matches for \u201c{0}\u201d", filter)
 					: group ? localize('nyala.connections.noVisibleObjects', "No objects visible to this role")
-					: mysql ? localize('nyala.connections.noVisibleDatabases', "No databases visible to this account")
-						: localize('nyala.connections.noVisibleSchemas', "No schemas visible to this role"),
+						: mysql ? localize('nyala.connections.noVisibleDatabases', "No databases visible to this account")
+							: localize('nyala.connections.noVisibleSchemas', "No schemas visible to this role"),
 				icon: Codicon.info,
 			});
 		}

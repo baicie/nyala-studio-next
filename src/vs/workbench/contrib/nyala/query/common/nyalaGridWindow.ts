@@ -150,7 +150,7 @@ export function gridCellValue(cell: NyalaCell): string {
 
 /** CSV mirrors the runtime exporter. Quoted strings with formula prefixes still need a guard. */
 function csv(text: string): string {
-	const guard = /^[\t\r\n]|^[\s\p{Cc}]*[=+@＝＋－＠-]/u.test(text) ? '\'' : '';
+	const guard = /^[\t\r\n]|^[\s\p{Cc}]*[=+@\uff1d\uff0b\uff0d\uff20-]/u.test(text) ? '\'' : '';
 	return '"' + guard + text.replaceAll('"', '""') + '"';
 }
 

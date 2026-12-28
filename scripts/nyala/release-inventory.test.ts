@@ -7,10 +7,20 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { Writable } from 'node:stream';
+import { finished } from 'node:stream/promises';
 import { test } from 'node:test';
 import { createPackage } from 'asar';
 import { classifyFindings } from './release-audit.ts';
 import { checkDesktopPolicy, checkModuleVersions, desktopComponents, makeBill, runtimeComponents } from './release-inventory.ts';
+
+async function writeArchive(root: string): Promise<void> {
+	// The pinned asar library resolves with out.end() while the final write
+	// can still be pending on Windows. Its declaration incorrectly says void.
+	const output: unknown = await createPackage(join(root, 'archive'), join(root, 'node_modules.asar'));
+	assert(output instanceof Writable);
+	await finished(output, { cleanup: true });
+}
 
 test('the runtime inventory excludes local paths, deduplicates repeated crates and preserves separate versions', () => {
 	const tree = [
@@ -48,7 +58,7 @@ test('desktop inventory includes nested module roots, extension dependencies and
 	manifest('extensions/demo', 'demo', { publisher: 'example', license: 'MIT' });
 	manifest('extensions/demo/node_modules/bundled', 'bundled');
 	manifest('extensions/node_modules/tool', 'tool');
-	await createPackage(join(root, 'archive'), join(root, 'node_modules.asar'));
+	await writeArchive(root);
 	const items = desktopComponents(root);
 	assert.deepEqual(items.map(c => c.name).sort(), ['@one/foo', 'bundled', 'example.demo', 'other', 'tool']);
 	assert.equal(items.find(c => c.name === '@one/foo')?.purl, 'pkg:npm/%40one/foo@1.0.0');
@@ -82,7 +92,7 @@ test('license fallback requires the reviewed file, module and version in the act
 		writeFileSync(join(path, 'LICENSE'), license.replace(/\r?\n/g, '\r\n'));
 	}
 	mkdirSync(join(root, 'extensions'));
-	await createPackage(join(root, 'archive'), join(root, 'node_modules.asar'));
+	await writeArchive(root);
 	const items = desktopComponents(root);
 	assert.equal(items.find(c => c.name === 'ssh2')?.license, 'MIT');
 	assert.equal(items.find(c => c.name === 'buildcheck')?.license, 'MIT');

@@ -251,7 +251,7 @@ function queryScope(parts: readonly IPart[], offset: number, inherited: Readonly
 	}
 	// A nested SELECT in an expression may reference aliases in its outer query.
 	let container = current;
-	for (;;) {
+	for (; ;) {
 		const nested = container.find(part => part.children && inside(part, offset));
 		if (!nested) {
 			break;

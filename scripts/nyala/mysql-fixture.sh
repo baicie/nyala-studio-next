@@ -112,10 +112,10 @@ CREATE TABLE source_marker(label varchar(16) NOT NULL, UNIQUE INDEX source_marke
 INSERT INTO source_marker VALUES (upper('$s'));
 CREATE SQL SECURITY DEFINER VIEW marker_view AS SELECT label FROM source_marker;
 CREATE TABLE completion_probe(
-  shared_id int DEFAULT 7 PRIMARY KEY COMMENT 'Stable id',
-  only_${s}_marker varchar(16) NOT NULL,
-  CHECK (shared_id > 0),
-  FOREIGN KEY (only_${s}_marker) REFERENCES source_marker(label)
+	shared_id int DEFAULT 7 PRIMARY KEY COMMENT 'Stable id',
+	only_${s}_marker varchar(16) NOT NULL,
+	CHECK (shared_id > 0),
+	FOREIGN KEY (only_${s}_marker) REFERENCES source_marker(label)
 ) COMMENT 'Catalog fixture';
 INSERT INTO completion_probe VALUES (1, upper('$s'));
 CREATE TABLE export_rows(n int PRIMARY KEY, note varchar(32) NOT NULL);

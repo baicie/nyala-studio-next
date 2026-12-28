@@ -6,7 +6,7 @@
 
 import type { Page } from 'playwright-core';
 import {
-	api, check, checkExecution, complete, execute, expectResult, modifier, QUICK_INPUT, replaceEditorText, runCommand,
+	api, check, checkExecution, complete, execute, expectResult, explain, modifier, QUICK_INPUT, replaceEditorText, runCommand,
 	texts, until, type ISmokeContext, type ISmokeExecution
 } from './smoke-sql.ts';
 
@@ -17,6 +17,45 @@ async function expectSteps(page: Page, statuses: string[]): Promise<void> {
 		const actual = await page.locator(steps).evaluateAll(buttons => buttons.map(button => button.getAttribute('data-status')));
 		return actual.join(',') === statuses.join(',');
 	}, 20_000);
+}
+
+export async function checkNetworkScript(page: Page, tab: ISmokeContext): Promise<void> {
+	// The final snapshot must contain only one statement, bound to the original connection.
+	await replaceEditorText(page, 'SELECT label AS first_marker FROM source_marker; SELECT 73 AS last_marker;');
+	await page.keyboard.press(modifier + '+Shift+Enter');
+	await expectSteps(page, ['completed', 'completed']);
+	await expectResult(page, 'last_marker', '73');
+	const current = await api<ISmokeExecution>(page, 'execution', [tab.queryId]);
+	check(current.profileId === tab.profileId && /^SELECT 73 AS last_marker;?$/.test(current.sql.trim()), 'Wrong session or batch sent to the driver');
+	await page.locator(steps).first().click();
+	await expectResult(page, 'first_marker', 'B');
+	await replaceEditorText(page, 'SELECT 1; UPDATE source_marker SET label = \'changed\'; SELECT 3;');
+	await page.keyboard.press(modifier + '+Shift+Enter');
+	await expectSteps(page, ['completed', 'failed', 'skipped']);
+	const denied = await api<ISmokeExecution>(page, 'execution', [tab.queryId]);
+	check(denied.profileId === tab.profileId && /read.only/i.test(denied.error ?? ''), 'Write not rejected by the runtime');
+}
+
+export async function checkNetworkAssistant(page: Page, tab: ISmokeContext): Promise<void> {
+	await explain(page, tab, 'SELECT label FROM source_marker WHERE label = \'withheld_literal\';');
+	const requests = async () => (await api<ISmokeExecution[]>(page, 'executions')).map(record => record.requestId).sort().join();
+	const before = await requests();
+	const assistant = page.locator('.nyala-assistant:visible');
+	const action = (name: string) => assistant.locator('[data-action="' + name + '"]');
+	await runCommand(page, 'Nyala: SQL Assistant');
+	await action('tables').click({ timeout: 10_000 });
+	const picker = page.locator('.quick-input-widget');
+	await picker.locator('.quick-input-list .monaco-list-row').filter({ hasText: 'source_marker' }).locator('.monaco-checkbox').click({ timeout: 10_000 });
+	await picker.locator('.quick-input-action .monaco-button').filter({ hasText: /^OK$/ }).click({ timeout: 5_000 });
+	await picker.waitFor({ state: 'hidden', timeout: 5_000 });
+	await assistant.locator('.names').filter({ hasText: 'source_marker' }).waitFor({ timeout: 5_000 });
+	await action('preview').click();
+	const evidence = await action('evidence').textContent({ timeout: 10_000 }) ?? '';
+	check(/P1/.test(evidence) && /source_marker/.test(evidence) && /label/.test(evidence), 'Expected a static plan and the selected schema');
+	check(!/withheld_literal/.test(evidence), 'Plan preview disclosed a literal');
+	check(await requests() === before, 'Assistant automatically ran SQL');
+	await page.keyboard.press(modifier + '+w');
+	await assistant.waitFor({ state: 'hidden', timeout: 8_000 });
 }
 
 export async function checkQueryWorkbench(tab: ISmokeContext, step: (name: string, fn: (page: Page) => Promise<string>) => Promise<void>): Promise<void> {

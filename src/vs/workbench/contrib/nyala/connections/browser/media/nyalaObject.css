@@ -138,8 +138,8 @@
 }
 
 .nyala-object-ddl {
-	font-family: var(--vscode-editor-font-family);
-	font-size: var(--vscode-editor-font-size);
+	font-family: var(--monaco-monospace-font);
+	font-size: var(--vscode-fontSize-body1);
 	line-height: 1.6;
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;

@@ -81,7 +81,7 @@ export class NyalaObjectData extends Disposable {
 			}
 			this.nextOffset = page.hasMore ? offset + page.rows.length : undefined;
 			this.status.textContent = page.rows.length
-				? localize('nyala.preview.rows', "Rows {0}–{1}", offset + 1, offset + page.rows.length)
+				? localize('nyala.preview.rows', "Rows {0}\u2013{1}", offset + 1, offset + page.rows.length)
 				: localize('nyala.preview.none', "No rows");
 		} catch (error) {
 			if (!this._store.isDisposed) {

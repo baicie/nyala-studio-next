@@ -557,7 +557,7 @@ export class NyalaResultsGrid extends Disposable {
 			const label = localize('nyala.grid.cached', "Cached rows only · {0} of {1} shown", state.rows.length, original.rows.length);
 			const details = [label];
 			if (original.rows.length) {
-				details.push(localize('nyala.grid.range', "Rows {0}–{1}", original.rowOffset + 1, original.rowOffset + original.rows.length));
+				details.push(localize('nyala.grid.range', "Rows {0}\u2013{1}", original.rowOffset + 1, original.rowOffset + original.rows.length));
 			}
 			if (column) {
 				details.push(this.sort?.direction === 'ascending' ? localize('nyala.grid.asc', "{0} ascending", column.name) : localize('nyala.grid.desc', "{0} descending", column.name));

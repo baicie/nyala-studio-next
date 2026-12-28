@@ -13,6 +13,7 @@ import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import type { Page } from 'playwright-core';
 import { checkNetworkObject, checkNetworkParameters } from './smoke-catalog.ts';
+import { checkNetworkAssistant, checkNetworkScript } from './smoke-workbench.ts';
 import {
 	api, cancelRead, check, complete, connectionRow, execute, executeCurrent, expand, expectResult, explain, exportResults,
 	focusEditor, modifier, networkSmoke, pickTreeAction, replaceEditorText,
@@ -119,6 +120,8 @@ async function exercise(page: Page, a: ISmokeConnection, b: ISmokeConnection): P
 		await explain(page, tabB, 'UPDATE public.source_marker SET label = \'changed\';', /read.only/i);
 		await plan.first().waitFor({ state: 'hidden', timeout: 5_000 });
 	});
+	await step('P5 static plan, selected schema and privacy boundary', () => checkNetworkAssistant(page, tabB));
+	await step('P7 sequential script, result tabs and write refusal', () => checkNetworkScript(page, tabB));
 	await step('Keep bigint, numeric, leap day and UTC timestamp exact', async () => {
 		await execute(page, tabB, 'SELECT id, amount, born, seen_at FROM analytics.events;');
 		await expectResult(page, 'id', '9223372036854775807');

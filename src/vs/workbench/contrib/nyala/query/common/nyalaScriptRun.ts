@@ -89,7 +89,7 @@ export class NyalaScriptRun extends Disposable {
 		const steps = this.steps.map(({ status, elapsedMs, message }) => ({ status, elapsedMs, message }));
 		const phase: NyalaResultsPhase = step.status === 'completed' ? 'ready'
 			: step.status === 'pending' || step.status === 'skipped' ? 'completed'
-			: this.cancelling && step.status === 'running' ? 'cancelling' : step.status;
+				: this.cancelling && step.status === 'running' ? 'cancelling' : step.status;
 		return {
 			queryId: this.queryId, connectionName: this.binding.profileName, dialect: this.binding.driver ?? 'sqlite', phase,
 			script: { id: this.id, steps, selected: this.selected, running: this.running },
