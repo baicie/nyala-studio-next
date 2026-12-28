@@ -1,5 +1,11 @@
 # Nyala Studio · 项目进度快照
 
+## 2026-12-28 · P8 受控写入
+
+[1.0.0-rc.3 使用与恢复](RELEASE-1.0.0-rc.3.md) · [六项工作](docs/20-backlog.md#p8-受控写入) · [验收矩阵](docs/15-testing-performance.md#p8-受控写入验收)
+
+从[第七阶段主线](https://github.com/baicie/nyala-studio-next/commit/0c904e70481076fe2b1a621efabfdc64eff4f6a7)接续。Rust 负责所有数据库写入。主进程按会话核对目标、授权和提交，工作台提供独立的手动事务和表格草稿。查询、脚本与 Codex 继续只读。宽表页内共享重复标量，缓存上限不变。实测状态、依赖范围和回滚点按最终主线提交单独归档。
+
 ## 2026-12-28 · P7 数据库工作台
 
 [1.0.0-rc.2 试用与恢复](RELEASE-1.0.0-rc.2.md) · [验收矩阵](docs/15-testing-performance.md#p7-工作台验收) · [工作台范围](docs/20-backlog.md#p7-数据库工作台)

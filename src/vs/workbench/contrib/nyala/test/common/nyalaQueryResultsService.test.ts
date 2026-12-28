@@ -481,6 +481,22 @@ suite('Nyala query results service', () => {
 		assert.strictEqual(executionService.pages.length, 2);
 	});
 
+	test('wide pages share repeated scalars without merging types or modifying the source', async () => {
+		editorService.setActive(input('q_1'));
+		const model = createModel();
+		executionService.fire(execution('q_1', 'rq_1', ['rs_1']));
+		const rows = Array.from({ length: 256 }, () => [
+			{ type: 'int64', text: '1' }, { type: 'string', value: '1' }, { type: 'decimal', text: '1' }, { type: 'null' }
+		] as const);
+		await executionService.pages[0].complete({ ...page('1'), rows });
+		await flush();
+		const cached = model.active.rows;
+		assert.deepStrictEqual(cached, rows);
+		assert.notStrictEqual(rows[0][0], rows[255][0]);
+		assert.strictEqual(cached[0][0], cached[255][0]);
+		assert.strictEqual(cached[0][3], cached[255][3]);
+	});
+
 	test('the read window discards old rows by row count while keeping absolute positions', async () => {
 		editorService.setActive(input('q_1'));
 		const model = createModel();

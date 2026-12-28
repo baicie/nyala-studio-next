@@ -6,6 +6,7 @@
 import { localize } from '../../../../../nls.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
+import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { EditorPaneDescriptor, IEditorPaneRegistry } from '../../../../browser/editor.js';
@@ -14,6 +15,7 @@ import { IEditorService } from '../../../../services/editor/common/editorService
 import { favoriteOf, INyalaObjectLocation, NYALA_OPEN_DATABASE_OBJECT, sameSession } from '../common/nyalaCatalog.js';
 import { INyalaConnectionService } from '../common/nyalaConnectionService.js';
 import { NyalaObjectEditor, NyalaObjectInput } from './nyalaObjectEditor.js';
+import { NyalaObjectEdits } from './nyalaObjectEdits.js';
 
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(
 	EditorPaneDescriptor.create(NyalaObjectEditor, NyalaObjectEditor.ID, localize('nyala.object.editor', "Database Object")),
@@ -32,9 +34,10 @@ CommandsRegistry.registerCommand(NYALA_OPEN_DATABASE_OBJECT, async (accessor, lo
 		return;
 	}
 	// Reuse the actual handle, never a caller-provided target. The editor cannot reconnect.
-	const target: INyalaObjectLocation = { handle: row.handle, name: object.name, kind: object.kind, schema: object.schema };
+	const target: INyalaObjectLocation = { handle: row.handle, name: object.name, kind: location.kind, schema: object.schema };
 	const existing = editors.editors.find((input): input is NyalaObjectInput => input instanceof NyalaObjectInput && input.refersTo(target));
-	const input = existing ?? new NyalaObjectInput(target, row.profile.displayName);
+	const input = existing ?? new NyalaObjectInput(target, row.profile.displayName,
+		target.kind === 'table' ? accessor.get(IInstantiationService).createInstance(NyalaObjectEdits) : undefined);
 	try {
 		const pane = await editors.openEditor(input, { pinned: true, revealIfOpened: true });
 		if (location.column !== undefined && pane instanceof NyalaObjectEditor && pane.input === input) {

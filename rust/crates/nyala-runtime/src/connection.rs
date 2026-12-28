@@ -170,7 +170,7 @@ impl Sessions {
 		}
 
 		let mut database = Database::open(target.path, target.read_only)?;
-		if self.transactions_enabled && target.read_only {
+		if target.read_only {
 			database.enable_transactions()?;
 		}
 		self.register(DRIVER, target.read_only, false, |session, events| {
@@ -379,10 +379,13 @@ impl Sessions {
 				"wait for the current execution before changing the transaction",
 			));
 		}
-		session.transaction.reserve(action, params, request, id)?;
-		if let Err(error) = session.worker.transaction(request, action) {
-			session.transaction.worker_gone();
-			return Err(error.for_session(id));
+		let statements = session.transaction.reserve(action, params, request, id)?;
+		if let Err(error) = session.worker.transaction(request, action, statements) {
+			let status = session
+				.transaction
+				.worker_gone()
+				.map_or(error, |(_, status)| status);
+			return Err(status.for_session(id));
 		}
 		Ok(id.to_owned())
 	}
@@ -391,7 +394,7 @@ impl Sessions {
 		&mut self,
 		session: &str,
 		request: &str,
-		result: Result<(), RpcError>,
+		result: Result<u64, RpcError>,
 	) -> Result<Value, RpcError> {
 		let index = self
 			.session_index(session)
@@ -625,7 +628,7 @@ impl Sessions {
 	pub(crate) fn export(&self, params: &Map<String, Value>) -> Result<Value, RpcError> {
 		let session = self.open_session(params)?;
 		session.require_tools()?;
-		session.transaction.available()?;
+		session.transaction.check_reader()?;
 		session.executions.export(params)
 	}
 
@@ -843,6 +846,9 @@ impl<'a> Target<'a> {
 			.get("readOnly")
 			.and_then(Value::as_bool)
 			.ok_or_else(|| invalid("readOnly must be a boolean"))?;
+		if !read_only {
+			return Err(crate::write::denied());
+		}
 		Ok(Target { path, read_only })
 	}
 }
@@ -1157,19 +1163,18 @@ mod tests {
 		let mut sessions = registry();
 
 		let first = sessions.open(&target(&path, true)).unwrap();
-		let mut with_profile = target(&path, false);
+		let mut with_profile = target(&path, true);
 		with_profile.insert("profileId".into(), json!("local-demo"));
 		let second = sessions.open(&with_profile).unwrap();
 		assert_eq!(first["sessionGeneration"], 1);
 		assert_eq!(second["sessionGeneration"], 2);
 		assert_ne!(first["sessionId"], second["sessionId"]);
-		// Only readOnly follows the request; the rest is what this build serves (N-105, N-108).
-		for (session, read_only) in [(&first, true), (&second, false)] {
+		for session in [&first, &second] {
 			assert_eq!(
 				session["capabilities"],
 				json!({
 					"driver": "sqlite",
-					"readOnly": read_only,
+					"readOnly": true,
 					"cancel": "cooperative",
 					"supportsTransactions": false,
 					"supportsMetadata": true,

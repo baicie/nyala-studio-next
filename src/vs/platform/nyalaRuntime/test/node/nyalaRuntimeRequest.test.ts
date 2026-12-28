@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { cancelParams, connectionParams, connectionTarget, describeParams, executeParams, executionRef, exportParams, fetchPageParams, listObjectsParams, MAX_SQL_BYTES, NyalaRequestError, resultRef, sessionRef, transactionParams } from '../../common/nyalaRuntimeRequest.js';
+import { cancelParams, connectionParams, connectionTarget, describeParams, executeParams, executionRef, exportParams, fetchPageParams, listObjectsParams, MAX_SQL_BYTES, NyalaRequestError, resultRef, sessionRef, transactionParams, writeApplyParams, writeBeginParams, writeSavepointParams } from '../../common/nyalaRuntimeRequest.js';
 
 suite('Nyala runtime bridge parameters', () => {
 
@@ -59,8 +59,9 @@ suite('Nyala runtime bridge parameters', () => {
 	});
 
 	test('a connection target forwards only the fields the v1 methods declare', () => {
-		const target = connectionTarget({ driver: 'sqlite', path: '/tmp/db.sqlite', readOnly: false, profileId: 'p_1', sessionId: 's_1' });
-		assert.deepStrictEqual(target, { driver: 'sqlite', path: '/tmp/db.sqlite', readOnly: false });
+		const target = connectionTarget({ driver: 'sqlite', path: '/tmp/db.sqlite', readOnly: true, profileId: 'p_1', sessionId: 's_1' });
+		assert.deepStrictEqual(target, { driver: 'sqlite', path: '/tmp/db.sqlite', readOnly: true });
+		assert.throws(() => connectionTarget({ ...target, readOnly: false }), NyalaRequestError);
 	});
 
 	test('session references require a contract id and a positive generation', () => {
@@ -133,6 +134,37 @@ suite('Nyala runtime bridge parameters', () => {
 		assert.throws(() => transactionParams(begin, 'finish'), NyalaRequestError);
 		for (const change of [{ ownerId: undefined }, { sessionGeneration: 0 }, { transactionId: 'bad' }, { sql: 'COMMIT' }, { readOnly: false }]) {
 			assert.throws(() => transactionParams({ ...finish, ...change }, 'finish'), NyalaRequestError);
+		}
+	});
+
+	test('write controls reject production, ambiguous confirmation and caller-defined savepoint names', () => {
+		const owner = { sessionId: 's_1', sessionGeneration: 1, ownerId: 'tab_1' };
+		const tx = { ...owner, transactionId: 'tx_1' };
+		const begin = { ...owner, environment: 'test', confirmed: true };
+		assert.deepStrictEqual(writeBeginParams(begin), begin);
+		for (const change of [{ confirmed: false }, { confirmed: 'true' }, { confirmed: undefined }, { environment: 'production' }, { target: 'test' }, { transactionId: 'tx_1' }]) {
+			assert.throws(() => writeBeginParams({ ...begin, ...change }), NyalaRequestError);
+		}
+		assert.deepStrictEqual(transactionParams({ ...tx, confirmed: true }, 'commit'), { ...tx, confirmed: true });
+		assert.throws(() => transactionParams({ ...tx, confirmed: false }, 'commit'), NyalaRequestError);
+		assert.throws(() => transactionParams({ ...tx, confirmed: true }, 'finish'), NyalaRequestError);
+		assert.throws(() => writeSavepointParams({ ...tx, action: 'commit' }), NyalaRequestError);
+		assert.throws(() => writeSavepointParams({ ...tx, action: 'create', name: 's_1' }), NyalaRequestError);
+	});
+
+	test('write batches bound UTF-8 SQL, bindings and statement count without exposing values', () => {
+		const tx = { sessionId: 's_1', sessionGeneration: 1, ownerId: 'tab_1', transactionId: 'tx_1' };
+		const apply = (statements: object[]) => writeApplyParams({ ...tx, statements });
+		const statement = { sql: 'DELETE FROM t WHERE x = ?', bindings: [{ type: 'text', value: 'private' }], expectOne: true };
+		const many = Array(100).fill(statement);
+		assert.deepStrictEqual(apply(many), { ...tx, statements: many });
+		for (const statements of [
+			[], [...many, statement], [{ sql: ' ' }], [{ sql: '界'.repeat(5462) }],
+			Array(64).fill({ ...statement, sql: 'x'.repeat(16384) }), [{ ...statement, expectOne: 1 }],
+			[{ ...statement, bindings: [] }], [{ ...statement, commit: true }],
+			[{ ...statement, bindings: [{ type: 'null', value: 'private' }] }], [{ ...statement, sql: 'private\0' }]
+		]) {
+			assert.throws(() => apply(statements), error => error instanceof NyalaRequestError && !error.message.includes('private'));
 		}
 	});
 

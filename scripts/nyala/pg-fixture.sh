@@ -118,6 +118,9 @@ CREATE TABLE hidden.redacted(id integer);
 CREATE TABLE public.restricted_marker(id integer);
 GRANT USAGE ON SCHEMA public, analytics TO $role;
 GRANT SELECT ON public.source_marker, public.marker_view, public.completion_probe, analytics.events, analytics.event_view TO $role;
+CREATE TABLE public.write_probe(id INTEGER PRIMARY KEY, name TEXT, note TEXT NULL);
+INSERT INTO public.write_probe VALUES (1, 'before', NULL);
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.write_probe TO $role;
 SQL
 	verified=$(run_sql "$role" "$db" <<SQL
 SELECT count(*) FROM public.marker_view CROSS JOIN analytics.event_view CROSS JOIN public.completion_probe

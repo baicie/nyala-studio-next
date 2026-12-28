@@ -8,7 +8,7 @@
 // schemas before it becomes a runtime request, and results the renderer receives are checked
 // against the same generated contract. Nothing here reads a database or a file.
 
-import { INyalaConnectionTestParams, INyalaConnectionTestParamsMysql, INyalaConnectionTestParamsPostgresql, INyalaConnectionTestParamsSqlite, INyalaQueryExecuteParams, INyalaResultExportParams, INyalaTransactionBeginParams, INyalaTransactionCommitParams } from './nyalaRuntimeContract.generated.js';
+import { INyalaConnectionTestParams, INyalaConnectionTestParamsMysql, INyalaConnectionTestParamsPostgresql, INyalaConnectionTestParamsSqlite, INyalaQueryExecuteParams, INyalaResultExportParams, INyalaTransactionBeginParams, INyalaTransactionCommitParams, INyalaWriteApplyParams, INyalaWriteBeginParams, INyalaWriteSavepointParams } from './nyalaRuntimeContract.generated.js';
 import { INyalaRuntimeErrorObject, isNyalaRequestId } from './nyalaRuntimeProtocol.js';
 
 /** A request the runtime would refuse, raised before it is sent. */
@@ -124,8 +124,8 @@ export function connectionTarget(params: unknown): INyalaConnectionTarget {
 	if (!isAbsolutePath(path)) {
 		fail('path must be absolute');
 	}
-	if (typeof params.readOnly !== 'boolean') {
-		fail('readOnly must be a boolean');
+	if (params.readOnly !== true) {
+		fail('Database connections must be read-only');
 	}
 	// Only the fields the v1 schema of these methods declares are forwarded; anything else the
 	// renderer sent is dropped rather than reaching the runtime.
@@ -242,12 +242,81 @@ function transactionRef(params: Record<string, unknown>): INyalaTransactionCommi
 	return { ...transactionOwner(params), transactionId: params.transactionId };
 }
 
-/** Commit and rollback have identical ownership requirements. Never accept SQL or control options. */
-export function transactionParams(params: unknown, action: 'begin' | 'finish'): INyalaTransactionBeginParams | INyalaTransactionCommitParams {
-	if (!isRecord(params) || Object.keys(params).some(key => !['sessionId', 'sessionGeneration', 'ownerId'].includes(key) && !(action === 'finish' && key === 'transactionId'))) {
+/** Control messages have a closed schema. Only a commit can carry an extra confirmation. */
+export function transactionParams(params: unknown, action: 'begin'): INyalaTransactionBeginParams;
+export function transactionParams(params: unknown, action: 'commit' | 'finish'): INyalaTransactionCommitParams;
+export function transactionParams(params: unknown, action: 'begin' | 'commit' | 'finish'): INyalaTransactionBeginParams | INyalaTransactionCommitParams {
+	if (!isRecord(params)) {
 		fail('invalid transaction parameters');
 	}
-	return action === 'begin' ? transactionOwner(params) : transactionRef(params);
+	const { confirmed, ...reference } = params;
+	if (Object.hasOwn(params, 'confirmed') && (action !== 'commit' || confirmed !== true)) {
+		fail('invalid commit confirmation');
+	}
+	if (Object.keys(reference).some(key => !['sessionId', 'sessionGeneration', 'ownerId'].includes(key) && !(action !== 'begin' && key === 'transactionId'))) {
+		fail('invalid transaction parameters');
+	}
+	if (action === 'begin') {
+		return transactionOwner(reference);
+	}
+	const ref = transactionRef(reference);
+	return confirmed === true ? { ...ref, confirmed } : ref;
+}
+
+export function writeBeginParams(params: unknown): INyalaWriteBeginParams {
+	if (!isRecord(params)) {
+		fail('invalid write request');
+	}
+	const { environment, confirmed, ...owner } = params;
+	if ((environment !== 'development' && environment !== 'test') || confirmed !== true) {
+		fail('a confirmed non-production environment is required');
+	}
+	return { ...transactionParams(owner, 'begin'), environment, confirmed };
+}
+
+export function writeSavepointParams(params: unknown): INyalaWriteSavepointParams {
+	if (!isRecord(params)) {
+		fail('invalid savepoint request');
+	}
+	const { action, ...reference } = params;
+	if (action !== 'create' && action !== 'rollback' && action !== 'release') {
+		fail('invalid savepoint action');
+	}
+	return { ...transactionParams(reference, 'finish'), action };
+}
+
+/** Bound the whole batch before framing. SQL parsing and row limits are enforced by Rust. */
+export function writeApplyParams(params: unknown): INyalaWriteApplyParams {
+	if (!isRecord(params)) {
+		fail('invalid write request');
+	}
+	const { statements, ...reference } = params;
+	const transaction = transactionParams(reference, 'finish');
+	if (!Array.isArray(statements) || statements.length < 1 || statements.length > 100) {
+		fail('expected 1 to 100 write statements');
+	}
+	const encoder = new TextEncoder();
+	let bytes = 0;
+	const batch = Array.from(statements, (entry: unknown) => {
+		if (!isRecord(entry) || Object.keys(entry).some(key => !['sql', 'bindings', 'expectOne'].includes(key))) {
+			fail('invalid write statement');
+		}
+		const { sql, expectOne } = entry;
+		if (typeof sql !== 'string' || sql.length > 16384 || !sql.trim() || /[\0\p{Cs}]/u.test(sql)) {
+			fail('invalid write SQL');
+		}
+		const length = encoder.encode(sql).length;
+		if (length > 16384 || (Object.hasOwn(entry, 'expectOne') && typeof expectOne !== 'boolean')) {
+			fail('invalid statement length or row expectation');
+		}
+		bytes += length;
+		const bindings = Object.hasOwn(entry, 'bindings') ? bindingList(entry.bindings, size => bytes += size) : undefined;
+		if (bytes > MAX_SQL_BYTES) {
+			fail('write batch exceeds 1 MiB');
+		}
+		return { sql, ...(bindings ? { bindings } : {}), ...(typeof expectOne === 'boolean' ? { expectOne } : {}) };
+	});
+	return { ...transaction, statements: batch };
 }
 
 /** The declared v1 modes of `query.execute`; `statement` and `selection` run one statement each. */
@@ -257,6 +326,29 @@ export type INyalaExecuteRequest = Omit<INyalaQueryExecuteParams, 'cancelTokenId
 
 /** Largest SQL text the bridge forwards: the frame limit is 8 MiB, this leaves room for the envelope. */
 export const MAX_SQL_BYTES = 1024 * 1024;
+
+function bindingList(values: unknown, countBytes?: (size: number) => void): NonNullable<INyalaExecuteRequest['bindings']> {
+	if (!Array.isArray(values) || values.length < 1 || values.length > 64) {
+		fail('invalid parameter list');
+	}
+	const encoder = new TextEncoder();
+	return Array.from(values, (entry: unknown) => {
+		if (!isRecord(entry) || Object.keys(entry).length !== 2 || !Object.hasOwn(entry, 'type') || !Object.hasOwn(entry, 'value')) {
+			fail('invalid binding');
+		}
+		const { type, value } = entry;
+		if ((type !== 'text' && type !== 'integer' && type !== 'real' && type !== 'boolean' && type !== 'null')
+			|| typeof value !== 'string' || value.length > 4096 || /[\0\p{Cs}]/u.test(value) || (type === 'null' && value !== '')) {
+			fail('invalid binding type or size');
+		}
+		const size = encoder.encode(value).length;
+		if (size > 4096) {
+			fail('invalid binding type or size');
+		}
+		countBytes?.(size);
+		return { type, value };
+	});
+}
 
 /** Never drop a partial transaction reference and accidentally dispatch a standalone query. */
 export function executeParams(params: unknown): INyalaExecuteRequest {
@@ -278,24 +370,10 @@ export function executeParams(params: unknown): INyalaExecuteRequest {
 	if (params.mode !== 'statement' && params.mode !== 'selection' && params.mode !== 'script' && params.mode !== 'explain') {
 		fail('mode must be statement, selection, script or explain');
 	}
-	let bindings: INyalaExecuteRequest['bindings'];
-	if (params.bindings !== undefined) {
-		if ((params.mode !== 'statement' && params.mode !== 'selection') || !Array.isArray(params.bindings) || params.bindings.length < 1 || params.bindings.length > 64) {
-			fail('invalid parameter list');
-		}
-		const encoder = new TextEncoder();
-		bindings = Array.from(params.bindings, (entry: unknown) => {
-			if (!isRecord(entry) || Object.keys(entry).length !== 2 || !Object.hasOwn(entry, 'type') || !Object.hasOwn(entry, 'value')) {
-				fail('invalid binding');
-			}
-			const { type, value } = entry;
-			if ((type !== 'text' && type !== 'integer' && type !== 'real' && type !== 'boolean' && type !== 'null')
-				|| typeof value !== 'string' || value.length > 4096 || value.includes('\0') || encoder.encode(value).length > 4096 || (type === 'null' && value !== '')) {
-				fail('invalid binding type or size');
-			}
-			return { type, value };
-		});
+	if (params.bindings !== undefined && params.mode !== 'statement' && params.mode !== 'selection') {
+		fail('invalid parameter list');
 	}
+	const bindings = params.bindings === undefined ? undefined : bindingList(params.bindings);
 	return {
 		...session,
 		sql,

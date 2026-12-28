@@ -27,6 +27,9 @@ export const NYALA_RPC_REQUEST_METHODS = [
 	'transaction.begin',
 	'transaction.commit',
 	'transaction.rollback',
+	'write.begin',
+	'write.apply',
+	'write.savepoint',
 ] as const;
 
 export const NYALA_RPC_NOTIFICATION_METHODS = [
@@ -47,6 +50,11 @@ export type NyalaCell =
 	| { readonly type: 'timestampTz'; readonly iso: string }
 	| { readonly type: 'date'; readonly iso: string }
 	| { readonly type: 'bytes'; readonly encoding: 'base64'; readonly data: string };
+
+export interface INyalaQueryExecuteParamsBindingsItem {
+	readonly type: 'text' | 'integer' | 'real' | 'boolean' | 'null';
+	readonly value: string;
+}
 
 export interface INyalaRuntimeErrorObject {
 	readonly code: number;
@@ -103,7 +111,7 @@ export type INyalaConnectionTestParams = INyalaConnectionTestParamsSqlite | INya
 export interface INyalaConnectionTestParamsSqlite {
 	readonly driver: 'sqlite';
 	readonly path: string;
-	readonly readOnly: boolean;
+	readonly readOnly: true;
 }
 
 export interface INyalaConnectionTestParamsPostgresql {
@@ -139,7 +147,7 @@ export type INyalaConnectionOpenParams = INyalaConnectionOpenParamsSqlite | INya
 export interface INyalaConnectionOpenParamsSqlite {
 	readonly driver: 'sqlite';
 	readonly path: string;
-	readonly readOnly: boolean;
+	readonly readOnly: true;
 	readonly profileId?: string;
 }
 
@@ -175,7 +183,7 @@ export interface INyalaConnectionOpenResult {
 
 export interface INyalaConnectionOpenResultCapabilities {
 	readonly driver: 'sqlite' | 'postgresql' | 'mysql';
-	readonly readOnly: boolean;
+	readonly readOnly: true;
 	readonly cancel: 'none' | 'cooperative';
 	readonly supportsTransactions: boolean;
 	readonly supportsMetadata: boolean;
@@ -289,11 +297,6 @@ export interface INyalaQueryExecuteParams {
 	readonly transactionId?: NyalaId;
 }
 
-export interface INyalaQueryExecuteParamsBindingsItem {
-	readonly type: 'text' | 'integer' | 'real' | 'boolean' | 'null';
-	readonly value: string;
-}
-
 export interface INyalaQueryExecuteResult {
 	readonly executionId: NyalaId;
 	readonly state: 'queued' | 'running' | 'streaming' | 'completed' | 'failed' | 'cancel_requested' | 'cancelled' | 'unknown';
@@ -383,6 +386,7 @@ export interface INyalaTransactionCommitParams {
 	readonly sessionGeneration: number;
 	readonly ownerId: NyalaId;
 	readonly transactionId: NyalaId;
+	readonly confirmed?: true;
 }
 
 export interface INyalaTransactionCommitResult {
@@ -400,6 +404,52 @@ export interface INyalaTransactionRollbackParams {
 export interface INyalaTransactionRollbackResult {
 	readonly transactionId: NyalaId;
 	readonly state: 'rolledBack';
+}
+
+export interface INyalaWriteBeginParams {
+	readonly sessionId: NyalaId;
+	readonly sessionGeneration: number;
+	readonly ownerId: NyalaId;
+	readonly environment: 'development' | 'test';
+	readonly confirmed: true;
+}
+
+export interface INyalaWriteBeginResult {
+	readonly transactionId: NyalaId;
+	readonly state: 'active';
+}
+
+export interface INyalaWriteApplyParams {
+	readonly sessionId: NyalaId;
+	readonly sessionGeneration: number;
+	readonly ownerId: NyalaId;
+	readonly transactionId: NyalaId;
+	readonly statements: readonly INyalaWriteApplyParamsStatementsItem[];
+}
+
+export interface INyalaWriteApplyParamsStatementsItem {
+	readonly sql: string;
+	readonly bindings?: readonly INyalaQueryExecuteParamsBindingsItem[];
+	readonly expectOne?: boolean;
+}
+
+export interface INyalaWriteApplyResult {
+	readonly transactionId: NyalaId;
+	readonly affectedRows: number;
+	readonly statementCount: number;
+}
+
+export interface INyalaWriteSavepointParams {
+	readonly sessionId: NyalaId;
+	readonly sessionGeneration: number;
+	readonly ownerId: NyalaId;
+	readonly transactionId: NyalaId;
+	readonly action: 'create' | 'rollback' | 'release';
+}
+
+export interface INyalaWriteSavepointResult {
+	readonly transactionId: NyalaId;
+	readonly active: boolean;
 }
 
 export interface INyalaQueryStateChangedParams {
@@ -436,6 +486,9 @@ export interface INyalaRuntimeRequestParams {
 	readonly 'transaction.begin': INyalaTransactionBeginParams;
 	readonly 'transaction.commit': INyalaTransactionCommitParams;
 	readonly 'transaction.rollback': INyalaTransactionRollbackParams;
+	readonly 'write.begin': INyalaWriteBeginParams;
+	readonly 'write.apply': INyalaWriteApplyParams;
+	readonly 'write.savepoint': INyalaWriteSavepointParams;
 }
 
 /** Every request method of the v1 catalog, keyed by its name. */
@@ -457,6 +510,9 @@ export interface INyalaRuntimeRequestResults {
 	readonly 'transaction.begin': INyalaTransactionBeginResult;
 	readonly 'transaction.commit': INyalaTransactionCommitResult;
 	readonly 'transaction.rollback': INyalaTransactionRollbackResult;
+	readonly 'write.begin': INyalaWriteBeginResult;
+	readonly 'write.apply': INyalaWriteApplyResult;
+	readonly 'write.savepoint': INyalaWriteSavepointResult;
 }
 
 export type NyalaRequestMethod = keyof INyalaRuntimeRequestParams;
@@ -489,4 +545,5 @@ export const NYALA_ERROR_KINDS = {
 	RUNTIME_LOST: { kind: 'RUNTIME_LOST', code: -32012, retryable: true },
 	UNKNOWN_COMMIT_STATUS: { kind: 'UNKNOWN_COMMIT_STATUS', code: -32013, retryable: false },
 	RESOURCE_LIMIT: { kind: 'RESOURCE_LIMIT', code: -32014, retryable: false },
+	WRITE_CONFLICT: { kind: 'WRITE_CONFLICT', code: -32015, retryable: false },
 } as const satisfies Record<string, NyalaErrorKindSpec>;

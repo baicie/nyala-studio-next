@@ -5,19 +5,30 @@
 
 import { Emitter } from '../../../../../base/common/event.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
+import { hasKey } from '../../../../../base/common/types.js';
 import { localize } from '../../../../../nls.js';
-import { INyalaTransactionBeginResult, INyalaTransactionCommitResult, INyalaTransactionRollbackResult } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeContract.generated.js';
+import { INyalaTransactionBeginResult, INyalaTransactionCommitResult, INyalaTransactionRollbackResult, INyalaWriteApplyParams, INyalaWriteApplyResult, INyalaWriteBeginParams, INyalaWriteSavepointParams, INyalaWriteSavepointResult } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeContract.generated.js';
 import { INyalaRuntimeCallResult, NyalaRuntimeCommand } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeIpc.js';
 import { INyalaConnectionHandle, INyalaConnectionService, INyalaRuntimeBridge } from '../../connections/common/nyalaConnectionService.js';
 import type { INyalaQueryBinding, NyalaQueryContext } from './nyalaQueryContext.js';
 import { holdsMutex, INyalaExecutionRecord, isTerminalState } from './nyalaQueryExecution.js';
 
+export type NyalaWriteEnvironment = INyalaWriteBeginParams['environment'];
+type Change = Pick<INyalaWriteApplyParams, 'statements'> | { readonly savepoint: INyalaWriteSavepointParams['action'] };
+
+interface IWriteState {
+	readonly environment: NyalaWriteEnvironment;
+	readonly affectedRows: number;
+	readonly savepointRows?: number;
+}
+
 export interface INyalaTransaction {
+	readonly write?: IWriteState;
 	readonly binding: INyalaQueryBinding;
 	readonly ownerId: string;
 	readonly queryId: string;
 	readonly tabName: string;
-	readonly state: 'beginning' | 'active' | 'rollback-only' | 'committing' | 'rolling-back';
+	readonly state: 'beginning' | 'active' | 'writing' | 'rollback-only' | 'committing' | 'rolling-back';
 	readonly transactionId?: string;
 }
 
@@ -26,7 +37,7 @@ export interface INyalaTransactionIssue {
 	readonly message: string;
 }
 
-type TransactionResult = INyalaTransactionBeginResult | INyalaTransactionCommitResult | INyalaTransactionRollbackResult;
+type TransactionResult = INyalaTransactionBeginResult | INyalaTransactionCommitResult | INyalaTransactionRollbackResult | INyalaWriteApplyResult | INyalaWriteSavepointResult;
 
 function sameSession(a: INyalaConnectionHandle, b: INyalaConnectionHandle): boolean {
 	return a.profileId === b.profileId && a.sessionId === b.sessionId && a.sessionGeneration === b.sessionGeneration && a.runtimeGeneration === b.runtimeGeneration;
@@ -149,7 +160,18 @@ export class NyalaTransactions extends Disposable {
 		this.notices.fire(message);
 	}
 
-	run(context: NyalaQueryContext, action: 'begin' | 'commit' | 'rollback', tabName: string, executions: readonly INyalaExecutionRecord[]): Promise<string | undefined> {
+	/** Profile labels may change while a session stays connected. Always allow rollback. */
+	private writeRestriction(binding: INyalaQueryBinding): string | undefined {
+		const profile = this.connections.connections.find(row => row.handle && sameSession(binding, row.handle))?.profile;
+		// The main process and driver independently check the actual connection target.
+		if (!this.connections.runtimeState.supportsWrites || !profile || [binding.profileName, profile.displayName, profile.group ?? '']
+			.some(name => /prod|\u751f\u4ea7|[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/iu.test(name.normalize('NFKC')))) {
+			return localize('nyala.write.protected', "Writes are unavailable on this connection. Production profiles are protected.");
+		}
+		return undefined;
+	}
+
+	run(context: NyalaQueryContext, action: 'begin' | 'commit' | 'rollback', tabName: string, executions: readonly INyalaExecutionRecord[], environment?: NyalaWriteEnvironment): Promise<string | undefined> {
 		const binding = context.binding;
 		const runtime = this.connections.runtimeState;
 		if (this.stopping || !binding || !this.current(binding) || this.contexts.get(context.queryId) !== context || !runtime.supportsTransactions || !context.readOnly) {
@@ -162,8 +184,15 @@ export class NyalaTransactions extends Disposable {
 		if (executions.some(record => sameSession(binding, record.snapshot) && holdsMutex(record))) {
 			return Promise.resolve(localize('nyala.tx.running', "Wait for the running query on this connection to finish."));
 		}
+		if (environment || (action === 'commit' && tx?.write)) {
+			const restriction = this.writeRestriction(binding);
+			if (restriction) {
+				return Promise.resolve(restriction);
+			}
+		}
 		if (!tx && action === 'begin') {
-			return this.send({ binding, queryId: context.queryId, ownerId: context.ownerId, tabName, state: 'beginning' });
+			const write = environment ? { environment, affectedRows: 0 } : undefined;
+			return this.send({ binding, write, queryId: context.queryId, ownerId: context.ownerId, tabName, state: 'beginning' });
 		}
 		if (!tx || this.owner(tx) !== context || !tx.transactionId || (tx.state !== 'active' && !(tx.state === 'rollback-only' && action === 'rollback'))) {
 			return Promise.resolve(localize('nyala.tx.unavailable', "This transaction action is unavailable. Check the transaction status in the query tab."));
@@ -171,26 +200,48 @@ export class NyalaTransactions extends Disposable {
 		return this.send({ ...tx, state: action === 'commit' ? 'committing' : 'rolling-back' });
 	}
 
-	private send(tx: INyalaTransaction): Promise<string | undefined> {
+	change(context: NyalaQueryContext, change: Change): Promise<string | undefined> {
+		const tx = context.transaction;
+		if (this.stopping || !tx?.write || !tx.transactionId || tx.state !== 'active' || this.owner(tx) !== context
+			|| this.get(tx.binding) !== tx || !this.current(tx.binding) || !this.connections.runtimeState.supportsWrites) {
+			return Promise.resolve(localize('nyala.write.required', "Use Nyala: Begin Write Transaction in a connected query tab first."));
+		}
+		const restriction = this.writeRestriction(tx.binding);
+		if (restriction) {
+			return Promise.resolve(restriction);
+		}
+		if (hasKey(change, { savepoint: true }) && (change.savepoint === 'create') !== (tx.write.savepointRows === undefined)) {
+			return Promise.resolve(localize('nyala.write.savepointInvalid', "Create one savepoint at a time. Release it before creating another."));
+		}
+		return this.send({ ...tx, state: 'writing' }, change);
+	}
+
+	private send(tx: INyalaTransaction, change?: Change): Promise<string | undefined> {
 		this.publish(tx, tx);
 		if (tx.state === 'beginning') {
 			this.reservations.fire();
 		}
-		const operation = this.request(tx);
+		const operation = this.request(tx, change);
 		this.pending.add(operation);
 		return operation.finally(() => this.pending.delete(operation));
 	}
 
-	private async request(tx: INyalaTransaction): Promise<string | undefined> {
+	private async request(tx: INyalaTransaction, change?: Change): Promise<string | undefined> {
 		const { sessionId, sessionGeneration, runtimeGeneration } = tx.binding;
 		const begin = tx.state === 'beginning';
 		const commit = tx.state === 'committing';
-		const command = begin ? NyalaRuntimeCommand.TransactionBegin : commit ? NyalaRuntimeCommand.TransactionCommit : NyalaRuntimeCommand.TransactionRollback;
+		const command = change
+			? hasKey(change, { statements: true }) ? NyalaRuntimeCommand.WriteApply : NyalaRuntimeCommand.WriteSavepoint
+			: begin ? tx.write ? NyalaRuntimeCommand.WriteBegin : NyalaRuntimeCommand.TransactionBegin
+				: commit ? NyalaRuntimeCommand.TransactionCommit : NyalaRuntimeCommand.TransactionRollback;
 		let answer: INyalaRuntimeCallResult<TransactionResult>;
 		try {
 			answer = await this.bridge.call<TransactionResult>(command, {
 				runtimeGeneration, sessionId, sessionGeneration, ownerId: tx.ownerId,
 				...(begin ? {} : { transactionId: tx.transactionId }),
+				...(begin && tx.write ? { environment: tx.write.environment } : {}),
+				...(tx.write && (begin || commit) ? { confirmed: true } : {}),
+				...(change && (hasKey(change, { statements: true }) ? { statements: change.statements } : { action: change.savepoint })),
 			});
 		} catch {
 			this.lose(tx);
@@ -205,11 +256,31 @@ export class NyalaTransactions extends Disposable {
 		}
 		if (!answer.ok) {
 			const kind = answer.error.data.kind;
+			if (tx.write && (begin || commit) && answer.sent === false && kind === 'PERMISSION_DENIED') {
+				if (commit && (this.stopping || !this.owner(tx))) {
+					return this.send({ ...tx, state: 'rolling-back' });
+				}
+				this.publish(tx, begin ? undefined : { ...tx, state: 'active' });
+				return localize('nyala.write.denied', "Write permission was denied or cancelled. No changes were committed.");
+			}
+			if (change && answer.answered && (!this.owner(tx) || this.stopping)) {
+				return this.send({ ...tx, state: 'rolling-back' });
+			}
+			if (tx.write && tx.state === 'rolling-back') {
+				// A failed rollback must never trigger a second attempt during owner disposal.
+				this.lose(tx);
+				return;
+			}
 			if ((answer.sent !== false && !answer.answered) || ['UNKNOWN_COMMIT_STATUS', 'NETWORK_UNREACHABLE', 'RUNTIME_LOST', 'INVALID_SESSION', 'INTERNAL'].includes(kind) || (!begin && (!this.owner(tx) || this.stopping))) {
 				this.lose(tx);
 				return;
 			}
 			this.publish(tx, begin ? undefined : { ...tx, state: 'rollback-only' });
+			if (change) {
+				return kind === 'WRITE_CONFLICT'
+					? localize('nyala.write.conflict', "The original row no longer matches. Reload the data before editing again.")
+					: localize('nyala.write.failed', "Write failed ({0}). Check the statement and the transaction status.", kind);
+			}
 			if (begin && tx.binding.driver === 'sqlite' && kind === 'INVALID_PARAMS' && answer.error.data.safeDetail?.includes('cursor')) {
 				return localize('nyala.tx.cursor', "Finish reading the SQLite result or use Stop Reading before beginning a transaction.");
 			}
@@ -218,7 +289,18 @@ export class NyalaTransactions extends Disposable {
 				: localize('nyala.tx.finishFailed', "The transaction could not finish ({0}). Use Nyala: Rollback Transaction.", kind);
 		}
 		const result = answer.result;
-		if (!result.transactionId || result.state !== (begin ? 'active' : commit ? 'committed' : 'rolledBack') || (!begin && result.transactionId !== tx.transactionId)) {
+		if (change && tx.write) {
+			const next = this.afterChange(tx.write, change, result);
+			if (!next || result.transactionId !== tx.transactionId) {
+				this.lose(tx);
+			} else if (!this.owner(tx) || this.stopping) {
+				return this.send({ ...tx, state: 'rolling-back' });
+			} else {
+				this.publish(tx, { ...tx, write: next, state: 'active' });
+			}
+			return;
+		}
+		if (!hasKey(result, { state: true }) || !result.transactionId || result.state !== (begin ? 'active' : commit ? 'committed' : 'rolledBack') || (!begin && result.transactionId !== tx.transactionId)) {
 			this.lose(tx);
 			return;
 		}
@@ -232,6 +314,22 @@ export class NyalaTransactions extends Disposable {
 			this.publish(tx, undefined);
 		}
 		return;
+	}
+
+	private afterChange(write: IWriteState, change: Change, result: TransactionResult): IWriteState | undefined {
+		if (hasKey(change, { statements: true })) {
+			if (!hasKey(result, { affectedRows: true }) || !Number.isSafeInteger(result.affectedRows) || result.affectedRows < 0
+				|| result.affectedRows > 10000 || result.statementCount !== change.statements.length) {
+				return undefined;
+			}
+			return { ...write, affectedRows: write.affectedRows + result.affectedRows };
+		}
+		if (!hasKey(result, { active: true }) || result.active !== (change.savepoint !== 'release')) {
+			return undefined;
+		}
+		return change.savepoint === 'rollback'
+			? { ...write, affectedRows: write.savepointRows! }
+			: { ...write, savepointRows: result.active ? write.affectedRows : undefined };
 	}
 
 	/** A failed statement can leave a driver transaction aborted. Only rollback is safe. */

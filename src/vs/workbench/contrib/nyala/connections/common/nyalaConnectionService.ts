@@ -920,7 +920,7 @@ export const PROFILE_ID_PATTERN = /^p_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 
 /** Preserve the original flat SQLite record so that old profiles keep their IDs. */
 export type INyalaStoredProfile = Pick<INyalaConnectionProfile, 'profileId' | 'displayName'> & INyalaProfilePreferences &
-	(INyalaNetworkTarget | { readonly path: string; readonly readOnly: boolean });
+	(INyalaNetworkTarget | { readonly path: string; readonly readOnly: true });
 
 function storedProfile(profileId: string, displayName: string, target: INyalaConnectionTarget, preferences: INyalaProfilePreferences): INyalaStoredProfile {
 	const identity = { profileId, displayName, ...profilePreferences(preferences) };

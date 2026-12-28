@@ -159,7 +159,7 @@ fn fixture_file(name: &str) -> String {
 	std::fs::read_to_string(dir.join(name)).unwrap()
 }
 
-fn fixture_params() -> Value {
+pub(crate) fn fixture_params() -> Value {
 	let mut params = target();
 	params["port"] = json!(fixture_file("port").trim().parse::<u16>().unwrap());
 	params["database"] = json!("nyala_a");
@@ -183,7 +183,7 @@ fn live_postgres_bindings_use_prepared_values() {
 	let stop = AtomicU8::new(0);
 	for manual in [false, true] {
 		if manual {
-			db.begin_transaction().unwrap();
+			db.begin_transaction(false).unwrap();
 		}
 		let result = db.execute_bound(sql, Duration::from_secs(5), &stop, manual, &values);
 		assert_eq!(result.state, State::Completed, "{:?}", result.error);
@@ -209,9 +209,9 @@ fn live_postgres_manual_snapshot_and_aborted_transaction() {
 	let stop = AtomicU8::new(0);
 	let execute = |sql| db.execute_in_transaction(sql, Duration::from_secs(4), &stop);
 	let identity = "SELECT pg_backend_pid(), now(), current_setting('transaction_read_only'), current_setting('transaction_isolation')";
-	db.begin_transaction().unwrap();
+	db.begin_transaction(false).unwrap();
 	assert_eq!(
-		db.begin_transaction().unwrap_err().kind,
+		db.begin_transaction(false).unwrap_err().kind,
 		ErrorKind::InvalidSession
 	);
 	let before = execute(identity);
@@ -229,7 +229,7 @@ fn live_postgres_manual_snapshot_and_aborted_transaction() {
 	assert_eq!(&execute(identity).results[0].rows[0], row);
 	db.commit_transaction().unwrap();
 	assert!(db.commit_transaction().is_err());
-	db.begin_transaction().unwrap();
+	db.begin_transaction(false).unwrap();
 	let after = execute(identity);
 	assert_eq!(after.results[0].rows[0][0], row[0]);
 	assert_ne!(after.results[0].rows[0][1], row[1]);
@@ -251,7 +251,7 @@ fn live_postgres_manual_snapshot_and_aborted_transaction() {
 		assert!(db.commit_transaction().is_err());
 		assert_eq!(execute("SELECT 1").state, State::Failed);
 		db.rollback_transaction().unwrap();
-		db.begin_transaction().unwrap();
+		db.begin_transaction(false).unwrap();
 	}
 	for cancel in [false, true] {
 		let outcome = std::thread::scope(|scope| {
@@ -271,7 +271,7 @@ fn live_postgres_manual_snapshot_and_aborted_transaction() {
 		assert!(db.commit_transaction().is_err());
 		stop.store(0, Ordering::SeqCst);
 		db.rollback_transaction().unwrap();
-		db.begin_transaction().unwrap();
+		db.begin_transaction(false).unwrap();
 	}
 	db.rollback_transaction().unwrap();
 	assert_eq!(
@@ -286,7 +286,7 @@ fn live_postgres_manual_loss_discards_the_socket() {
 	let peer = connect(fixture_params().as_object().unwrap(), true).unwrap();
 	for operation in ["query", "commit", "rollback"] {
 		let db = connect(fixture_params().as_object().unwrap(), true).unwrap();
-		db.begin_transaction().unwrap();
+		db.begin_transaction(false).unwrap();
 		let query = || {
 			db.execute_in_transaction(
 				"SELECT pg_backend_pid()",
@@ -318,7 +318,7 @@ fn live_postgres_manual_loss_discards_the_socket() {
 		}
 		assert!(db.connection.borrow().is_none());
 		assert_eq!(
-			db.begin_transaction().unwrap_err().kind,
+			db.begin_transaction(false).unwrap_err().kind,
 			ErrorKind::NetworkUnreachable
 		);
 		assert_eq!(query().state, State::Unknown);
@@ -729,4 +729,41 @@ fn live_postgres_tools_use_the_original_session_and_its_completed_handle() {
 fn live_postgres_catalog_details_and_filters() {
 	let db = connect(fixture_params().as_object().unwrap(), true).unwrap();
 	crate::metadata::verify_remote_catalog("public", |call, params| db.metadata(call, params));
+}
+
+#[test]
+#[ignore = "requires NYALA_TEST_PG_FIXTURE"]
+fn live_postgres_write_loss_invalidates_commit_without_replay() {
+	let db = connect(fixture_params().as_object().unwrap(), true).unwrap();
+	let peer = connect(fixture_params().as_object().unwrap(), true).unwrap();
+	db.begin_transaction(true).unwrap();
+	let pid: i32 = db
+		.runtime
+		.block_on(db.client.borrow().query_one("SELECT pg_backend_pid()", &[]))
+		.unwrap()
+		.get(0);
+	let mut batch = write::parse(Some(
+		&json!([{"sql":"INSERT INTO write_probe(id,name) VALUES(8674,'abandon')"}]),
+	))
+	.unwrap();
+	assert_eq!(db.write(write::Operation::Apply(&mut batch)).unwrap(), 1);
+	let client = peer.client.borrow();
+	let row = peer
+		.runtime
+		.block_on(client.query_one("SELECT pg_terminate_backend($1, 2000)", &[&pid]))
+		.unwrap();
+	assert!(row.get::<_, bool>(0));
+	assert_eq!(
+		db.commit_transaction().unwrap_err().kind,
+		ErrorKind::UnknownCommitStatus
+	);
+	assert_eq!(
+		db.begin_transaction(true).unwrap_err().kind,
+		ErrorKind::NetworkUnreachable
+	);
+	let row = peer
+		.runtime
+		.block_on(client.query_one("SELECT count(*) FROM write_probe WHERE id=8674", &[]))
+		.unwrap();
+	assert_eq!(row.get::<_, i64>(0), 0);
 }

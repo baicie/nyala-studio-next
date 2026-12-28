@@ -145,3 +145,52 @@
 	overflow-wrap: anywhere;
 	tab-size: 4;
 }
+
+.nyala-object-toolbar .monaco-button[hidden] {
+	display: none;
+}
+
+.nyala-edit-field .nyala-object-page {
+	max-width: 35%;
+}
+
+.nyala-edit-input {
+	flex: 1 1 16em;
+	min-width: 8em;
+}
+
+.nyala-edit-input .monaco-inputbox,
+.nyala-edit-input .nyala-edit-value {
+	width: 100%;
+}
+
+.nyala-edit-grid td {
+	cursor: pointer;
+	max-width: 32em;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.nyala-edit-grid td[aria-current=true] {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
+}
+
+.nyala-edit-grid tr.nyala-edit-removed td[data-column] {
+	text-decoration: line-through;
+}
+
+.nyala-edit-grid td.nyala-edit-changed {
+	text-decoration: underline;
+	text-underline-offset: var(--vscode-spacing-size40);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.nyala-edit-changes td:not(:first-child) {
+	min-width: 12em;
+}
+
+.nyala-object .nyala-edit-warning {
+	color: var(--vscode-editorWarning-foreground);
+}

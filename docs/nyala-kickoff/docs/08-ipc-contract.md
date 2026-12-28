@@ -1,6 +1,6 @@
 # 08 · IPC/RPC 协议与版本演进
 
-> **v1.1 重要提示**：本页原有字段/示例含早期设计意图，与仓库当前 RPC 1.1 可执行合同有差异时，**以仓库 `nyala/rpc/v1` 及 `nyala/rpc/README.md` 为准**；具体差异见文末“v1.1 协议勘误”。
+> **v1.1 重要提示**：本页原有字段/示例含早期设计意图，与仓库当前 RPC 1.7 可执行合同有差异时，**以仓库 `nyala/rpc/v1` 及 `nyala/rpc/README.md` 为准**；具体差异见文末“v1.1 协议勘误”。
 
 ## 决策
 
@@ -26,6 +26,10 @@ RPC 1.3 增加可选 mysql 能力及 connection.test / connection.open 的独立
 RPC 1.4 增加可选 `mysql.tools`，与 `mysql` 和各自的 `query.explain`、`result.export` 功能位组合使用。两个网络驱动共用原有请求和返回结构。旧运行时只开放原有 MySQL 只读功能，补全复用元数据。见 [ADR 0013](../../adr/0013-mysql-query-tools.md)。
 
 RPC 1.5 新增可选 `transaction`。只读会话协商成功后，开始请求携带 ownerId，后续事务查询及结束请求同时携带 ownerId 和 transactionId。失联且无法确认提交或回滚时返回不可重试的 `UNKNOWN_COMMIT_STATUS`。见 [ADR 0014](../../adr/0014-transaction-ownership.md)。
+
+RPC 1.6 的 `query.bind` 允许普通单句查询传入受限类型的绑定值。RPC 1.7 的 `write` 需与 `transaction` 一起协商，带参数的写入还需要 `query.bind`。三个驱动通过 `connection.open` 暴露的能力始终只读。工作台在本次事务显式申请写入，主进程按窗口和运行时代际记录会话的无密码目标，屏蔽生产目标，对开始和提交分别弹出原生授权框。对话框返回后重新检查会话和代际。拒绝时 IPC 返回 `sent=false`，不可将一次取消误判为断线或已提交。
+
+`write.apply` 每批最多 100 条，SQL 和绑定文本合计最多 1 MiB，单条 SQL 最多 16 KiB。Rust 校验受限 DML、事务所有者、批次原子性和最多 10000 行的影响上限。`expectOne=true` 命中行数异常时返回不可重试的 `WRITE_CONFLICT`。修改成功只代表进入当前事务。写入和保存点动作均不得由助手自动触发、断线后重放或转交任意扩展。具体形状见 [RPC 合同](../../../nyala/rpc/README.md) 和 [ADR 0026](../../adr/0026-transactional-writes.md)。
 
 ## Envelope 示例
 
@@ -62,7 +66,8 @@ Fetch Result：
 | Metadata | `metadata.listObjects`, `metadata.describe` | pagination/cancel/permissions |
 | Query | `query.execute`, `query.cancel`, `query.getState` | 状态机、幂等取消 |
 | Result | `result.fetchPage`, `result.release` | typed cells、limits、TTL |
-| Transaction | `transaction.begin/commit/rollback` | 1.5 可选，只读事务绑定原物理连接 |
+| Transaction | `transaction.begin/commit/rollback` | 1.5 可选，只读事务绑定原物理连接，1.7 写事务提交须 confirmed=true |
+| Write | `write.begin/apply/savepoint` | 1.7 可选，非生产环境逐事务显式授权，绑定会话、代际、标签及事务 |
 
 ## 错误模型
 
@@ -70,7 +75,7 @@ Fetch Result：
 {"jsonrpc":"2.0","id":"rq_03","error":{"code":-32002,"message":"Query timed out","data":{"kind":"QUERY_TIMEOUT","retryable":false,"executionId":"ex_02","sqlState":null,"safeDetail":"Deadline exceeded"}}}
 ```
 
-Error taxonomy：`AUTH_FAILED`,`NETWORK_UNREACHABLE`,`TLS_ERROR`,`QUERY_TIMEOUT`,`QUERY_CANCELLED`,`SQL_SYNTAX`,`READ_ONLY_DENIED`,`PERMISSION_DENIED`,`RESULT_EXPIRED`,`INVALID_SESSION`,`PROTOCOL_MISMATCH`,`RUNTIME_LOST`,`UNKNOWN_COMMIT_STATUS`,`RESOURCE_LIMIT`。日志只存脱敏 detail。
+Error taxonomy：`AUTH_FAILED`,`NETWORK_UNREACHABLE`,`TLS_ERROR`,`QUERY_TIMEOUT`,`QUERY_CANCELLED`,`SQL_SYNTAX`,`READ_ONLY_DENIED`,`PERMISSION_DENIED`,`RESULT_EXPIRED`,`INVALID_SESSION`,`PROTOCOL_MISMATCH`,`RUNTIME_LOST`,`UNKNOWN_COMMIT_STATUS`,`RESOURCE_LIMIT`,`WRITE_CONFLICT`。日志只存脱敏 detail。
 
 ## 数据类型合同
 

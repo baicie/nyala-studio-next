@@ -266,7 +266,7 @@ export class NyalaQueryContext extends Disposable {
 	 * connection by accident.
 	 */
 	canExecute(runtime: INyalaRuntimeState): boolean {
-		return this.isBindingCurrent(runtime) && (this.transactionState === 'idle' || this.transactionState === 'active');
+		return !this.transaction?.write && this.isBindingCurrent(runtime) && (this.transactionState === 'idle' || this.transactionState === 'active');
 	}
 }
 

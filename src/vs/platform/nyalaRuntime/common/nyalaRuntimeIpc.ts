@@ -27,10 +27,13 @@ export const enum NyalaRuntimeCommand {
 	DescribeObject = 'metadata.describe',
 	/** Starts one execution against an already opened session (`query.execute`). */
 	QueryExecute = 'query.execute',
-	/** Manual read-only transaction controls on the original physical connection. */
+	/** Start a manual read-only transaction. Commit and rollback also finish write transactions. */
 	TransactionBegin = 'transaction.begin',
 	TransactionCommit = 'transaction.commit',
 	TransactionRollback = 'transaction.rollback',
+	WriteBegin = 'write.begin',
+	WriteApply = 'write.apply',
+	WriteSavepoint = 'write.savepoint',
 	/** Asks a running execution to stop; the reply is a request outcome, not the final state. */
 	QueryCancel = 'query.cancel',
 	/** Reads the authoritative state of one execution, used to calibrate a sequence gap. */
@@ -63,6 +66,7 @@ export const NYALA_RUNTIME_FEATURES: readonly string[] = [
 	'mysql',
 	'mysql.tools',
 	'transaction',
+	'write',
 	...NYALA_QUERY_FEATURES,
 	'metadata.details',
 	'query.bind',
@@ -109,6 +113,7 @@ export interface INyalaRuntimeState {
 	readonly supportsBindings?: boolean;
 	readonly supportsResultExport?: boolean;
 	readonly supportsTransactions?: boolean;
+	readonly supportsWrites?: boolean;
 	readonly generation: number;
 	readonly status: 'idle' | 'starting' | 'ready' | 'restarting' | 'failed' | 'stopped';
 	/** Present when `status` is `failed`; already sanitized by the supervisor. */

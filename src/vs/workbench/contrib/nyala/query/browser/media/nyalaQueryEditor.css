@@ -32,6 +32,7 @@
 	font-weight: 600;
 }
 
+.nyala-query-transaction.nyala-writable,
 .nyala-query-transaction[data-state="unknown"],
 .nyala-query-transaction[data-state="rollback-only"],
 .nyala-query-transaction[data-state="lost"] {

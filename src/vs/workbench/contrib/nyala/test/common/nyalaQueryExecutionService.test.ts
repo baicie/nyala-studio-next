@@ -9,9 +9,11 @@
 
 import assert from 'assert';
 import { DeferredPromise } from '../../../../../base/common/async.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import {
 	INyalaQueryStateChangedEvent,
@@ -24,6 +26,7 @@ import { IEditorService } from '../../../../services/editor/common/editorService
 import { INyalaCatalog, INyalaConnectionHandle, INyalaConnectionService, INyalaConnectionState, INyalaRuntimeBridge } from '../../connections/common/nyalaConnectionService.js';
 import { NyalaQueryContextService } from '../../query/common/nyalaQueryContextService.js';
 import { NyalaQueryExecutionService } from '../../query/common/nyalaQueryExecutionService.js';
+import { NyalaWriteService } from '../../query/common/nyalaWrites.js';
 import { NyalaQueryResultsService } from '../../query/common/nyalaQueryResultsService.js';
 
 interface IRequest {
@@ -216,6 +219,147 @@ suite('Nyala query execution service', () => {
 		assert.strictEqual(await pending, undefined);
 		return contextService.get('q_1')!;
 	}
+
+	async function beginWrite() {
+		await boundTab('q_1');
+		const tab = contextService.get('q_1')!;
+		connections.setRuntime({ generation: 1, status: 'ready', supportsTransactions: true, supportsWrites: true });
+		const pending = contextService.transactions.run(tab, 'begin', 'Tab', [], 'test');
+		const request = bridge.requests.at(-1)!;
+		assert.strictEqual(request.command, NyalaRuntimeCommand.WriteBegin);
+		assert.deepStrictEqual(request.params, { runtimeGeneration: 1, sessionGeneration: 1, sessionId: 's_a', ownerId: tab.ownerId, environment: 'test', confirmed: true });
+		request.answer.complete({ ok: true, runtimeGeneration: 1, result: { transactionId: 'tx_w', state: 'active' } });
+		assert.strictEqual(await pending, undefined);
+		return tab;
+	}
+
+	test('write authority requires negotiation and rejects production profile labels', async () => {
+		await boundTab('q_1', 'prod');
+		const tab = contextService.get('q_1')!;
+		for (const supportsWrites of [false, true]) {
+			connections.setRuntime({ generation: 1, status: 'ready', supportsTransactions: true, supportsWrites });
+			assert.ok(await contextService.transactions.run(tab, 'begin', 'Tab', [], 'test'));
+		}
+		assert.strictEqual(bridge.requests.length, 0);
+	});
+
+	test('production relabeling blocks the next change and commit but always permits rollback', async () => {
+		const tab = await beginWrite();
+		const row = connections.rows[0];
+		connections.rows[0] = { ...row, profile: { ...row.profile, group: 'Production' } };
+		assert.ok(await contextService.transactions.change(tab, { savepoint: 'create' }));
+		assert.ok(await transaction('commit'));
+		assert.strictEqual(bridge.requests.length, 1);
+		const rollback = transaction('rollback');
+		assert.strictEqual(bridge.requests.at(-1)!.command, NyalaRuntimeCommand.TransactionRollback);
+		bridge.requests.at(-1)!.answer.complete({ ok: true, runtimeGeneration: 1, result: { transactionId: 'tx_w', state: 'rolledBack' } });
+		await rollback;
+		assert.strictEqual(tab.transactionState, 'idle');
+	});
+
+	test('DML is exclusive, reports row counts and restores the saved count on rollback to a savepoint', async () => {
+		const tab = await beginWrite();
+		const tx = contextService.transactions;
+		const statements = [{ sql: 'DELETE FROM t WHERE id=1' }];
+		assert.strictEqual((await service.execute('q_1', 'SELECT 1', 'statement')).ok, false);
+		const other = contextService.create('q_2');
+		await contextService.bind(other, 'p_a');
+		assert.ok(await tx.change(other, { statements }));
+		const create = tx.change(tab, { savepoint: 'create' });
+		assert.ok(await transaction('commit'));
+		assert.strictEqual(bridge.requests.at(-1)!.command, NyalaRuntimeCommand.WriteSavepoint);
+		bridge.requests.at(-1)!.answer.complete({ ok: true, runtimeGeneration: 1, result: { transactionId: 'tx_w', active: true } });
+		await create;
+		const apply = tx.change(tab, { statements });
+		assert.ok(await tx.change(tab, { statements }));
+		const request = bridge.requests.at(-1)!;
+		assert.strictEqual(request.command, NyalaRuntimeCommand.WriteApply);
+		assert.deepStrictEqual(request.params.statements, statements);
+		request.answer.complete({ ok: true, runtimeGeneration: 1, result: { transactionId: 'tx_w', statementCount: 1, affectedRows: 1 } });
+		assert.strictEqual(await apply, undefined);
+		assert.strictEqual(tab.transaction?.write?.affectedRows, 1);
+		const undo = tx.change(tab, { savepoint: 'rollback' });
+		bridge.requests.at(-1)!.answer.complete({ ok: true, runtimeGeneration: 1, result: { transactionId: 'tx_w', active: true } });
+		await undo;
+		assert.strictEqual(tab.transaction?.write?.affectedRows, 0);
+		const commit = transaction('commit');
+		assert.strictEqual(bridge.requests.at(-1)!.params.confirmed, true);
+		bridge.requests.at(-1)!.answer.complete(failure('PERMISSION_DENIED', { sent: false }));
+		await commit;
+		assert.strictEqual(tab.transactionState, 'active');
+		const retry = transaction('commit');
+		bridge.requests.at(-1)!.answer.complete(failure('UNKNOWN_COMMIT_STATUS', { sent: true }));
+		await retry;
+		assert.strictEqual(tab.transactionState, 'unknown');
+		assert.ok(await transaction('commit'));
+		assert.strictEqual(bridge.pending(NyalaRuntimeCommand.TransactionCommit).length, 2);
+	});
+
+	test('an optimistic write conflict requires rollback and cannot be committed', async () => {
+		const tab = await beginWrite();
+		const apply = contextService.transactions.change(tab, { statements: [{ sql: 'DELETE FROM t WHERE id=1', expectOne: true }] });
+		bridge.requests.at(-1)!.answer.complete(failure('WRITE_CONFLICT', { answered: true }));
+		assert.ok(await apply);
+		assert.strictEqual(tab.transactionState, 'rollback-only');
+		assert.ok(await transaction('commit'));
+		const rollback = transaction('rollback');
+		bridge.requests.at(-1)!.answer.complete({ ok: true, runtimeGeneration: 1, result: { transactionId: 'tx_w', state: 'rolledBack' } });
+		await rollback;
+		assert.strictEqual(tab.transactionState, 'idle');
+	});
+
+	for (const outcome of ['committed', 'cancelled', 'unknown', 'conflict', 'rollback-failed'] as const) {
+		test('grid submission uses an isolated owner and releases the session on ' + outcome, async () => {
+			await boundTab('q_1');
+			connections.setRuntime({ generation: 1, status: 'ready', supportsTransactions: true, supportsWrites: true });
+			const tab = contextService.get('q_1')!;
+			const handle = tab.binding!;
+			const writes = new class extends NyalaWriteService {
+				override async chooseEnvironment() { return 'test' as const; }
+			}(connections, contextService, service, new class extends mock<IQuickInputService>() { }());
+			const token = store.add(new CancellationTokenSource());
+			const statements = [{ sql: 'DELETE FROM t WHERE id=1', expectOne: true }];
+			const result = writes.applyGrid(handle, statements, token.token);
+			await bridge.flush();
+			const begin = bridge.requests[0];
+			assert.notStrictEqual(begin.params.ownerId, tab.ownerId);
+			assert.strictEqual(tab.transactionState, 'blocked');
+			begin.answer.complete({ ok: true, runtimeGeneration: 1, result: { transactionId: 'tx_w', state: 'active' } });
+			await bridge.flush();
+			await bridge.flush();
+			const apply = bridge.requests[1];
+			assert.strictEqual(apply.command, NyalaRuntimeCommand.WriteApply);
+			assert.deepStrictEqual(apply.params.statements, statements);
+			if (outcome === 'cancelled') {
+				token.cancel();
+			}
+			apply.answer.complete(outcome === 'conflict' || outcome === 'rollback-failed' ? failure('WRITE_CONFLICT', { answered: true }) :
+				{ ok: true, runtimeGeneration: 1, result: { transactionId: 'tx_w', statementCount: 1, affectedRows: 1 } });
+			await bridge.flush();
+			await bridge.flush();
+			const finish = bridge.requests[2];
+			const abort = outcome === 'cancelled' || outcome === 'conflict' || outcome === 'rollback-failed';
+			assert.strictEqual(finish.command, abort ? NyalaRuntimeCommand.TransactionRollback : NyalaRuntimeCommand.TransactionCommit);
+			finish.answer.complete(outcome === 'rollback-failed' ? failure('INVALID_PARAMS', { answered: true }) : outcome === 'unknown' ? failure('UNKNOWN_COMMIT_STATUS', { sent: true }) :
+				{ ok: true, runtimeGeneration: 1, result: { transactionId: 'tx_w', state: abort ? 'rolledBack' : 'committed' } });
+			if (outcome === 'conflict') {
+				await assert.rejects(result);
+			} else {
+				assert.strictEqual(await result, outcome === 'rollback-failed' ? 'unknown' : outcome);
+			}
+			assert.strictEqual(contextService.transactions.get(handle), undefined);
+			assert.strictEqual(bridge.requests.length, 3);
+		});
+	}
+
+	test('a cancelled preview cannot open or reconnect a session', async () => {
+		const writes = new class extends NyalaWriteService {
+			override async chooseEnvironment() { return 'test' as const; }
+		}(connections, contextService, service, new class extends mock<IQuickInputService>() { }());
+		const handle = connected('x', 's_x').handle!;
+		assert.strictEqual(await writes.applyGrid(handle, [{ sql: 'DELETE FROM t WHERE id=1', expectOne: true }], CancellationToken.Cancelled), 'cancelled');
+		assert.strictEqual(bridge.requests.length, 0);
+	});
 
 	test('transactions pin one tab, session and generation, rejecting other tabs and concurrent operations before IPC', async () => {
 		const owner = await begin();

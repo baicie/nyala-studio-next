@@ -393,7 +393,7 @@ fn losing_the_worker_before_a_control_reply_never_acknowledges_or_retries_it() {
 }
 
 #[test]
-fn writable_sqlite_never_advertises_or_accepts_read_only_transaction_control() {
+fn a_writable_sqlite_open_cannot_bypass_authorization() {
 	let dir = TempDir::new("tx-writable");
 	let mut server = negotiated();
 	let opened = transaction_rpc(
@@ -403,11 +403,7 @@ fn writable_sqlite_never_advertises_or_accepts_read_only_transaction_control() {
 			"driver":"sqlite","path":text(&dir.database("a.db")),"readOnly":false
 		}),
 	);
-	let value = &opened["result"];
-	assert_eq!(value["capabilities"]["supportsTransactions"], false);
-	let mut key = session(value);
-	key["ownerId"] = json!("tab_writer");
-	denied(&mut server, "transaction.begin", &key, "INVALID_PARAMS");
+	assert_eq!(opened["error"]["data"]["kind"], "PERMISSION_DENIED");
 }
 
 #[test]
@@ -434,3 +430,4 @@ fn malformed_control_requests_never_reserve_or_release_the_connection() {
 		"rolledBack"
 	);
 }
+mod writes;

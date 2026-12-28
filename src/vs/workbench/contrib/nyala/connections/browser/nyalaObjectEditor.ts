@@ -14,6 +14,7 @@ import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { localize } from '../../../../../nls.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
+import { ConfirmResult } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IEditorOptions } from '../../../../../platform/editor/common/editor.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { INyalaMetadataDescribeResult } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeContract.generated.js';
@@ -23,21 +24,34 @@ import { IStorageService } from '../../../../../platform/storage/common/storage.
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { EditorPane } from '../../../../browser/parts/editor/editorPane.js';
-import { IEditorOpenContext, IUntypedEditorInput } from '../../../../common/editor.js';
-import { EditorInput } from '../../../../common/editor/editorInput.js';
+import { EditorInputCapabilities, IEditorOpenContext, IUntypedEditorInput } from '../../../../common/editor.js';
+import { EditorInput, IEditorCloseHandler } from '../../../../common/editor/editorInput.js';
 import { IEditorGroup } from '../../../../services/editor/common/editorGroupsService.js';
 import { INyalaQueryContextService } from '../../query/common/nyalaQueryContext.js';
 import { INyalaQueryExecutionService } from '../../query/common/nyalaQueryExecutionService.js';
 import { INyalaObjectLocation, sameSession } from '../common/nyalaCatalog.js';
 import { INyalaCatalog, INyalaConnectionService } from '../common/nyalaConnectionService.js';
 import { NyalaObjectData, objectButton } from './nyalaObjectData.js';
+import { NyalaObjectEditGrid, NyalaObjectReview } from './nyalaObjectEditGrid.js';
+import { NyalaObjectEdits } from './nyalaObjectEdits.js';
 import { objectStatistics, renderColumns, renderKeys } from './nyalaObjectStructure.js';
 
 /** Object tabs are session-scoped and intentionally never serialized or auto-reconnected. */
 export class NyalaObjectInput extends EditorInput {
-	constructor(readonly location: INyalaObjectLocation, private readonly profileName: string) {
+	constructor(readonly location: INyalaObjectLocation, private readonly profileName: string, readonly edits?: NyalaObjectEdits) {
 		super();
+		if (edits) {
+			this._register(edits);
+			this._register(edits.onDidChangeDirty(() => this._onDidChangeDirty.fire()));
+		}
 	}
+
+	override get capabilities(): EditorInputCapabilities { return super.capabilities | EditorInputCapabilities.Singleton; }
+	override isDirty(): boolean { return !!this.edits?.dirty; }
+	override readonly closeHandler: IEditorCloseHandler = {
+		showConfirm: () => this.isDirty(),
+		confirm: async editors => this.edits?.confirmDiscard(editors.flatMap(({ editor }) => editor instanceof NyalaObjectInput && editor.edits ? [editor.edits] : [])) ?? ConfirmResult.CANCEL,
+	};
 
 	override get typeId(): string { return 'nyala.object.input'; }
 	override get resource(): undefined { return undefined; }
@@ -52,11 +66,12 @@ export class NyalaObjectInput extends EditorInput {
 	}
 
 	refersTo(location: INyalaObjectLocation): boolean {
-		return this.location.name === location.name && this.location.schema === location.schema && sameSession(this.location.handle, location.handle);
+		return (!location.kind || this.location.kind === location.kind) && this.location.name === location.name &&
+			this.location.schema === location.schema && sameSession(this.location.handle, location.handle);
 	}
 
 	override matches(other: EditorInput | IUntypedEditorInput): boolean {
-		return this === other || (other instanceof NyalaObjectInput && this.refersTo(other.location));
+		return this === other || (other instanceof NyalaObjectInput && this.location.kind === other.location.kind && this.refersTo(other.location));
 	}
 }
 
@@ -118,6 +133,10 @@ export class NyalaObjectEditor extends EditorPane {
 		}));
 		append(bar, this.tabs.domNode);
 		this._register(this.tabs.onDidSelect(section => {
+			if (this.input instanceof NyalaObjectInput && this.input.edits?.draft) {
+				this.tabs.setActiveItem(Section.Data);
+				return;
+			}
 			this.section = section;
 			this.renderSection();
 		}));
@@ -141,6 +160,10 @@ export class NyalaObjectEditor extends EditorPane {
 			}
 		}));
 		this.listeners.add(input.onWillDispose(() => this.reset()));
+		const edits = input.edits;
+		if (edits) {
+			this.listeners.add(edits.onDidChange(() => this.read(input, edits.offsets)));
+		}
 		void this.read(input);
 	}
 
@@ -173,11 +196,20 @@ export class NyalaObjectEditor extends EditorPane {
 		this.statistics.textContent = '';
 	}
 
-	private async read(input: NyalaObjectInput): Promise<void> {
+	private async read(input: NyalaObjectInput, offsets?: readonly number[]): Promise<void> {
 		this.resetContent();
 		const version = this.version;
 		const { handle, name, schema } = input.location;
 		this.catalog = this.catalogFor(input);
+		if (input.edits?.draft) {
+			this.section = Section.Data;
+			this.tabs.setActiveItem(this.section);
+			this.title.textContent = localize('nyala.edit.title', "{0} · Table Draft", input.getTitle());
+			this.sectionControls.add(input.edits.preview
+				? new NyalaObjectReview(this.body, input.edits, input.edits.draft, input.edits.preview, !!this.catalog)
+				: new NyalaObjectEditGrid(this.body, input.edits, input.edits.draft, !!this.catalog));
+			return;
+		}
 		this.title.textContent = localize('nyala.object.readOnly', "{0} · Read-only", input.getTitle());
 		const message = append(this.body, $('p.nyala-object-hint', { role: 'status' }));
 		if (!this.catalog) {
@@ -193,7 +225,11 @@ export class NyalaObjectEditor extends EditorPane {
 			this.metadata = metadata;
 			this.statistics.textContent = objectStatistics(metadata);
 			this.tabs.setEnabled(true);
-			this.renderSection();
+			if (offsets) {
+				this.section = Section.Data;
+				this.tabs.setActiveItem(this.section);
+			}
+			this.renderSection(offsets);
 		} catch (error) {
 			if (this.version === version && this.input === input) {
 				const detail = asRuntimeError(error)?.data.safeDetail;
@@ -212,6 +248,9 @@ export class NyalaObjectEditor extends EditorPane {
 	}
 
 	revealColumn(name: string): void {
+		if (this.input instanceof NyalaObjectInput && this.input.edits?.draft) {
+			return;
+		}
 		this.column = name;
 		this.section = Section.Columns;
 		this.tabs.setActiveItem(this.section);
@@ -220,7 +259,7 @@ export class NyalaObjectEditor extends EditorPane {
 		}
 	}
 
-	private renderSection(): void {
+	private renderSection(offsets?: readonly number[]): void {
 		const input = this.input;
 		const metadata = this.metadata;
 		if (!(input instanceof NyalaObjectInput) || !metadata || !this.catalog || this.catalog !== this.catalogFor(input)) {
@@ -230,10 +269,11 @@ export class NyalaObjectEditor extends EditorPane {
 		clearNode(this.body);
 		this.body.scrollTop = this.body.scrollLeft = 0;
 		if (this.section === Section.Data) {
-			const keys = metadata.columns.filter(column => column.primaryKey).map(column => column.name);
-			this.sectionControls.add(new NyalaObjectData(this.body, input.location, keys, this.contexts, this.executions, this.clipboard, {
+			const runtime = this.connections.runtimeState;
+			const edits = runtime.supportsWrites && runtime.supportsBindings && runtime.supportsTransactions ? input.edits : undefined;
+			this.sectionControls.add(new NyalaObjectData(this.body, input.location, metadata, this.contexts, this.executions, this.clipboard, {
 				contextMenus: this.contextMenus, quickInput: this.quickInput, notifications: this.notifications,
-			}));
+			}, edits, offsets));
 			return;
 		}
 		const content = append(this.body, $('.nyala-object-structure', { tabindex: 0, role: 'region', 'aria-label': input.getName() }));

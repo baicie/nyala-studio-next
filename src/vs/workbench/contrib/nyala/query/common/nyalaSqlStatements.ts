@@ -218,12 +218,12 @@ export function splitSqlStatements(sql: string, dialect: NyalaSqlDialect = 'sqli
 }
 
 /** Require contiguous PostgreSQL ordinals and anonymous markers for SQLite and MySQL. */
-export function countParameters(sql: string, dialect: NyalaSqlDialect): number | undefined {
+export function countParameters(sql: string, dialect: NyalaSqlDialect, mode: 'read' | 'write' = 'read'): number | undefined {
 	const indexes = new Set<number>();
 	let invalid = false;
 	const scan = splitSqlStatements(sql, dialect, position => {
 		const next = position ?? indexes.size + 1;
-		if (next < 1 || next > 64) {
+		if (next < 1 || next > 64 || (mode === 'write' && next !== indexes.size + 1)) {
 			invalid = true;
 		} else {
 			indexes.add(next);

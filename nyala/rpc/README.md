@@ -1,6 +1,6 @@
-# Nyala RPC 合同 v1.6（stdio · Length-prefixed JSON）
+# Nyala RPC 合同 v1.7（stdio · Length-prefixed JSON）
 
-> 状态：**Draft for review** · 协议版本 `1.6` · 更新日期 2026-12-26
+> 状态：**Draft for review** · 协议版本 `1.7` · 更新日期 2026-12-28
 > 上位设计：[08-ipc-contract.md](../../docs/nyala-kickoff/docs/08-ipc-contract.md)、[07-sql-runtime.md](../../docs/nyala-kickoff/docs/07-sql-runtime.md)
 > 本目录是 P1 的**可执行**合同：`v1/` 下的 envelope schema、错误码表和一致性样例必须与 Rust Runtime 同步演进，不得由实现单方面漂移。
 
@@ -29,13 +29,13 @@
 请求：
 
 ```json
-{"jsonrpc":"2.0","id":"rq_001","method":"runtime.hello","params":{"protocolMajor":1,"protocolMinor":0,"clientBuild":"1.0.0-rc.1","supportedFeatures":["sqlite"]}}
+{"jsonrpc":"2.0","id":"rq_001","method":"runtime.hello","params":{"protocolMajor":1,"protocolMinor":0,"clientBuild":"1.0.0-rc.3","supportedFeatures":["sqlite"]}}
 ```
 
 成功响应：
 
 ```json
-{"jsonrpc":"2.0","id":"rq_001","result":{"protocolMajor":1,"protocolMinor":6,"runtimeBuild":"1.0.0-rc.1","features":["sqlite"],"limits":{"frameMaxBytes":8388608,"maxInitialRows":200,"maxPageRows":1000,"maxResultTtlSecs":300,"maxConcurrentExecutions":4}}}
+{"jsonrpc":"2.0","id":"rq_001","result":{"protocolMajor":1,"protocolMinor":7,"runtimeBuild":"1.0.0-rc.3","features":["sqlite"],"limits":{"frameMaxBytes":8388608,"maxInitialRows":200,"maxPageRows":1000,"maxResultTtlSecs":300,"maxConcurrentExecutions":4}}}
 ```
 
 失败响应：
@@ -58,7 +58,7 @@
 
 约定：
 
-- `method` 形如 `<domain>.<verb>`，域名固定为 `runtime`、`connection`、`metadata`、`query`、`result`、`transaction`。
+- `method` 形如 `<domain>.<verb>`，域名固定为 `runtime`、`connection`、`metadata`、`query`、`result`、`transaction`、`write`。
 - `params` 必须是 object（无参数时传 `{}`），不接受按位置传参。
 - 每个请求必须收到且只收到一个响应；未知 `method` 回 `METHOD_NOT_FOUND`。
 - 执行类方法额外返回 `executionId`，状态通过 `query.stateChanged` 通知推进，用 `sequence`（每 execution 单调递增）防乱序。
@@ -69,14 +69,14 @@
 
 - `protocolMajor` 不同：回 `PROTOCOL_MISMATCH`，Runtime 以退出码 2 结束，客户端不得重试同一进程。
 - `protocolMinor` 不同：按 `features` 能力位协商，客户端**不得**调用 `features` 中缺失的方法；未知通知必须静默忽略。
-- `features` 是稳定字符串集合，v1 已知取值：`sqlite`、`postgresql`、`mysql`、`mysql.tools`、`transaction`、“query.explain”、`result.export`、`metadata.listObjects`、“metadata.details”（目录筛选与详情）、`query.execute`、`query.cancel`、`result.fetchPage`、`result.release`。
+- `features` 是稳定字符串集合，v1 已知取值：`sqlite`、`postgresql`、`mysql`、`mysql.tools`、`transaction`、`write`、“query.bind”、“query.explain”、`result.export`、`metadata.listObjects`、“metadata.details”（目录筛选与详情）、`query.execute`、`query.cancel`、`result.fetchPage`、`result.release`。
 - 新增可选字段属于 minor；改字段语义、删字段、改枚举默认值属于 major（见 §8）。
 
 ### 3.1 PostgreSQL 可选能力
 
 1.1 通过 `postgresql` 增加独立的连接参数分支。旧版调用者继续协商 `sqlite` 并使用原样的文件路径请求。未协商的驱动在建连前被拒绝。两种驱动共用会话、元数据、查询、取消和结果协议，关闭与列出会话需要已协商任一驱动。工作台只在 PostgreSQL 及所需查询能力齐全时开放入口。
 
-- SQLite 参数为 `driver=sqlite`、`path`、`readOnly`。PostgreSQL 参数为 `driver=postgresql`、`host`、整数 `port`、`database`、`user`、`sslMode`、`readOnly=true`，可带瞬态 `password`。仅 open 还可带 `profileId`。密码不写入响应、日志或布局。TLS 使用 `verify-full`，仅数字环回地址允许显式 `disable`。
+- SQLite 参数为 `driver=sqlite`、`path`、`readOnly=true`。PostgreSQL 参数为 `driver=postgresql`、`host`、整数 `port`、`database`、`user`、`sslMode`、`readOnly=true`，可带瞬态 `password`。仅 open 还可带 `profileId`。密码不写入响应、日志或布局。TLS 使用 `verify-full`，仅数字环回地址允许显式 `disable`。
 - PostgreSQL 使用 `kinds=["schema"]` 单独列模式。展开后传入 `schema` 和目标类型，描述时传入 `object.schema` 与 `object.name`。分页沿用 `limit`、`hasMore`、`nextCursor`，禁止跨模式和类型使用游标。
 - 只读单语句沿用执行状态通知和有界分页结果，连接丢失时不得自动重放。见 [ADR 0010](../../docs/adr/0010-postgresql-readonly.md)。静态样例及反例见 `scripts/nyala/validate-rpc-contract.ts`，原有 SQLite conformance 回放仍可离线运行。
 
@@ -103,7 +103,16 @@
 
 v1.6 增加 query.bind，须在握手时协商。仅在单条 statement 或 selection 中传入 bindings 数组，数量 1 至 64。每个元素为 type 和 value 两个字段，后者为不含 NUL 且最多 4096 UTF-8 字节的字符串。text 使用原值，integer 为有符号 64 位十进制，real 为有限浮点，boolean 使用 true 或 false，null 使用空串。驱动验证参数数量并原生绑定，查询文本、参数与错误信息始终分离。脚本由工作台顺序发起多次单句调用，禁止透传整段网络脚本。
 
-## 4. 方法目录（v1.6）
+### 3.5 显式写事务
+
+1.7 新增可选功能位 `write`，同时要求 `transaction`。三个驱动的测试和打开请求均要求 `readOnly=true`。`query.execute` 仍只读。主进程只接受本窗口当前代际由 `connection.open` 返回的会话身份，保留无密码目标。主进程和 Rust 检查生产名称，不接受用环境声明覆盖目标。标签、会话、运行时代际和事务绑定规则沿用 §3.4。
+
+- `write.begin` 限 `environment=development|test` 和 `confirmed=true`。主进程显示目标并独立确认。用户拒绝、窗口重载、目标关闭或确认期间取消都不会转发。授权仅限本次事务。
+- `write.apply` 的 statements 为 1 至 100 项，每项包含 sql、可选 bindings 和可选布尔值 expectOne。有绑定时另需协商 “query.bind”。每条 SQL 最多 16 KiB，整批 SQL 和绑定值最多 1 MiB，按 UTF-8 计。影响行数最多 10000。Rust 限制 DML 语法，检查 expectOne 时若影响行数不等于一则拒绝该批，返回不可重试的 `WRITE_CONFLICT`。成功响应报告本批影响行数和语句数，数据尚未提交。
+- `write.savepoint` 仅提供一个内部保存点，创建和回滚到保存点后 active 为 true，释放后为 false。不接受用户定义的保存点名称。
+- 写事务的 `transaction.commit` 需要 `confirmed=true`，主进程再次核对所有者并单独确认提交。撤销确认时事务仍在。回滚不需要确认。答复错误、断线、超时或重启均禁止自动重放写操作。确认框、日志及错误信息不包含密码、SQL 或绑定值。
+
+## 4. 方法目录（v1.7）
 
 | Method | 请求参数 | 结果 | 幂等/语义 |
 |---|---|---|---|
@@ -116,9 +125,12 @@ v1.6 增加 query.bind，须在握手时协商。仅在单条 statement 或 sele
 | `metadata.listObjects` | sessionId、sessionGeneration、schema?、kinds?、cursor?、limit、filter? | objects[]、hasMore、nextCursor | 字面名称子串，游标绑定过滤条件和会话 |
 | `metadata.describe` | sessionId、sessionGeneration、object、details? | columns[]、details? | 仅显式请求时返回[授权范围内的对象详情](../../docs/adr/0020-catalog-contract.md) |
 | `transaction.begin` | sessionId、sessionGeneration、ownerId | transactionId、state=active | 单会话独占 |
-| `transaction.commit` | sessionId、sessionGeneration、ownerId、transactionId | transactionId、state=committed | 仅接受确定的提交确认 |
+| `write.begin` | sessionId、sessionGeneration、ownerId、environment、confirmed | transactionId、state=active | 单次写入授权 |
+| `write.apply` | sessionId、sessionGeneration、ownerId、transactionId、statements[] | transactionId、affectedRows、statementCount | 批内原子，等待手动提交 |
+| `write.savepoint` | sessionId、sessionGeneration、ownerId、transactionId、action | transactionId、active | create、rollback、release |
+| `transaction.commit` | sessionId、sessionGeneration、ownerId、transactionId、confirmed? | transactionId、state=committed | 仅接受确定的提交确认 |
 | `transaction.rollback` | sessionId、sessionGeneration、ownerId、transactionId | transactionId、state=rolledBack | 仅接受确定的回滚确认 |
-| `query.execute` | sessionId、sessionGeneration、ownerId?、transactionId?、sql、mode、bindings?、timeoutMs、maxInitialRows、cancelTokenId? | executionId、state、sequence | 写语句不自动重试 |
+| `query.execute` | sessionId、sessionGeneration、ownerId?、transactionId?、sql、mode、bindings?、timeoutMs、maxInitialRows、cancelTokenId? | executionId、state、sequence | 只读执行 |
 | `query.cancel` | executionId、reason? | accepted、state | 幂等；`CancelRequested` ≠ `Cancelled` |
 | `query.getState` | executionId | executionId、state、sequence、resultIds?、error?、elapsedMs? | 丢通知时的补偿读 |
 | `result.fetchPage` | resultId、cursor?、limit | columns[]、rows[][]、hasMore、nextCursor、rowCountEstimate? | 只前进，不回退 |
@@ -171,16 +183,16 @@ Created → Queued → Running → Streaming → Completed
 错误对象：`{"code":<int>,"message":<string>,"data":{"kind":<string>,"retryable":<bool>,"safeDetail"?:<string>,"executionId"?:<string>,"sessionId"?:<string>,"sqlState"?:<string|null>,"executionRollback"?:"rolled_back"|"unknown"}}`。
 
 - `kind` 是稳定标识，`code` 是数值映射，两者必须同时出现在 [`v1/error-codes.json`](v1/error-codes.json) 中；客户端按 `kind` 分支，不按 `message` 文案分支。
-- `-32700/-32600/-32601/-32602/-32603` 保留给 JSON-RPC 层；领域错误使用 `-32001..-32014`。
+- `-32700/-32600/-32601/-32602/-32603` 保留给 JSON-RPC 层；领域错误使用 `-32001..-32015`。
 - `message` 面向开发者，可本地化；`safeDetail` 已脱敏，不得含密码、连接串、文件系统路径中的用户名。
 - 仅 `retryable: true` 的错误允许自动重试，且写语句与事务永不自动重放。
-- `executionRollback` 只出现在执行失败且没有交付结果时：`rolled_back` 表示这次执行的所有改动都已撤销（语句从未运行，或语句/脚本未进入任何写入），`unknown` 表示**可能已经有写入提交**，客户端必须按“结果未知”处理而不能当失败重放。独立执行的旧版可写 SQLite 脚本没有执行级事务（脚本自己的 `BEGIN`/`COMMIT` 属于客户端），所以带 `RETURNING` 的写语句被行数上限截断、被取消或超时后，SQLite 的提交状态不由 runtime 断言；ADR 0002 后续项 14 记录了这一限制。失败**之前**已有语句成功的脚本同样报 `unknown`：SQLite 按语句自动提交，前面那条已经落库。
+- `executionRollback` 在执行失败且没有交付结果时可用。`rolled_back` 表示本次执行未写入或改动已撤销。`unknown` 要求人工核实数据库状态，禁止重放。普通查询和脚本只能使用只读连接。写入必须在显式事务中进行，批次确认不代表已提交。
 - 资源限制（默认值可被 hello 覆盖，实现须压测校准）：`frameMaxBytes` 8 MiB、`maxInitialRows` 200、`maxPageRows` 1000、`maxResultTtlSecs` 300、`maxConcurrentExecutions` 4。超限回 `RESOURCE_LIMIT`，不允许静默截断。
 - SQLite 只读游标使用既有 v1 字段。初始行数限制预读，首个请求不传游标或传 null，后续原样回传上一页的 `nextCursor`。总数未知时省略估计。句柄就绪后发生的错误由取数请求返回。停止读取使用 `result.release`，关闭连接使活动游标失效。
 
 ## 8. 变更策略
 
-- `v1/` 是冻结目录：只允许新增可选字段与新增 `features` 能力位。
+- `v1/` 是冻结目录：只允许新增可选字段与新增 `features` 能力位。1.7 对 SQLite 的 `readOnly` 约束修订记录于 [ADR 0026](../../docs/adr/0026-transactional-writes.md)。普通连接在产品中一直要求只读，原 schema 接受的 `false` 不再进入配套运行时。
 - 破坏性变更新建 `v2/`，并在 `runtime.hello` 走 major 协商；不在 v1 内改语义。
 - TypeScript 与 Rust 的类型必须从本 schema 生成或对照校验（N-110）；手写双份视为缺陷。生成入口：`npm run nyala:generate-rpc`（`scripts/nyala/generate-rpc-contract.ts`，只读 `v1/`），产物为 `src/vs/platform/nyalaRuntime/common/nyalaRuntimeContract.generated.ts` 与 `rust/crates/nyala-runtime/src/contract.rs`；`npm run nyala:check-rpc-generated` 在 CI 中检出漂移。
 - 任何合同改动都要同步：schema、`error-codes.json`、`conformance.ndjson`、本 README，并保持 `npm run nyala:validate-rpc` 通过。

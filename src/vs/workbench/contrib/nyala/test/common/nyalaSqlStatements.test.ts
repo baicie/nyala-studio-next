@@ -44,6 +44,9 @@ suite('Nyala SQL statements', () => {
 		assert.strictEqual(countParameters('SELECT \`?\`, ? # ?\n;', 'mysql'), 1);
 		assert.strictEqual(countParameters('SELECT $2, $1, $1, $tag$ $3 $tag$, id$8, \'?\' /* $9 */', 'postgresql'), 2);
 		assert.strictEqual(countParameters('SELECT $2', 'postgresql'), undefined);
+		assert.strictEqual(countParameters('UPDATE t SET a=$1 WHERE b=$2', 'postgresql', 'write'), 2);
+		assert.strictEqual(countParameters('UPDATE t SET a=$1 WHERE b=$1', 'postgresql', 'write'), undefined);
+		assert.strictEqual(countParameters('UPDATE t SET a=$2 WHERE b=$1', 'postgresql', 'write'), undefined);
 		assert.strictEqual(countParameters('SELECT $0', 'postgresql'), undefined);
 		assert.strictEqual(countParameters('SELECT ?3', 'sqlite'), undefined);
 		assert.strictEqual(countParameters('SELECT ' + '?,'.repeat(65) + '1', 'mysql'), undefined);

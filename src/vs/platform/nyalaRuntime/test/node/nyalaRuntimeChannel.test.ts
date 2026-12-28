@@ -15,10 +15,12 @@ import { dirname, join } from '../../../../base/common/path.js';
 import { FileAccess } from '../../../../base/common/network.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { INyalaRuntimeCallResult, INyalaRuntimeState, NYALA_RUNTIME_FEATURES, NyalaRuntimeCommand, NyalaRuntimeEvent } from '../../common/nyalaRuntimeIpc.js';
-import { connectionTarget, sessionRef } from '../../common/nyalaRuntimeRequest.js';
+import { connectionTarget, INyalaSessionRef, sessionRef } from '../../common/nyalaRuntimeRequest.js';
 import { createNyalaRuntimeEnvironment, findNyalaRuntimeExecutable, INyalaRuntimeLaunch } from '../../node/nyalaRuntimeProcess.js';
 import { NyalaRuntimeSupervisor } from '../../node/nyalaRuntimeSupervisor.js';
 import { checkResultShape, NyalaRuntimeChannel, queryStateEvent, runtimeStateOf, windowIdFromContext } from '../../node/nyalaRuntimeChannel.js';
+import { NyalaRuntimeError } from '../../common/nyalaRuntimeProtocol.js';
+import { NyalaWriteGuard } from '../../node/nyalaWriteGuard.js';
 import { TestRuntimeLogger } from './nyalaRuntimeTestUtils.js';
 
 const REPO_ROOT = dirname(FileAccess.asFileUri('').fsPath);
@@ -31,6 +33,64 @@ class FakeSupervisors {
 		return this.byWindow.get(windowId);
 	}
 }
+
+suite('Nyala runtime write authorization', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	const owner = { sessionId: 's_1', sessionGeneration: 1, ownerId: 'tab_1', confirmed: true, environment: 'development' } as const;
+	const network = { driver: 'postgresql', host: 'db.example', database: 'shop', port: 5432, user: 'developer', sslMode: 'verify-full', readOnly: true };
+	const denied = (error: unknown) => error instanceof NyalaRuntimeError && error.kind === 'PERMISSION_DENIED';
+
+	test('production and misleading targets are rejected before any prompt', async () => {
+		const guard = new NyalaWriteGuard();
+		let prompts = 0;
+		for (const target of [
+			{ ...network, host: 'Production.example' }, { ...network, database: '生产' }, { ...network, user: 'ＰＲＯＤ' },
+			{ driver: 'sqlite', path: '/tmp/prOd/x.db', readOnly: true }, { driver: 'sqlite', path: '/tmp/db\ntest', readOnly: true },
+		]) {
+			guard.opened(owner, target);
+			await assert.rejects(guard.acquire(NyalaRuntimeCommand.WriteBegin, owner, async () => { prompts++; return true; }, 1, () => true), denied);
+		}
+		assert.strictEqual(prompts, 0);
+	});
+
+	test('authorization has no credentials and cannot survive cancellation or closing the session', async () => {
+		const guard = new NyalaWriteGuard();
+		for (const mode of ['cancel', 'close']) {
+			let valid = true;
+			guard.opened(owner, { ...network, password: 'private-fixture' });
+			const lease = await guard.acquire(NyalaRuntimeCommand.WriteBegin, owner, async (window, target) => {
+				assert.deepStrictEqual([window, target], [1, network]);
+				if (mode === 'cancel') {
+					valid = false;
+				} else {
+					guard.closed(owner);
+				}
+				return true;
+			}, 1, () => valid);
+			assert.ok(lease);
+			try {
+				assert.throws(() => lease.check(), denied);
+			} finally {
+				lease.release();
+			}
+		}
+	});
+
+	test('a pending native commit confirmation blocks concurrent changes', async () => {
+		const guard = new NyalaWriteGuard();
+		guard.opened(owner, network);
+		const begin = await guard.acquire(NyalaRuntimeCommand.WriteBegin, owner, async () => true, 1, () => true);
+		assert.ok(begin);
+		begin.check();
+		begin.accepted('tx_1');
+		begin.release();
+		const tx = { sessionId: 's_1', sessionGeneration: 1, ownerId: 'tab_1', transactionId: 'tx_1' };
+		const commit = guard.acquire(NyalaRuntimeCommand.TransactionCommit, { ...tx, confirmed: true }, async () => false, 1, () => true);
+		const apply = guard.acquire(NyalaRuntimeCommand.WriteApply, tx, async () => true, 1, () => true);
+		await Promise.all([assert.rejects(commit, denied), assert.rejects(apply, denied)]);
+	});
+});
 
 suite('Nyala runtime channel', function () {
 
@@ -163,6 +223,7 @@ suite('Nyala runtime channel', function () {
 			assert.strictEqual(runtimeStateOf(first).supportsMySQL, true);
 			assert.strictEqual(runtimeStateOf(first).supportsMySQLTools, true);
 			assert.strictEqual(runtimeStateOf(first).supportsTransactions, true);
+			assert.strictEqual(runtimeStateOf(first).supportsWrites, true);
 			assert.strictEqual(runtimeStateOf(first).supportsExplain, true);
 			assert.strictEqual(runtimeStateOf(first).supportsResultExport, true);
 			const stale = await channel.call<INyalaRuntimeCallResult>('window:1', NyalaRuntimeCommand.ResultExport, {
@@ -235,6 +296,9 @@ suite('Nyala runtime channel', function () {
 		const ref = { sessionId: 's_1', sessionGeneration: 1, ownerId: 'tab_1' };
 		const tx = { ...ref, transactionId: 'tx_1' };
 		for (const [command, params] of [
+			[NyalaRuntimeCommand.WriteBegin, { ...ref, environment: 'test', confirmed: true }],
+			[NyalaRuntimeCommand.WriteSavepoint, { ...tx, action: 'create' }],
+			[NyalaRuntimeCommand.WriteApply, { ...tx, statements: [{ sql: 'DELETE FROM t WHERE id = 1' }] }],
 			[NyalaRuntimeCommand.TransactionBegin, ref],
 			[NyalaRuntimeCommand.TransactionCommit, tx],
 			[NyalaRuntimeCommand.TransactionRollback, tx],
@@ -249,6 +313,7 @@ suite('Nyala runtime channel', function () {
 
 	test('only an exact transaction acknowledgement proves commit or rollback', () => {
 		for (const [command, state] of [
+			[NyalaRuntimeCommand.WriteBegin, 'active'],
 			[NyalaRuntimeCommand.TransactionBegin, 'active'],
 			[NyalaRuntimeCommand.TransactionCommit, 'committed'],
 			[NyalaRuntimeCommand.TransactionRollback, 'rolledBack'],
@@ -260,6 +325,104 @@ suite('Nyala runtime channel', function () {
 			if (state !== 'active') {
 				assert.ok(checkResultShape(command, { transactionId: 'tx_2', state }, ref));
 			}
+		}
+	});
+
+	test('write replies must match the transaction, expected row counts and savepoint action', () => {
+		const tx = { transactionId: 'tx_1' };
+		const check = (patch: object) => checkResultShape(NyalaRuntimeCommand.WriteApply, { ...tx, statementCount: 1, affectedRows: 1, ...patch }, { ...tx, statements: [{ expectOne: true }] });
+		assert.strictEqual(check({}), undefined);
+		for (const invalid of [{ transactionId: 'tx_2' }, { affectedRows: 0 }, { affectedRows: 0.5 }, { affectedRows: 10001 }, { statementCount: 2 }, { extra: 'data' }]) {
+			assert.ok(check(invalid));
+		}
+		for (const action of ['create', 'rollback', 'release']) {
+			const active = action !== 'release';
+			assert.strictEqual(checkResultShape(NyalaRuntimeCommand.WriteSavepoint, { ...tx, active }, { ...tx, action }), undefined);
+			assert.ok(checkResultShape(NyalaRuntimeCommand.WriteSavepoint, { ...tx, active: !active }, { ...tx, action }));
+		}
+	});
+
+	test('writes and parameters require their own negotiated capabilities', async () => {
+		const logger = store.add(new TestRuntimeLogger());
+		for (const excluded of ['write', 'transaction', 'query.bind']) {
+			const supportedFeatures = NYALA_RUNTIME_FEATURES.filter(feature => feature !== excluded);
+			const supervisor = store.add(new NyalaRuntimeSupervisor({ label: 'write', clientBuild: 'test', supportedFeatures, resolveLaunch: async () => launch! }, logger));
+			try {
+				await supervisor.start();
+				const channel = new NyalaRuntimeChannel({ get: () => supervisor }, logger);
+				const ref = { sessionId: 's_1', ownerId: 'tab_1', runtimeGeneration: supervisor.generation, sessionGeneration: 1 };
+				assert.strictEqual(!!runtimeStateOf(supervisor).supportsWrites, excluded === 'query.bind');
+				const result = excluded === 'query.bind'
+					? await channel.call<INyalaRuntimeCallResult>('window:1', NyalaRuntimeCommand.WriteApply, {
+						...ref, transactionId: 'tx_1', statements: [{ sql: 'DELETE FROM t WHERE id = ?', bindings: [{ type: 'integer', value: '1' }] }]
+					})
+					: await channel.call<INyalaRuntimeCallResult>('window:1', NyalaRuntimeCommand.WriteBegin, { ...ref, environment: 'test', confirmed: true });
+				assert.ok(!result.ok && !result.sent && result.error.data.kind === 'PROTOCOL_MISMATCH');
+			} finally {
+				await supervisor.stop();
+			}
+		}
+	});
+
+	test('a write grant is bound to its real target and owner, and committing requires a fresh confirmation', async () => {
+		// Set up an isolated fixture only. Every product operation below goes through the Rust process.
+		const { DatabaseSync } = await import('node:sqlite');
+		const path = join(tmpDir, 'write-test.sqlite');
+		const db = new DatabaseSync(path);
+		try {
+			db.exec('CREATE TABLE demo (id INTEGER PRIMARY KEY, value TEXT)');
+		} finally {
+			db.close();
+		}
+		const logger = store.add(new TestRuntimeLogger());
+		const supervisor = store.add(new NyalaRuntimeSupervisor({ label: 'write', clientBuild: 'test', supportedFeatures: NYALA_RUNTIME_FEATURES, resolveLaunch: async () => launch! }, logger));
+		const target = { driver: 'sqlite', path, readOnly: true };
+		const prompts: string[] = [];
+		let allow = false;
+		const channel = new NyalaRuntimeChannel({ get: () => supervisor }, logger, async (window, actual, environment, action) => {
+			assert.deepStrictEqual([window, actual, environment], [1, target, 'test']);
+			prompts.push(action);
+			return allow;
+		});
+		const call = <T = object>(command: NyalaRuntimeCommand, params: object) => channel.call<INyalaRuntimeCallResult<T>>('window:1', command, params);
+		const denied = (result: INyalaRuntimeCallResult) => assert.ok(!result.ok && result.sent === false && !result.answered && result.error.data.kind === 'PERMISSION_DENIED');
+		try {
+			await supervisor.start();
+			const opened = await call<INyalaSessionRef>(NyalaRuntimeCommand.OpenConnection, target);
+			assert.ok(opened.ok);
+			const { sessionId, sessionGeneration } = opened.result;
+			const owner = { sessionId, sessionGeneration, runtimeGeneration: supervisor.generation, ownerId: 'tab_1' };
+			const begin = () => call<{ transactionId: string }>(NyalaRuntimeCommand.WriteBegin, { ...owner, confirmed: true, environment: 'test' });
+			denied(await begin());
+			allow = true;
+			const started = await begin();
+			assert.ok(started.ok);
+			const tx = { ...owner, transactionId: started.result.transactionId };
+			const statements = [{ sql: 'INSERT INTO demo (id, value) VALUES (1, ?)', bindings: [{ type: 'text', value: 'private-fixture' }], expectOne: true }];
+			denied(await call(NyalaRuntimeCommand.WriteApply, { ...tx, ownerId: 'tab_2', statements }));
+			denied(await call(NyalaRuntimeCommand.WriteSavepoint, { ...tx, transactionId: 'tx_2', action: 'create' }));
+			const savepoint = await call(NyalaRuntimeCommand.WriteSavepoint, { ...tx, action: 'create' });
+			assert.ok(savepoint.ok);
+			const applied = await call(NyalaRuntimeCommand.WriteApply, { ...tx, statements });
+			assert.ok(applied.ok);
+			assert.deepStrictEqual(applied.result, { transactionId: tx.transactionId, affectedRows: 1, statementCount: 1 });
+			denied(await call(NyalaRuntimeCommand.TransactionCommit, tx));
+			allow = false;
+			denied(await call(NyalaRuntimeCommand.TransactionCommit, { ...tx, confirmed: true }));
+			allow = true;
+			assert.ok((await call(NyalaRuntimeCommand.TransactionCommit, { ...tx, confirmed: true })).ok);
+			denied(await call(NyalaRuntimeCommand.TransactionCommit, { ...tx, confirmed: true }));
+			const second = await begin();
+			assert.ok(second.ok);
+			const next = { ...owner, transactionId: second.result.transactionId };
+			const failed = await call(NyalaRuntimeCommand.WriteApply, { ...next, statements });
+			assert.ok(!failed.ok && failed.sent && !JSON.stringify([failed, logger.lines]).includes('private-fixture'));
+			assert.ok((await call(NyalaRuntimeCommand.TransactionRollback, next)).ok);
+			assert.deepStrictEqual(prompts, ['begin', 'begin', 'commit', 'commit', 'begin']);
+			assert.ok((await call(NyalaRuntimeCommand.CloseConnection, { sessionId, sessionGeneration })).ok);
+			denied(await begin());
+		} finally {
+			await supervisor.stop();
 		}
 	});
 

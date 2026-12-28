@@ -37,6 +37,7 @@ pub enum ErrorKind {
 	RuntimeLost,
 	UnknownCommitStatus,
 	ResourceLimit,
+	WriteConflict,
 }
 
 struct Spec {
@@ -67,6 +68,7 @@ impl ErrorKind {
 		ErrorKind::RuntimeLost,
 		ErrorKind::UnknownCommitStatus,
 		ErrorKind::ResourceLimit,
+		ErrorKind::WriteConflict,
 	];
 
 	const fn spec(self) -> Spec {
@@ -104,6 +106,10 @@ impl ErrorKind {
 			ErrorKind::UnknownCommitStatus => {
 				spec(contract::UNKNOWN_COMMIT_STATUS, "Commit status unknown")
 			}
+			ErrorKind::WriteConflict => spec(
+				contract::WRITE_CONFLICT,
+				"Expected to change exactly one row",
+			),
 			ErrorKind::ResourceLimit => spec(contract::RESOURCE_LIMIT, "Resource limit exceeded"),
 		}
 	}
