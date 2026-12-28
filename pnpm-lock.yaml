@@ -183,6 +183,8 @@ settings:
 
 overrides:
   katex@0.16: 0.18.10
+  '@vscode/sqlite3@5.1.12-vscode>tar': 8.1.12
+  '@vscode/sandbox-runtime@0.0.1>zod': 4.6.7
   markdown-language-features>zod: 4.6.7
   mermaid-markdown-features>zod: 4.6.7
   typescript-language-features>semver: 7.8.6
@@ -204,6 +206,7 @@ packageExtensionsChecksum: sha256-hEMMTAFgGzw4mGnzRRe054b9j0b0pAas190lwXAci5s=
 pnpmfileChecksum: sha256-uKUPIC8KxXO0YgN7/Qv4bPbMi+HQ9nJXMsxo6mdVi0g=
 
 patchedDependencies:
+  '@vscode/sqlite3@5.1.12-vscode': bd5f981b4785bc373fd902a740891835eac2549e3e7a2f45055040d9ad809a65
   foundry-local-sdk: 144dc233226af4a735d3bbf7e0476ef09c2c7336c8f47d488703c483b013745e
 
 importers:
@@ -249,9 +252,6 @@ importers:
       '@vscode/codicons':
         specifier: ^0.0.46-54
         version: 0.0.46-54
-      '@vscode/copilot-api':
-        specifier: ^0.5.2
-        version: 0.5.2
       '@vscode/deviceid':
         specifier: ^0.1.1
         version: 0.1.5
@@ -287,7 +287,7 @@ importers:
         version: 0.15.8
       '@vscode/sqlite3':
         specifier: 5.1.12-vscode
-        version: 5.1.12-vscode
+        version: 5.1.12-vscode(patch_hash=bd5f981b4785bc373fd902a740891835eac2549e3e7a2f45055040d9ad809a65)
       '@vscode/sudo-prompt':
         specifier: 9.3.2
         version: 9.3.2
@@ -385,8 +385,8 @@ importers:
         specifier: ^1.16.0
         version: 1.17.0
       tar:
-        specifier: ^7.5.24
-        version: 7.5.24
+        specifier: 8.1.12
+        version: 8.1.12
       tas-client:
         specifier: 0.4.6
         version: 0.4.6
@@ -499,6 +499,9 @@ importers:
       '@vscode/component-explorer-cli':
         specifier: ^0.2.1-163
         version: 0.2.1-163(playwright@1.61.1)(typanion@3.14.0)
+      '@vscode/copilot-api':
+        specifier: ^0.5.2
+        version: 0.5.2
       '@vscode/gulp-electron':
         specifier: ^1.43.0
         version: 1.43.1
@@ -2145,7 +2148,7 @@ importers:
     dependencies:
       '@vscode/sqlite3':
         specifier: 5.1.12-vscode
-        version: 5.1.12-vscode
+        version: 5.1.12-vscode(patch_hash=bd5f981b4785bc373fd902a740891835eac2549e3e7a2f45055040d9ad809a65)
       minimist:
         specifier: ^1.2.8
         version: 1.2.8
@@ -2167,7 +2170,7 @@ importers:
         version: 1.3.82
       '@vscode/sqlite3':
         specifier: 5.1.12-vscode
-        version: 5.1.12-vscode
+        version: 5.1.12-vscode(patch_hash=bd5f981b4785bc373fd902a740891835eac2549e3e7a2f45055040d9ad809a65)
       axios:
         specifier: ^1.20.0
         version: 1.22.0
@@ -11051,6 +11054,10 @@ packages:
     resolution: {integrity: sha512-to/OxuCk5DeVONcjjODT7aeoRq5NIPPlfPc0tNML+wLlnf6u5BcJz97Uukv3pT3jzorkFhUevylkAiBr+ZmV2w==}
     engines: {node: '>=18'}
 
+  tar@8.1.12:
+    resolution: {integrity: sha512-4XjYPYgLAbjmPxcXv/3CNUO3aNJ17yVhYGbGLlI7ZUnT9BU8Jy24Vs1+6IhLzx3DGPdTom1SNkuvvXblX4CH2w==}
+    engines: {node: '>=22'}
+
   tas-client@0.2.33:
     resolution: {integrity: sha512-V+uqV66BOQnWxvI6HjDnE4VkInmYZUQ4dgB7gzaDyFyFSK1i1nF/j7DpS9UbQAgV9NaF1XpcyuavnM1qOeiEIg==}
 
@@ -16147,7 +16154,7 @@ snapshots:
       '@pondwader/socks5-server': 1.0.10
       commander: 12.1.0
       shell-quote: 1.12.0
-      zod: 3.25.76
+      zod: 4.6.7
 
   '@vscode/spdlog@0.15.8':
     dependencies:
@@ -16155,10 +16162,10 @@ snapshots:
       mkdirp: 1.0.4
       node-addon-api: 7.1.0
 
-  '@vscode/sqlite3@5.1.12-vscode':
+  '@vscode/sqlite3@5.1.12-vscode(patch_hash=bd5f981b4785bc373fd902a740891835eac2549e3e7a2f45055040d9ad809a65)':
     dependencies:
       node-addon-api: 8.9.2
-      tar: 7.5.24
+      tar: 8.1.12
 
   '@vscode/sudo-prompt@9.3.2': {}
 
@@ -22306,6 +22313,8 @@ snapshots:
       minipass: 7.1.3
       minizlib: 3.1.0
       yallist: 5.0.0
+
+  tar@8.1.12: {}
 
   tas-client@0.2.33: {}
 

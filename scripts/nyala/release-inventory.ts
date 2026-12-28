@@ -7,6 +7,7 @@
 // The package manager's production set also includes tools and workspaces absent from the desktop.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -69,6 +70,27 @@ export function checkModuleVersions(items: Component[], lock: string): void {
 	}
 }
 
+// The workspace lock still contains other versions for development tools.
+// Check the final installed manifests separately from lockfile membership.
+export function checkDesktopPolicy(items: Component[]): void {
+	const versions = (name: string) => new Set(items.filter(item => item.origin === 'npm' && item.name === name).map(item => item.version));
+	assert.deepEqual(versions('tar'), new Set(['8.1.12']), 'Unexpected desktop tar version');
+	assert.deepEqual(versions('zod'), new Set(['4.6.7']), 'Unexpected desktop zod version');
+	assert.equal(versions('@vscode/copilot-api').size, 0, 'Copilot API must not ship with Nyala');
+}
+
+// These two manifests omit the SPDX field. Only accept the exact reviewed
+// Brian White MIT notice shipped alongside the corresponding package.
+function npmComponent(pkg: { name: string; version: string; license?: string }, notice: () => string): Component {
+	const id = pkg.name + '@' + pkg.version;
+	if (!pkg.license && (id === 'ssh2@1.17.0' || id === 'buildcheck@0.0.7')) {
+		const digest = createHash('sha256').update(notice().replaceAll('\r\n', '\n')).digest('hex');
+		assert.equal(digest, 'd06b5d27bbbbe22c36b1fd88406b1208876e2d37d795f5b8eaed951a459a3111', 'Review LICENSE for ' + id);
+		return component('npm', pkg.name, pkg.version, 'MIT');
+	}
+	return component('npm', pkg.name, pkg.version, pkg.license);
+}
+
 export function desktopComponents(resources: string): Component[] {
 	const archive = join(resources, 'node_modules.asar');
 	assert(lstatSync(archive).isFile(), 'Expected a packaged dependency archive');
@@ -84,7 +106,7 @@ export function desktopComponents(resources: string): Component[] {
 		const stat = statFile(archive, file, false) as { size?: number };
 		assert(typeof stat.size === 'number' && stat.size > 0 && stat.size <= 2 * 1024 * 1024, 'Unexpected archive manifest');
 		const pkg = JSON.parse(extractFile(archive, file).toString('utf8'));
-		items.push(component('npm', pkg.name, pkg.version, pkg.license));
+		items.push(npmComponent(pkg, () => extractFile(archive, file.slice(0, -'package.json'.length) + 'LICENSE').toString('utf8')));
 	}
 	assert(items.length, 'No module manifests in dependency archive');
 
@@ -103,7 +125,7 @@ export function desktopComponents(resources: string): Component[] {
 				addModules(path);
 			} else {
 				const pkg = manifest(join(path, 'package.json'));
-				items.push(component('npm', pkg.name, pkg.version, pkg.license));
+				items.push(npmComponent(pkg, () => readFileSync(join(path, 'LICENSE'), 'utf8')));
 				addModules(join(path, 'node_modules'));
 			}
 		}
@@ -162,6 +184,7 @@ if (import.meta.main) {
 		component('electron', 'Electron', manifest(join(resources, 'package.json')).nativeBuild.target, 'MIT'),
 		...desktopComponents(resources), ...runtimeComponents(tree)
 	].sort((a, b) => a.origin.localeCompare(b.origin, 'en') || a.name.localeCompare(b.name, 'en') || a.version.localeCompare(b.version, 'en'));
+	checkDesktopPolicy(items);
 	checkModuleVersions(items, readFileSync(join(cwd, 'pnpm-lock.yaml'), 'utf8'));
 	const extensionFolders = readdirSync(join(resources, 'extensions'), { withFileTypes: true })
 		.filter(entry => entry.isDirectory() && entry.name !== 'node_modules').map(entry => entry.name).sort();

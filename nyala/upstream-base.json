@@ -8,7 +8,7 @@
   "packageManager": "pnpm",
   "initializedAt": "2026-10-18",
   "syncedAt": "2026-12-27",
-  "patchCount": 139,
-  "patchCountBasis": "77 modified upstream files, 57 Nyala source files, 1 Windows installer definition and 4 connector manifests. See patch-ledger.md for the diff filters.",
+  "patchCount": 147,
+  "patchCountBasis": "84 modified upstream files, 57 Nyala source files, 2 build files and 4 connector manifests. See patch-ledger.md for the diff filters.",
   "packageManagerVersion": "12.26.0"
 }
