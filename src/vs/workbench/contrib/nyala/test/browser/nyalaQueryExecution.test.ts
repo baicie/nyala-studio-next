@@ -394,7 +394,7 @@ suite('Nyala query execution commands', () => {
 			override async confirm(options: IConfirmation) {
 				assert.strictEqual(options.checkbox?.checked, false);
 				assert.ok(options.cancelButton);
-				assert.ok(options.detail?.includes('DELETE FROM t WHERE id = 1'));
+				assert.ok(typeof options.detail === 'string' && options.detail.includes('DELETE FROM t WHERE id = 1'));
 				return { confirmed, checkboxChecked };
 			}
 		}());
