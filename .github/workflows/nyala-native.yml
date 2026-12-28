@@ -71,7 +71,7 @@ jobs:
         run: |
           node -p "process.platform + '-' + process.arch"
           rustc -Vv
-          node --experimental-strip-types --test scripts/nyala/windows-package.test.ts scripts/nyala/smoke-sql.test.ts
+          node --experimental-strip-types --test scripts/nyala/windows-package.test.ts scripts/nyala/smoke-sql.test.ts scripts/nyala/runtime-dependencies.test.ts scripts/nyala/release-inventory.test.ts
           if [[ "$RUNNER_OS" == "macOS" ]]; then
             node --experimental-strip-types --test scripts/nyala/macos-*.test.ts
           fi
