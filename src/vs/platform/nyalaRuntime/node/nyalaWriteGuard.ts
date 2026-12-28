@@ -7,7 +7,7 @@ import { hasKey } from '../../../base/common/types.js';
 import { INyalaTransactionCommitParams, INyalaWriteBeginParams, NYALA_ERROR_KINDS } from '../common/nyalaRuntimeContract.generated.js';
 import { NyalaRuntimeCommand } from '../common/nyalaRuntimeIpc.js';
 import { NyalaRuntimeError } from '../common/nyalaRuntimeProtocol.js';
-import { connectionTarget, INyalaConnectionTarget, INyalaSessionRef } from '../common/nyalaRuntimeRequest.js';
+import { connectionTarget, INyalaConnectionTarget, INyalaSessionRef, isNyalaWriteNameAllowed } from '../common/nyalaRuntimeRequest.js';
 
 type Environment = INyalaWriteBeginParams['environment'];
 
@@ -21,7 +21,7 @@ interface ISession {
 /** Deny unknown targets, production names and fields that can spoof the native prompt. */
 function permitted(target: INyalaConnectionTarget): boolean {
 	const fields = target.driver === 'sqlite' ? [target.path] : [target.host, target.database, target.user];
-	return fields.every(field => field.length <= 4096 && !/prod|生产|[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/iu.test(field.normalize('NFKC')));
+	return fields.every(isNyalaWriteNameAllowed);
 }
 
 function deny(): never {

@@ -170,16 +170,15 @@ async function runExecutionCommand(accessor: ServicesAccessor, command: Executio
 	}
 
 	if (command === 'dml' && target?.write) {
-		const { result } = await dialogs.prompt({
+		const confirmation = await dialogs.confirm({
 			type: 'warning', custom: true,
 			message: localize('nyala.write.preview', "Run one DML statement on {0} without committing?", target.binding.profileName),
 			detail: resolved.sql,
-			buttons: [
-				{ label: localize('nyala.write.cancel', "Cancel"), run: () => false },
-				{ label: localize('nyala.write.run', "Run DML"), run: () => true },
-			],
+			checkbox: { label: localize('nyala.write.reviewed', "I reviewed the SQL and the intended rows."), checked: false },
+			primaryButton: localize('nyala.write.run', "Run DML"),
+			cancelButton: localize('nyala.write.cancel', "Cancel"),
 		});
-		if (result !== true) {
+		if (!confirmation.confirmed || !confirmation.checkboxChecked) {
 			return;
 		}
 		if (editorService.activeEditor !== input || input.isDisposed() || input.getModel().getVersionId() !== version

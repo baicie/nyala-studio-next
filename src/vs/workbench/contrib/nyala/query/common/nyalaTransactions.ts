@@ -9,6 +9,7 @@ import { hasKey } from '../../../../../base/common/types.js';
 import { localize } from '../../../../../nls.js';
 import { INyalaTransactionBeginResult, INyalaTransactionCommitResult, INyalaTransactionRollbackResult, INyalaWriteApplyParams, INyalaWriteApplyResult, INyalaWriteBeginParams, INyalaWriteSavepointParams, INyalaWriteSavepointResult } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeContract.generated.js';
 import { INyalaRuntimeCallResult, NyalaRuntimeCommand } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeIpc.js';
+import { isNyalaWriteNameAllowed } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeRequest.js';
 import { INyalaConnectionHandle, INyalaConnectionService, INyalaRuntimeBridge } from '../../connections/common/nyalaConnectionService.js';
 import type { INyalaQueryBinding, NyalaQueryContext } from './nyalaQueryContext.js';
 import { holdsMutex, INyalaExecutionRecord, isTerminalState } from './nyalaQueryExecution.js';
@@ -164,8 +165,7 @@ export class NyalaTransactions extends Disposable {
 	private writeRestriction(binding: INyalaQueryBinding): string | undefined {
 		const profile = this.connections.connections.find(row => row.handle && sameSession(binding, row.handle))?.profile;
 		// The main process and driver independently check the actual connection target.
-		if (!this.connections.runtimeState.supportsWrites || !profile || [binding.profileName, profile.displayName, profile.group ?? '']
-			.some(name => /prod|\u751f\u4ea7|[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/iu.test(name.normalize('NFKC')))) {
+		if (!this.connections.runtimeState.supportsWrites || !profile || ![binding.profileName, profile.displayName, profile.group ?? ''].every(isNyalaWriteNameAllowed)) {
 			return localize('nyala.write.protected', "Writes are unavailable on this connection. Production profiles are protected.");
 		}
 		return undefined;

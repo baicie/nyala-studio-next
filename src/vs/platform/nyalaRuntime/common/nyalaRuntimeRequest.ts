@@ -29,6 +29,14 @@ export type INyalaMysqlTarget = Omit<INyalaConnectionTestParamsMysql, 'password'
 export type INyalaNetworkTarget = INyalaPostgresTarget | INyalaMysqlTarget;
 export type INyalaConnectionTarget = INyalaSqliteTarget | INyalaNetworkTarget;
 
+/**
+ * The profile label and the actual connection target are checked separately. Reject
+ * production markers, control characters and misleading directional formatting.
+ */
+export function isNyalaWriteNameAllowed(name: string): boolean {
+	return name.length <= 4096 && !/prod|\u751f\u4ea7|[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/iu.test(name.normalize('NFKC'));
+}
+
 export interface INyalaSessionRef {
 	readonly sessionId: string;
 	readonly sessionGeneration: number;

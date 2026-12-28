@@ -22,7 +22,7 @@ import { Selection } from '../../../../../editor/common/core/selection.js';
 import { IEditorOptions as ICodeEditorOptions } from '../../../../../editor/common/config/editorOptions.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
-import { ConfirmResult, IDialogService, IFileDialogService, IPrompt, IPromptResultWithCancel } from '../../../../../platform/dialogs/common/dialogs.js';
+import { ConfirmResult, IConfirmation, IDialogService, IFileDialogService, IPrompt, IPromptResultWithCancel } from '../../../../../platform/dialogs/common/dialogs.js';
 import { TestDialogService } from '../../../../../platform/dialogs/test/common/testDialogService.js';
 import { KeybindingWeight, KeybindingsRegistry } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
@@ -83,7 +83,7 @@ class FakeConnectionService implements INyalaConnectionService {
 	declare readonly _serviceBrand: undefined;
 	readonly onDidChangeConnections = Event.None;
 	readonly onDidChangeRuntime = Event.None;
-	readonly runtimeState: INyalaRuntimeState = { generation: 1, status: 'ready', supportsTransactions: true };
+	readonly runtimeState: INyalaRuntimeState = { generation: 1, status: 'ready', supportsTransactions: true, supportsWrites: true };
 	rows: INyalaConnectionState[] = [];
 
 	get connections(): readonly INyalaConnectionState[] {
@@ -375,6 +375,47 @@ suite('Nyala query execution commands', () => {
 		assert.strictEqual(await input.closeHandler.confirm([{ editor: input, groupId: 1 }]), ConfirmResult.CANCEL);
 		assert.strictEqual(executionService.getExecution(input.queryId)?.executionId, 'second');
 		assert.strictEqual(input.closeHandler.showConfirm(), true);
+	});
+
+	test('DML requires a separate checked confirmation and pending writes block closing even a saved tab', async () => {
+		const sql = 'DELETE FROM t WHERE id = 1;';
+		const { input } = await openTab('q_writer', sql);
+		input.markSaved();
+		const context = input.getContext();
+		const begin = contextService.transactions.run(context, 'begin', 'Writer', [], 'test');
+		bridge.requests.at(-1)!.answer.complete({ ok: true, runtimeGeneration: 1, result: { transactionId: 'tx_writer', state: 'active' } });
+		await begin;
+		assert.strictEqual(input.closeHandler.showConfirm(), true);
+		assert.strictEqual(await input.closeHandler.confirm([{ editor: input, groupId: 1 }]), ConfirmResult.CANCEL);
+		assert.strictEqual(await shutdown(ShutdownReason.QUIT), true);
+		let confirmed = true;
+		let checkboxChecked = false;
+		instantiationService.stub(IDialogService, new class extends TestDialogService {
+			override async confirm(options: IConfirmation) {
+				assert.strictEqual(options.checkbox?.checked, false);
+				assert.ok(options.cancelButton);
+				assert.ok(options.detail?.includes('DELETE FROM t WHERE id = 1'));
+				return { confirmed, checkboxChecked };
+			}
+		}());
+		await runCommand('nyala.query.executeDml');
+		confirmed = false;
+		checkboxChecked = true;
+		await runCommand('nyala.query.executeDml');
+		assert.strictEqual(bridge.requests.length, 1);
+		confirmed = true;
+		const pending = startCommand('nyala.query.executeDml');
+		for (let count = 0; count < 20 && bridge.requests.length < 2; count++) {
+			await Promise.resolve();
+		}
+		assert.strictEqual(bridge.requests.at(-1)!.command, NyalaRuntimeCommand.WriteApply);
+		bridge.requests.at(-1)!.answer.complete({ ok: true, runtimeGeneration: 1, result: { transactionId: 'tx_writer', statementCount: 1, affectedRows: 1 } });
+		await pending;
+		assert.strictEqual(context.transaction?.write?.affectedRows, 1);
+		const rollback = startCommand(NYALA_ROLLBACK_TRANSACTION_COMMAND_ID);
+		bridge.requests.at(-1)!.answer.complete({ ok: true, runtimeGeneration: 1, result: { transactionId: 'tx_writer', state: 'rolledBack' } });
+		await rollback;
+		assert.strictEqual(input.closeHandler.showConfirm(), false);
 	});
 
 	test('transaction commands expose the owner and connection, then distinguish rollback from uncertain commit', async () => {

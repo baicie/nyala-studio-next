@@ -225,6 +225,7 @@
 	"Group and count": "分组计数",
 	"Hide Column": "隐藏列",
 	"History stays on this computer, separate for each workspace. Up to 30 days, 500 entries or 1 MiB, including favorites. Results and credentials are never saved.": "历史记录仅保存在本机，各工作区互相独立。包含收藏在内，最多保留 30 天、500 条或 1 MiB。不会保存结果和凭据。",
+	"I reviewed the SQL and the intended rows.": "我已核对 SQL 和要修改的行。",
 	"I verified that this is a non-production database.": "我已核对目标，确认这不是生产数据库。",
 	"Index access": "索引访问",
 	"Index accesses": "索引访问",

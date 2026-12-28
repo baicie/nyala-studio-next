@@ -361,7 +361,15 @@ impl<'a> Parser<'a> {
 			return Err(denied());
 		};
 		let first = self.identifier()?;
-		let mut sql = format!("{verb} ");
+		// A table's ON CONFLICT REPLACE can delete a different row without
+		// counting it, and IGNORE can silently skip a change. Override both
+		// on every SQLite write, without accepting caller-supplied policies.
+		let emitted = match (self.driver, verb) {
+			(Driver::Sqlite, "INSERT INTO") => "INSERT OR ABORT INTO",
+			(Driver::Sqlite, "UPDATE") => "UPDATE OR ABORT",
+			_ => verb,
+		};
+		let mut sql = format!("{emitted} ");
 		if self.eat(Token::Period) {
 			let lower = first.to_ascii_lowercase();
 			if production(&first)
@@ -493,6 +501,9 @@ mod tests {
 				"INSERT INTO t VALUES (1); DELETE FROM t",
 				"INSERT INTO t SELECT a FROM t",
 				"INSERT OR REPLACE INTO t VALUES (1)",
+				"INSERT OR IGNORE INTO t VALUES (1)",
+				"UPDATE OR REPLACE t SET a=1 WHERE id=2",
+				"UPDATE OR IGNORE t SET a=1 WHERE id=2",
 				"INSERT IGNORE INTO t VALUES (1)",
 				"INSERT INTO t VALUES ((SELECT 1))",
 				"INSERT INTO t VALUES (1) ON CONFLICT DO NOTHING",

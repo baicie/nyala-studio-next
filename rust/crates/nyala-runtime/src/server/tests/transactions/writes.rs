@@ -394,3 +394,53 @@ fn sqlite_canonical_target_is_checked_for_production_markers() {
 		"PERMISSION_DENIED",
 	);
 }
+
+#[test]
+fn sqlite_schema_conflict_policies_cannot_replace_or_skip_previewed_rows() {
+	for policy in ["REPLACE", "IGNORE"] {
+		let dir = TempDir::new("write-constraint");
+		let path = dir.database("conflicts.db");
+		let db = rusqlite::Connection::open(&path).unwrap();
+		db.execute_batch(&format!(
+			"CREATE TABLE t(id INTEGER PRIMARY KEY, n TEXT UNIQUE ON CONFLICT {policy});
+			 INSERT INTO t VALUES (1,'a'),(2,'b');"
+		))
+		.unwrap();
+		let mut server = negotiated();
+		let key = start(&mut server, &path);
+		for statement in [
+			json!({"sql":"UPDATE t SET n='a' WHERE id=2","expectOne":true}),
+			json!({"sql":"INSERT INTO t(id,n) VALUES (3,'a')"}),
+		] {
+			let owner = write_begin(&mut server, &key);
+			let reply = transaction_rpc(
+				&mut server,
+				"write.apply",
+				&request(&owner, json!({"statements":[statement]})),
+			);
+			let error = &reply["error"]["data"];
+			assert_eq!(error["sqlState"], "2067", "{policy} {reply}");
+			assert_eq!(error["executionRollback"], "rolled_back");
+			denied(
+				&mut server,
+				"transaction.commit",
+				&request(&owner, json!({"confirmed":true})),
+				"INVALID_PARAMS",
+			);
+			assert_eq!(
+				transaction_rpc(&mut server, "transaction.rollback", &owner)["result"]["state"],
+				"rolledBack"
+			);
+			let rows = db
+				.prepare("SELECT id,n FROM t ORDER BY id")
+				.unwrap()
+				.query_map([], |row| {
+					Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+				})
+				.unwrap()
+				.collect::<Result<Vec<_>, _>>()
+				.unwrap();
+			assert_eq!(rows, [(1, "a".to_owned()), (2, "b".to_owned())]);
+		}
+	}
+}
