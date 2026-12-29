@@ -13,19 +13,27 @@ import { localize } from '../../../../../nls.js';
 import { INyalaConnectionTarget } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeRequest.js';
 import { INyalaQueryBinding, INyalaQueryContextService } from '../../query/common/nyalaQueryContext.js';
 import { isTerminalState } from '../../query/common/nyalaQueryExecution.js';
-import { INyalaQueryExecutionService, INyalaResultLease } from '../../query/common/nyalaQueryExecutionService.js';
+import { INyalaQueryExecutionService, INyalaResultLease, INyalaRunOptions } from '../../query/common/nyalaQueryExecutionService.js';
 import type { INyalaQueryResultsState } from '../../query/common/nyalaQueryResultsService.js';
 import { INyalaObjectLocation, NYALA_PREVIEW_PREFIX, qualifiedName, quoteIdentifier, sameSession } from './nyalaCatalog.js';
+import { filteredStatement, INyalaFilterScope } from './nyalaTableFilter.js';
 
 const pageSize = 100;
 
 /** OFFSET is an internal bounded integer. All identifiers come from the original catalog, quoted separately. */
 export function previewQuery(table: Pick<INyalaObjectLocation, 'name' | 'schema'>, keys: readonly string[], driver: INyalaConnectionTarget['driver'], offset: number): string {
-	if (!Number.isSafeInteger(offset) || offset < 0 || (driver !== 'sqlite' && !table.schema)) {
+	if (driver !== 'sqlite' && !table.schema) {
 		throw new Error(localize('nyala.preview.invalid', "The requested page or schema is invalid."));
 	}
 	const order = keys.length ? ' ORDER BY ' + keys.map(key => quoteIdentifier(key, driver)).join(', ') : '';
-	return `SELECT * FROM ${qualifiedName(table.name, table.schema, driver)}${order} LIMIT ${pageSize + 1} OFFSET ${offset}`;
+	return `SELECT * FROM ${qualifiedName(table.name, table.schema, driver)}${order}${pageClause(offset)}`;
+}
+
+function pageClause(offset: number): string {
+	if (!Number.isSafeInteger(offset) || offset < 0) {
+		throw new Error(localize('nyala.preview.invalid', "The requested page or schema is invalid."));
+	}
+	return ` LIMIT ${pageSize + 1} OFFSET ${offset}`;
 }
 
 interface IObjectResult {
@@ -43,7 +51,7 @@ interface IObjectResult {
  */
 export async function withObjectResult<T>(
 	contexts: INyalaQueryContextService, executions: INyalaQueryExecutionService, table: INyalaObjectLocation,
-	token: CancellationToken, statement: (driver: INyalaConnectionTarget['driver']) => string,
+	token: CancellationToken, statement: (driver: INyalaConnectionTarget['driver']) => { readonly sql: string; readonly bindings?: INyalaRunOptions['bindings'] },
 	consume: (result: IObjectResult) => Promise<T>, deadline = 40_000,
 ): Promise<T> {
 	if (token.isCancellationRequested) {
@@ -76,8 +84,8 @@ export async function withObjectResult<T>(
 			}
 		};
 		assertBound();
-		const sql = statement(binding.driver ?? 'sqlite');
-		const started = await raceCancellationError(executions.execute(queryId, sql, 'statement'), request.token);
+		const { sql, bindings } = statement(binding.driver ?? 'sqlite');
+		const started = await raceCancellationError(executions.execute(queryId, sql, 'statement', bindings ? { bindings } : undefined), request.token);
 		if (!started.ok) {
 			throw new Error(started.message);
 		}
@@ -108,8 +116,14 @@ export async function withObjectResult<T>(
 	}
 }
 
-export async function loadObjectPage(contexts: INyalaQueryContextService, executions: INyalaQueryExecutionService, table: INyalaObjectLocation, keys: readonly string[], offset: number, token: CancellationToken): Promise<INyalaQueryResultsState> {
-	return withObjectResult<INyalaQueryResultsState>(contexts, executions, table, token, driver => previewQuery(table, keys, driver, offset), async ({ queryId, binding, lease, elapsedMs, token: readToken }) => {
+export async function loadObjectPage(contexts: INyalaQueryContextService, executions: INyalaQueryExecutionService, table: INyalaObjectLocation, keys: readonly string[], offset: number, token: CancellationToken, scope?: INyalaFilterScope): Promise<INyalaQueryResultsState> {
+	return withObjectResult<INyalaQueryResultsState>(contexts, executions, table, token, driver => {
+		if (!scope) {
+			return { sql: previewQuery(table, keys, driver, offset) };
+		}
+		const statement = filteredStatement(table, driver, scope);
+		return { ...statement, sql: statement.sql + pageClause(offset) };
+	}, async ({ queryId, binding, lease, elapsedMs, token: readToken }) => {
 		const result = await raceCancellationError(executions.fetchPage(lease, null, pageSize + 1), readToken);
 		if (readToken.isCancellationRequested) {
 			throw new CancellationError();

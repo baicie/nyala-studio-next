@@ -314,6 +314,50 @@ export async function checkCatalog(database: string, addConnection: (page: Page,
 		await checkPage(page, 1, 100, 'A');
 		return 'all 105 rows and four columns exported to typed JSON without replacing the preview';
 	});
+	await step('P11 filter and sort the whole table across pages', async page => {
+		const object = page.locator(OBJECT);
+		await object.locator('.nyala-object-filter').click();
+		const panel = object.locator('.nyala-filter');
+		await panel.locator('.nyala-filter-add-condition').click();
+		const condition = panel.locator('.nyala-filter-condition');
+		await condition.locator('select[name=column]').selectOption('0');
+		await condition.locator('select[name=operator]').selectOption('ge');
+		await condition.locator('input[name=value]').fill('3');
+		await panel.locator('.nyala-filter-add-sort').click();
+		const sort = panel.locator('.nyala-filter-sort');
+		await sort.locator('select[name=column]').selectOption('0');
+		await sort.locator('select[name=direction]').selectOption('desc');
+		await panel.locator('.nyala-filter-apply').click();
+		await until('sorted first page starts at 105', async () => (await texts(page, CELLS))[0] === '105');
+		check(await object.locator('.nyala-object-edit').isDisabled() && await object.locator('.nyala-object-import').isDisabled(), 'Editing must remain unavailable in filtered data');
+		await object.getByRole('button', { name: 'Next', exact: true }).click();
+		await until('sorted second page ends at 3', async () => {
+			const cells = await texts(page, CELLS);
+			return cells[0] === '5' && cells.includes('row-3') && !cells.includes('row-2');
+		});
+		await object.getByRole('button', { name: 'Reload Page', exact: true }).click();
+		await until('filtered page reloaded', async () => (await texts(page, OBJECT + ' .nyala-object-page'))[0] === 'Rows 101\u2013103' && (await texts(page, CELLS))[0] === '5');
+		return 'descending order over 103 matches, page two reloaded, edit and import disabled';
+	});
+	await step('P11 export every match and clear the table filters', async page => {
+		const object = page.locator(OBJECT);
+		const file = join(dirname(database), 'matches.json');
+		await object.locator('.nyala-object-export').click();
+		await pick(page, 'All Matching Rows');
+		await pick(page, 'JSON');
+		const input = page.locator(QUICK_INPUT);
+		await until('matching export filename', async () => (await input.inputValue({ timeout: 800 })).endsWith('nyala-table.json'));
+		await input.fill(file);
+		await until('matching export directory', async () => await input.inputValue() === file && (await texts(page, ROW_LABEL)).includes('existing.json'));
+		await input.press('Enter');
+		await until('matching export complete', async () => existsSync(file));
+		const result = JSON.parse(readFileSync(file, 'utf8'));
+		check(result.rows.length === 103 && result.rows.every((row: { value?: string }[], i: number) => row[2].value === 'row-' + (105 - i)), 'Expected all matches in descending order');
+		await object.locator('.nyala-object-filter-clear').click();
+		await checkPage(page, 1, 100, 'A');
+		check(await object.locator('.nyala-object-edit').isEnabled() && await object.locator('.nyala-object-import').isEnabled(), 'Clearing must restore editing');
+		return 'typed JSON contains rows 105 through 3, clearing restored the original first page and controls';
+	});
 	await step('P7.1 search opens an independent view page', async page => {
 		await runCommand(page, 'Nyala: Find Database Object');
 		const input = page.locator(QUICK_INPUT);

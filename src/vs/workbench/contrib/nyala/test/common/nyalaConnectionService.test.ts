@@ -266,6 +266,28 @@ suite('Nyala connection service', () => {
 		assert.strictEqual(bridge.calls.length, reopened, 'never adopts a replacement session');
 	});
 
+	test('filtered pages bind data separately on the original session, preserve offsets and release the lease', async () => {
+		bridge.state = { ...bridge.state, supportsBindings: true };
+		bridge.states.fire(bridge.state);
+		const { contexts, executions, location } = await previewServices();
+		const columns = [{ ordinal: 0, name: 'label', nativeType: 'TEXT', nullable: true }];
+		const value = 'O\'Brien -- ?';
+		bridge.answers.set(NyalaRuntimeCommand.ResultFetchPage, { ok: true, runtimeGeneration: 1, result: { columns, rows: [], hasMore: false, nextCursor: null } });
+		const page = loadObjectPage(contexts, executions, location, [], 100, CancellationToken.None, {
+			metadata: { columns }, filter: { match: 'all', conditions: [{ column: 0, operator: 'eq', value }], order: [] }
+		});
+		await timeout(0);
+		bridge.queries.fire({ runtimeGeneration: 1, state: 'completed', executionId: 'ex_1', sequence: 2, resultIds: ['rs_1'] });
+		const result = await page;
+		const call = bridge.calls.find(item => item.command === NyalaRuntimeCommand.QueryExecute)!.params as { sql: string; bindings: unknown };
+		assert.ok(call.sql.includes(' WHERE ') && call.sql.endsWith(' LIMIT 101 OFFSET 100'));
+		assert.ok(!call.sql.includes(value));
+		assert.deepStrictEqual(call.bindings, [{ type: 'text', value }]);
+		assert.strictEqual(result.rowOffset, 100);
+		assert.strictEqual(contexts.get(result.queryId!), undefined);
+		assert.strictEqual(bridge.commands().filter(command => command === NyalaRuntimeCommand.ResultRelease).length, 1);
+	});
+
 	test('stopping an object preview releases its context and cancels the specific execution', async () => {
 		const { contexts, executions, location } = await previewServices();
 		const cancel = store.add(new CancellationTokenSource());
