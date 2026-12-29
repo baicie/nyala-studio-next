@@ -61,6 +61,10 @@
 	min-height: 5em;
 }
 
+.nyala-object-page-view[hidden] {
+	display: none;
+}
+
 .nyala-object-structure {
 	flex: 1;
 	overflow: auto;

@@ -28,7 +28,10 @@ export function parseBinding(value: string): INyalaQueryExecuteParamsBindingsIte
 			return { type: 'integer', value };
 		}
 		if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[Ee][+-]?\d+)?$/.test(value)) {
-			return Number.isFinite(Number(value)) ? { type: 'real', value } : undefined;
+			const real = Number(value);
+			// A nonzero significand must not silently become zero in the bound double.
+			const underflow = real === 0 && /[1-9]/.test(value.split(/[Ee]/, 1)[0]);
+			return Number.isFinite(real) && !underflow ? { type: 'real', value } : undefined;
 		}
 	}
 	const text = forceText ? value.slice(5) : value;

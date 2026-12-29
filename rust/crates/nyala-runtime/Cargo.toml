@@ -1,7 +1,7 @@
 [package]
 name = "nyala-runtime"
 # Reported as `runtimeBuild` in the runtime.hello result.
-version = "1.0.0-rc.4"
+version = "1.0.0-rc.5"
 description = "Nyala Studio SQL Runtime sidecar speaking Nyala RPC v1 over stdio"
 edition.workspace = true
 rust-version.workspace = true

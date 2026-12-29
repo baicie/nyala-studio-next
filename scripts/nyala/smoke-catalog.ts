@@ -5,7 +5,8 @@
 
 
 /** Installed-app checks for connections and session-bound object pages. No clipboard access. */
-import { basename } from 'node:path';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Page } from 'playwright-core';
 import {
@@ -264,6 +265,54 @@ export async function checkCatalog(database: string, addConnection: (page: Page,
 			db.close();
 		}
 		return 'UPDATE, DELETE, INSERT with placeholders, explicit NULL, before/after, read-only default, discard preserved all 105 rows';
+	});
+	await step('P10 import CSV into a local draft and decline authorization', async page => {
+		const file = join(dirname(database), 'incoming.csv');
+		writeFileSync(file, 'title,id,note\r\n"spring, garden",106,""\r\nsecond,107,\r\n', { flag: 'wx' });
+		const object = page.locator(OBJECT);
+		await object.locator('.nyala-object-import').click();
+		const input = page.locator(QUICK_INPUT);
+		await input.fill(file, { timeout: 10_000 });
+		await until('local CSV in file picker', async () => await input.inputValue() === file && (await texts(page, ROW_LABEL)).includes(basename(file)));
+		await input.press('Enter');
+		await object.locator('.nyala-import-stage').click({ timeout: 10_000 });
+		await object.locator('.nyala-edit-preview').click();
+		const changes = object.locator('.nyala-edit-changes');
+		const preview = await changes.innerText({ timeout: 8_000 });
+		const sql = await changes.locator('td.nyala-object-ddl').allTextContents();
+		check(sql.length === 2 && sql.every(line => line.includes('INSERT') && line.includes('?') && !line.includes('garden')), 'Expected two bound inserts');
+		check(['spring, garden', '107', 'NULL', '""', 'DEFAULT'].every(text => preview.includes(text)), 'Missing CSV mapping or value states');
+		await object.locator('.nyala-edit-apply').click();
+		await pick(page, 'Stay read-only');
+		await object.locator('.nyala-edit-discard').click({ timeout: 8_000 });
+		await page.locator('.monaco-dialog-box').getByRole('button', { name: 'Discard Draft' }).click({ timeout: 8_000 });
+		await checkPage(page, 1, 100, 'A');
+		const db = new DatabaseSync(database, { readOnly: true });
+		try {
+			check(db.prepare('SELECT count(*) AS n FROM catalog_rows').get()?.n === 105, 'Declined import changed the fixture');
+		} finally {
+			db.close();
+		}
+		return 'two mapped inserts, empty text, NULL, default, read-only cancellation and unchanged database';
+	});
+	await step('P10 export the complete table beyond the visible page', async page => {
+		const object = page.locator(OBJECT);
+		const directory = dirname(database);
+		const marker = 'existing.json';
+		writeFileSync(join(directory, marker), '[]', { flag: 'wx' });
+		const file = join(directory, 'all-rows.json');
+		await object.locator('.nyala-object-export').click();
+		await pick(page, 'JSON');
+		const input = page.locator(QUICK_INPUT);
+		await until('table export filename', async () => (await input.inputValue({ timeout: 800 })).endsWith('nyala-table.json'), 10_000);
+		await input.fill(file);
+		await until('table export directory', async () => await input.inputValue() === file && (await texts(page, ROW_LABEL)).includes(marker));
+		await input.press('Enter');
+		await until('complete table export', async () => existsSync(file), 15_000);
+		const result = JSON.parse(readFileSync(file, 'utf8'));
+		check(result.rows.length === 105 && result.columns.length === 4 && result.rows.some((row: { value?: string }[]) => row[2].value === 'row-105'), 'Export omitted a row outside the current page');
+		await checkPage(page, 1, 100, 'A');
+		return 'all 105 rows and four columns exported to typed JSON without replacing the preview';
 	});
 	await step('P7.1 search opens an independent view page', async page => {
 		await runCommand(page, 'Nyala: Find Database Object');

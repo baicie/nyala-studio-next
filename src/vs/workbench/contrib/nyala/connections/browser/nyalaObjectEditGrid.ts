@@ -19,6 +19,12 @@ function display(value: string | null | undefined, text: boolean): string {
 	return value === undefined ? 'DEFAULT' : value === null ? 'NULL' : text ? JSON.stringify(value) : value;
 }
 
+function unavailableMessage(edits: NyalaObjectEdits): string {
+	return edits.sourceCatalog
+		? localize('nyala.import.unavailable', "The original session or catalog has changed. Discard the draft and import the file again.")
+		: localize('nyala.edit.lost', "The original session is unavailable. This draft cannot be submitted to a different session.");
+}
+
 /** Editing has one input and a small window of draft rows. The underlying preview grid is released. */
 export class NyalaObjectEditGrid extends Disposable {
 	private readonly bar: HTMLElement;
@@ -49,7 +55,7 @@ export class NyalaObjectEditGrid extends Disposable {
 		this.count = append(this.bar, $('span.nyala-object-page'));
 		this.status = append(parent, $('p.nyala-object-hint', { role: 'status' }));
 		if (!connected) {
-			this.status.textContent = localize('nyala.edit.lost', "The original session is unavailable. This draft cannot be submitted to a different session.");
+			this.status.textContent = unavailableMessage(edits);
 		}
 		this.add = this.button('add', localize('nyala.edit.add', "Add Row"), () => {
 			this.edits.change(model => this.row = model.add());
@@ -114,7 +120,9 @@ export class NyalaObjectEditGrid extends Disposable {
 		}));
 		this.render();
 		if (connected) {
-			this.status.textContent = localize('nyala.edit.hint', "Local draft in primary key order. Select a cell and edit its value above, or press Enter. Preview the batch before committing.");
+			this.status.textContent = edits.sourceCatalog
+				? localize('nyala.import.hint', "Local draft in file order. Review the values and preview the batch before committing.")
+				: localize('nyala.edit.hint', "Local draft in primary key order. Select a cell and edit its value above, or press Enter. Preview the batch before committing.");
 		}
 		if (draft.rows.length) {
 			this.active?.focus();
@@ -244,7 +252,7 @@ export class NyalaObjectReview extends Disposable {
 		const status = append(parent, $('p.nyala-object-hint', { role: 'status' }));
 		status.textContent = edits.busy ? localize('nyala.edit.busy', "Waiting for write authorization or transaction completion…")
 			: edits.unknown ? localize('nyala.edit.unknown', "The commit outcome is unknown. Check the database before making further changes. This batch cannot be retried.")
-				: edits.problem ?? (!connected ? localize('nyala.edit.lost', "The original session is unavailable. This draft cannot be submitted to a different session.")
+				: edits.problem ?? (!connected ? unavailableMessage(edits)
 					: localize('nyala.edit.review', "Review the original and proposed values. All statements run in one transaction. A conflict rolls back the entire batch."));
 		status.classList.toggle('nyala-edit-warning', !!edits.problem || edits.unknown || !connected);
 		const region = append(parent, $('.nyala-object-structure.nyala-edit-changes', { tabindex: 0, role: 'region', 'aria-label': localize('nyala.edit.preview', "Preview Changes") }));

@@ -78,7 +78,7 @@ else {
 	// Running out of sources
 	if (Object.keys(product).length === 0) {
 		Object.assign(product, {
-			version: '1.0.0-rc.4',
+			version: '1.0.0-rc.5',
 			extensionApiVersion: '1.151.1',
 			nameShort: 'Nyala Studio Dev',
 			nameLong: 'Nyala Studio Dev',
