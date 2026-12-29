@@ -34,6 +34,7 @@
 	margin-block: var(--vscode-spacing-size80);
 }
 
+.nyala-object-size,
 .nyala-filter select {
 	box-sizing: border-box;
 	max-width: 100%;
@@ -47,6 +48,7 @@
 	border-radius: var(--vscode-cornerRadius-small);
 }
 
+.nyala-object-size:focus-visible,
 .nyala-filter select:focus-visible {
 	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
 	outline-offset: 1px;

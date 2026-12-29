@@ -19,7 +19,7 @@ import { NyalaRequestError } from '../../../../../platform/nyalaRuntime/common/n
 import { TestStorageService } from '../../../../test/common/workbenchTestServices.js';
 import { NyalaQueryContextService } from '../../query/common/nyalaQueryContextService.js';
 import { NyalaQueryExecutionService } from '../../query/common/nyalaQueryExecutionService.js';
-import { loadObjectPage, previewQuery } from '../../connections/common/nyalaObjectPreview.js';
+import { countObjectRows, loadObjectPage, previewQuery } from '../../connections/common/nyalaObjectPreview.js';
 import { INyalaConnectionService, INyalaRuntimeBridge, NyalaConnectionService, NYALA_PROFILES_STORAGE_KEY, PROFILE_ID_PATTERN, parseStoredProfiles } from '../../connections/common/nyalaConnectionService.js';
 
 /**
@@ -222,6 +222,18 @@ suite('Nyala connection service', () => {
 		assert.throws(() => previewQuery({ name: 'a' }, [], 'postgresql', 0));
 	});
 
+	test('object preview bounds the selected batch and the last displayed row number', () => {
+		const table = { name: 'data', schema: 'inventory' };
+		for (const size of [25, 50, 100]) {
+			const offset = Number.MAX_SAFE_INTEGER - size;
+			assert.strictEqual(previewQuery(table, [], 'postgresql', offset, size), `SELECT * FROM "inventory"."data" LIMIT ${size + 1} OFFSET ${offset}`);
+			assert.throws(() => previewQuery(table, [], 'postgresql', offset + 1, size));
+		}
+		for (const size of [-1, 0, 10, 25.5, 101, NaN, Infinity]) {
+			assert.throws(() => previewQuery(table, [], 'postgresql', 0, size));
+		}
+	});
+
 	async function previewServices() {
 		const id = await addProfile();
 		await service.connect(id);
@@ -247,13 +259,15 @@ suite('Nyala connection service', () => {
 		const columns = [{ name: 'id', ordinal: 0, nativeType: 'INT' }];
 		const rows = [[{ type: 'int64', text: '1' }]];
 		bridge.answers.set(NyalaRuntimeCommand.ResultFetchPage, { ok: true, runtimeGeneration: 1, result: { columns, rows, hasMore: true, nextCursor: 'next' } });
-		const page = loadObjectPage(contexts, executions, location, ['id'], 50, CancellationToken.None);
+		const page = loadObjectPage(contexts, executions, location, ['id'], 50, CancellationToken.None, undefined, 25);
 		await timeout(0);
 		bridge.queries.fire({ runtimeGeneration: 1, state: 'completed', executionId: 'ex_1', sequence: 2, resultIds: ['rs_1'] });
 		const result = await page;
 		assert.strictEqual(result.hasMore, true);
 		assert.deepStrictEqual(result.rows, rows);
 		assert.strictEqual(result.rowOffset, 50);
+		assert.deepStrictEqual(bridge.calls.filter(call => call.command === NyalaRuntimeCommand.ResultFetchPage).map(call => call.params),
+			[{ resultId: 'rs_1', limit: 26 }]);
 		assert.strictEqual(contexts.get(result.queryId!), undefined);
 		assert.strictEqual(bridge.commands().filter(command => command === NyalaRuntimeCommand.ResultRelease).length, 1);
 		await service.disconnect(location.handle.profileId);
@@ -263,7 +277,78 @@ suite('Nyala connection service', () => {
 		await service.connect(location.handle.profileId);
 		const reopened = bridge.calls.length;
 		await assert.rejects(loadObjectPage(contexts, executions, location, [], 0, CancellationToken.None));
+		await assert.rejects(countObjectRows(contexts, executions, location, CancellationToken.None));
 		assert.strictEqual(bridge.calls.length, reopened, 'never adopts a replacement session');
+	});
+
+	test('a matching count uses the original bindings and retains full integer precision', async () => {
+		bridge.state = { ...bridge.state, supportsBindings: true };
+		bridge.states.fire(bridge.state);
+		const { contexts, executions, location } = await previewServices();
+		const columns = [{ ordinal: 0, name: 'label', nativeType: 'TEXT', nullable: true }];
+		const value = 'O\'Brien -- ?';
+		const rows = [[{ type: 'int64', text: '9007199254740993' }]];
+		bridge.answers.set(NyalaRuntimeCommand.ResultFetchPage, { ok: true, runtimeGeneration: 1, result: { columns, rows, hasMore: false, nextCursor: null } });
+		const count = countObjectRows(contexts, executions, location, CancellationToken.None, {
+			metadata: { columns }, filter: { match: 'all', conditions: [{ column: 0, operator: 'eq', value }], order: [{ column: 0, direction: 'desc' }] }
+		});
+		await timeout(0);
+		const id = executions.getExecutionById('ex_1')!.snapshot.queryId;
+		bridge.queries.fire({ runtimeGeneration: 1, state: 'completed', executionId: 'ex_1', sequence: 2, resultIds: ['rs_1'] });
+		assert.strictEqual(await count, 9007199254740993n);
+		const call = bridge.calls.find(item => item.command === NyalaRuntimeCommand.QueryExecute)!.params as { sql: string; bindings: object[] };
+		assert.strictEqual(call.sql, 'SELECT COUNT(*) FROM "items" AS t WHERE t."label" = ?');
+		assert.deepStrictEqual(call.bindings, [{ type: 'text', value }]);
+		assert.strictEqual(contexts.get(id), undefined);
+		assert.strictEqual(bridge.commands().filter(command => command === NyalaRuntimeCommand.ResultRelease).length, 1);
+	});
+
+	test('counts accept a single exact nonnegative integer and reject partial or malformed results', async () => {
+		const { contexts, executions, location } = await previewServices();
+		const columns = [{ ordinal: 0, name: 'COUNT(*)', nativeType: 'INTEGER' }];
+		const zero = { type: 'int64', text: '0' };
+		const result = { columns, rows: [[zero]], hasMore: false, nextCursor: null };
+		const read = async (reply: object) => {
+			bridge.answers.set(NyalaRuntimeCommand.ResultFetchPage, { ok: true, runtimeGeneration: 1, result: reply });
+			const count = countObjectRows(contexts, executions, { ...location, name: 'a"b', kind: 'view' }, CancellationToken.None);
+			await timeout(0);
+			bridge.queries.fire({ runtimeGeneration: 1, state: 'completed', executionId: 'ex_1', sequence: 2, resultIds: ['rs_1'] });
+			return count;
+		};
+		assert.strictEqual(await read(result), 0n);
+		const call = bridge.calls.find(item => item.command === NyalaRuntimeCommand.QueryExecute)!.params as { sql: string };
+		assert.strictEqual(call.sql, 'SELECT COUNT(*) FROM "a""b"');
+		assert.strictEqual(await read({ ...result, rows: [[{ type: 'decimal', text: '18446744073709551615' }]] }), 18446744073709551615n);
+		for (const invalid of [
+			{ columns: [] }, { rows: [] }, { rows: [[zero, zero]] }, { rows: [[zero], [zero]] }, { hasMore: true, nextCursor: 'more' },
+			{ rows: [[{ type: 'float64', value: 1 }]] }, { rows: [[{ type: 'null' }]] },
+			{ rows: [[{ type: 'int64', text: '9223372036854775808' }]] }, { rows: [[{ type: 'int64', text: 123 }]] },
+			...['-1', '+1', '0.1', '00', '2e5', '18446744073709551616'].map(text => ({ rows: [[{ type: 'decimal', text }]] }))
+		]) {
+			await assert.rejects(read({ ...result, ...invalid }), /valid row count/);
+		}
+		assert.strictEqual(bridge.commands().filter(command => command === NyalaRuntimeCommand.ResultRelease).length,
+			bridge.commands().filter(command => command === NyalaRuntimeCommand.ResultFetchPage).length);
+	});
+
+	test('stopping a count during fetch releases the lease and ignores the late total', async () => {
+		const { contexts, executions, location } = await previewServices();
+		const cancel = store.add(new CancellationTokenSource());
+		const delayed = bridge.hold(NyalaRuntimeCommand.ResultFetchPage);
+		const columns = [{ ordinal: 0, name: 'COUNT(*)', nativeType: 'INTEGER' }];
+		const rows = [[{ type: 'int64', text: '9' }]];
+		bridge.answers.set(NyalaRuntimeCommand.ResultFetchPage, { ok: true, runtimeGeneration: 1, result: { columns, rows, hasMore: false, nextCursor: null } });
+		const count = countObjectRows(contexts, executions, location, cancel.token);
+		await timeout(0);
+		const id = executions.getExecutionById('ex_1')!.snapshot.queryId;
+		bridge.queries.fire({ runtimeGeneration: 1, state: 'completed', executionId: 'ex_1', sequence: 2, resultIds: ['rs_1'] });
+		await timeout(0);
+		assert.strictEqual(bridge.commands().at(-1), NyalaRuntimeCommand.ResultFetchPage);
+		cancel.cancel();
+		await assert.rejects(count, { name: 'Canceled' });
+		await delayed.complete();
+		assert.strictEqual(contexts.get(id), undefined);
+		assert.strictEqual(bridge.commands().filter(command => command === NyalaRuntimeCommand.ResultRelease).length, 1);
 	});
 
 	test('filtered pages bind data separately on the original session, preserve offsets and release the lease', async () => {
@@ -272,18 +357,20 @@ suite('Nyala connection service', () => {
 		const { contexts, executions, location } = await previewServices();
 		const columns = [{ ordinal: 0, name: 'label', nativeType: 'TEXT', nullable: true }];
 		const value = 'O\'Brien -- ?';
-		bridge.answers.set(NyalaRuntimeCommand.ResultFetchPage, { ok: true, runtimeGeneration: 1, result: { columns, rows: [], hasMore: false, nextCursor: null } });
+		const rows = Array.from({ length: 51 }, () => [{ type: 'string', value }]);
+		bridge.answers.set(NyalaRuntimeCommand.ResultFetchPage, { ok: true, runtimeGeneration: 1, result: { columns, rows, hasMore: false, nextCursor: null } });
 		const page = loadObjectPage(contexts, executions, location, [], 100, CancellationToken.None, {
 			metadata: { columns }, filter: { match: 'all', conditions: [{ column: 0, operator: 'eq', value }], order: [] }
-		});
+		}, 50);
 		await timeout(0);
 		bridge.queries.fire({ runtimeGeneration: 1, state: 'completed', executionId: 'ex_1', sequence: 2, resultIds: ['rs_1'] });
 		const result = await page;
 		const call = bridge.calls.find(item => item.command === NyalaRuntimeCommand.QueryExecute)!.params as { sql: string; bindings: unknown };
-		assert.ok(call.sql.includes(' WHERE ') && call.sql.endsWith(' LIMIT 101 OFFSET 100'));
+		assert.ok(call.sql.includes(' WHERE ') && call.sql.endsWith(' LIMIT 51 OFFSET 100'));
 		assert.ok(!call.sql.includes(value));
 		assert.deepStrictEqual(call.bindings, [{ type: 'text', value }]);
 		assert.strictEqual(result.rowOffset, 100);
+		assert.deepStrictEqual([result.rows.length, result.hasMore], [50, true]);
 		assert.strictEqual(contexts.get(result.queryId!), undefined);
 		assert.strictEqual(bridge.commands().filter(command => command === NyalaRuntimeCommand.ResultRelease).length, 1);
 	});

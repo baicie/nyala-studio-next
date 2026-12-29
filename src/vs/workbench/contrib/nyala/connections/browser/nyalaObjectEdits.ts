@@ -26,6 +26,7 @@ export class NyalaObjectEdits extends Disposable {
 	private request: CancellationTokenSource | undefined;
 	private uncertain = false;
 	private history: readonly number[] = [0];
+	private batchSize = 100;
 	private error: string | undefined;
 	cursor = { row: 0, column: 0 };
 
@@ -46,18 +47,20 @@ export class NyalaObjectEdits extends Disposable {
 	get sourceCatalog(): INyalaCatalog | undefined { return this.catalog; }
 	get draft(): NyalaGridDraft | undefined { return this.model; }
 	get offsets(): readonly number[] { return this.history; }
+	get pageSize(): number { return this.batchSize; }
 	get dirty(): boolean { return !!this.model?.count; }
 	get preview(): readonly INyalaRowChange[] | undefined { return this.reviewing?.changes; }
 	get busy(): boolean { return !!this.request; }
 	get unknown(): boolean { return this.uncertain; }
 	get problem(): string | undefined { return this.error; }
 
-	start(draft: NyalaGridDraft, offsets: readonly number[], catalog?: INyalaCatalog): void {
+	start(draft: NyalaGridDraft, offsets: readonly number[], catalog?: INyalaCatalog, pageSize = 100): void {
 		if (!this.model && !this._store.isDisposed) {
 			this.catalog = catalog;
 			this.model = draft;
 			this.cursor = { row: 0, column: 0 };
 			this.history = offsets.slice();
+			this.batchSize = pageSize;
 			// An import arrives populated, before a grid input can emit its first edit.
 			if (this.dirty) {
 				this.dirtyChanged.fire();

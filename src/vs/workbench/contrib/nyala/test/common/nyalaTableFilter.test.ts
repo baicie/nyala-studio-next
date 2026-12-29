@@ -73,6 +73,26 @@ suite('Nyala table filter statements', () => {
 		assert.deepStrictEqual(build({}), { sql: 'SELECT * FROM "a.b"."order" AS t ORDER BY t."id" ASC, t."part" ASC' });
 	});
 
+	test('counts matching view rows using the same bound predicates without sorting or paging', () => {
+		const filter: INyalaTableFilter = {
+			match: 'any', conditions: [condition(1, 'isNull'), condition(1, 'contains', '书%_!'), condition(0, 'gt', '5')],
+			order: [{ column: 1, direction: 'desc' }]
+		};
+		for (const driver of ['sqlite', 'postgresql', 'mysql'] as const) {
+			const target = { ...table, kind: 'view' as const, schema: driver === 'sqlite' ? undefined : 'a.b' };
+			const statement = filteredStatement(target, driver, { metadata, filter }, 'count');
+			const sql = driver === 'mysql'
+				? 'SELECT COUNT(*) FROM `a.b`.`order` AS t WHERE t.`label` IS NULL OR t.`label` LIKE ? ESCAPE \'!\' OR t.`id` > ?'
+				: driver === 'sqlite'
+					? 'SELECT COUNT(*) FROM "order" AS t WHERE t."label" IS NULL OR t."label" LIKE ? ESCAPE \'!\' OR t."id" > ?'
+					: 'SELECT COUNT(*) FROM "a.b"."order" AS t WHERE t."label" IS NULL OR t."label" LIKE $1 ESCAPE \'!\' OR t."id" > $2';
+			assert.deepStrictEqual(statement, { sql, bindings: [{ type: 'text', value: '%书!%!_!!%' }, { type: 'integer', value: '5' }] });
+			assert.throws(() => filteredStatement(target, driver, { metadata, filter: { ...filter, conditions: [condition(6, 'isNull')] } }, 'count'));
+		}
+		assert.deepStrictEqual(filteredStatement(table, 'postgresql', { metadata, filter: { ...filter, conditions: [] } }, 'count'),
+			{ sql: 'SELECT COUNT(*) FROM "a.b"."order" AS t' });
+	});
+
 	test('uses a conservative operator set for booleans and unknown types', () => {
 		assert.deepStrictEqual(filterOperators('tinyint(1)', 'mysql'), ['eq', 'ne', 'isNull', 'notNull']);
 		assert.deepStrictEqual(filterOperators('blob', 'sqlite'), ['isNull', 'notNull']);

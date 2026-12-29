@@ -339,6 +339,34 @@ export async function checkCatalog(database: string, addConnection: (page: Page,
 		await until('filtered page reloaded', async () => (await texts(page, OBJECT + ' .nyala-object-page'))[0] === 'Rows 101\u2013103' && (await texts(page, CELLS))[0] === '5');
 		return 'descending order over 103 matches, page two reloaded, edit and import disabled';
 	});
+	await step('P12 count and navigate the filtered table', async page => {
+		const object = page.locator(OBJECT);
+		const total = object.locator('.nyala-object-total');
+		const batch = async (from: number, to: number) => {
+			await until('filtered rows ' + from + ' to ' + to, async () =>
+				(await texts(page, OBJECT + ' .nyala-object-page'))[0] === 'Rows ' + from + '\u2013' + to &&
+				(await texts(page, CELLS))[0] === String(106 - from));
+			check(await total.textContent() === 'Matching rows: 103', 'Filtered count changed during navigation');
+		};
+		check(await total.textContent() === 'Rows not counted', 'Reload must invalidate the row count');
+		await object.locator('.nyala-object-count').click();
+		await until('exact filtered count', async () => await total.textContent() === 'Matching rows: 103');
+		const size = object.locator('.nyala-object-size');
+		await size.selectOption('25');
+		await batch(101, 103);
+		const row = object.locator('.nyala-object-row');
+		await row.fill('52');
+		await row.press('Enter');
+		await batch(52, 76);
+		await object.locator('.nyala-object-first').click();
+		await batch(1, 25);
+		await object.locator('.nyala-object-last').click();
+		await batch(101, 103);
+		check(await object.locator('.nyala-object-edit').isDisabled() && await object.locator('.nyala-object-import').isDisabled(), 'Navigation unlocked filtered writes');
+		await size.selectOption('100');
+		await batch(101, 103);
+		return 'counted 103 matches, resized to 25, jumped to row 52, verified last and first batches in descending order';
+	});
 	await step('P11 export every match and clear the table filters', async page => {
 		const object = page.locator(OBJECT);
 		const file = join(dirname(database), 'matches.json');
@@ -358,6 +386,23 @@ export async function checkCatalog(database: string, addConnection: (page: Page,
 		check(await object.locator('.nyala-object-edit').isEnabled() && await object.locator('.nyala-object-import').isEnabled(), 'Clearing must restore editing');
 		return 'typed JSON contains rows 105 through 3, clearing restored the original first page and controls';
 	});
+	await step('P12 count the full table and reject invalid positions', async page => {
+		const object = page.locator(OBJECT);
+		const total = object.locator('.nyala-object-total');
+		check(await total.textContent() === 'Rows not counted', 'Clearing filters retained a stale count');
+		await object.locator('.nyala-object-count').click();
+		await until('full table count', async () => await total.textContent() === 'Total rows: 105');
+		await object.locator('.nyala-object-row').fill('106');
+		await object.locator('.nyala-object-go').click();
+		await until('out-of-range row', async () => (await texts(page, OBJECT + ' .nyala-object-page'))[0] === 'Invalid row number.');
+		check((await texts(page, CELLS))[0] === '1', 'Invalid jump changed the displayed rows');
+		await object.locator('.nyala-object-last').click();
+		await checkPage(page, 101, 105, 'A');
+		await object.getByRole('button', { name: 'Reload Page', exact: true }).click();
+		await until('reload cleared old count', async () => await total.textContent() === 'Rows not counted');
+		await checkPage(page, 101, 105, 'A');
+		return 'counted 105 rows, rejected row 106, moved to the last batch and reloaded without a stale count';
+	});
 	await step('P7.1 search opens an independent view page', async page => {
 		await runCommand(page, 'Nyala: Find Database Object');
 		const input = page.locator(QUICK_INPUT);
@@ -368,6 +413,8 @@ export async function checkCatalog(database: string, addConnection: (page: Page,
 		await page.locator(OBJECT + ' h2').filter({ hasText: 'catalog_view' }).waitFor({ timeout: 10_000 });
 		await section(page, 'Data');
 		await until('the expected view row', async () => (await texts(page, CELLS))[0] === 'row-105');
+		await page.locator(OBJECT + ' .nyala-object-count').click();
+		await until('view count', async () => (await texts(page, OBJECT + ' .nyala-object-total'))[0] === 'Total rows: 1');
 		await closeObject(page);
 		await page.locator(OBJECT + ' h2').filter({ hasText: TABLE }).waitFor({ timeout: 10_000 });
 		await closeObject(page);

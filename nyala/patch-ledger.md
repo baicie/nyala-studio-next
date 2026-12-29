@@ -1,5 +1,9 @@
 # Nyala P0 Patch Ledger
 
+## P12 表数据统计与定位
+
+1.0.0-rc.7 基于 Code OSS 1.151.1，仅同步版本标识与内置扩展引擎约束。统计与定位在 Nyala 模块内完成。同步后按 [ADR 0030](../docs/adr/0030-table-navigation.md) 核对只读会话、按需统计、短帧和跳转。
+
 ## P11 全表筛选与排序
 
 1.0.0-rc.6 继续使用 Code OSS 1.151.1。版本与内置扩展引擎约束同步更新。筛选、排序、分页、导出均在 Nyala 模块内。同步后按 [ADR 0029](../docs/adr/0029-table-filters.md) 核对参数绑定、分页和只读隔离。

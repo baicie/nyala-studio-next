@@ -24,7 +24,7 @@ async function writeArchive(root: string): Promise<void> {
 
 test('the runtime inventory excludes local paths, deduplicates repeated crates and preserves separate versions', () => {
 	const tree = [
-		'nyala-runtime v1.0.0-rc.6 (/private/checkout/repo)|MIT',
+		'nyala-runtime v1.0.0-rc.7 (/private/checkout/repo)|MIT',
 		'fixture v1.0.0|MIT OR Apache-2.0',
 		'fixture v1.0.0|MIT OR Apache-2.0 (*)',
 		'fixture v1.1.0|'
@@ -34,11 +34,11 @@ test('the runtime inventory excludes local paths, deduplicates repeated crates a
 	assert.doesNotMatch(JSON.stringify(components), /checkout/);
 	assert.equal(components[1].license, 'MIT OR Apache-2.0');
 	assert.equal(components[2].license, undefined);
-	const bill = makeBill(components, '1.0.0-rc.6', 'abc', 'test');
+	const bill = makeBill(components, '1.0.0-rc.7', 'abc', 'test');
 	assert.equal(bill.bomFormat, 'CycloneDX');
 	assert.equal(bill.components[2].purl, 'pkg:cargo/fixture@1.1.0');
 	assert.equal(bill.components[2].licenses, undefined);
-	assert.equal(bill.metadata.component.version, '1.0.0-rc.6');
+	assert.equal(bill.metadata.component.version, '1.0.0-rc.7');
 	assert.throws(() => runtimeComponents('fixture v1|MIT'));
 	assert.throws(() => runtimeComponents('nyala-runtime v1.2.3|MIT\nbad data'));
 });
