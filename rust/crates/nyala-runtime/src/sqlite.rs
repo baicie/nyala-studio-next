@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use crate::transaction::Action;
 use crate::write;
+mod schema;
 mod writer;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::{Connection, ErrorCode, OpenFlags, MAIN_DB};
@@ -336,6 +337,11 @@ pub(crate) struct ConnectionInterrupt {
 }
 
 impl ConnectionInterrupt {
+	pub(crate) fn prepare_write(&self) {
+		self.writer
+			.store(false, std::sync::atomic::Ordering::Release);
+	}
+
 	pub(crate) fn interrupt(&self) {
 		self.writer
 			.store(true, std::sync::atomic::Ordering::Release);

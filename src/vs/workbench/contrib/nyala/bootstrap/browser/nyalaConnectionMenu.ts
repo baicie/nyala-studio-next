@@ -15,6 +15,7 @@ import { editProfile } from '../../connections/browser/nyalaProfileActions.js';
 import { NYALA_OPEN_DATABASE_OBJECT, qualifiedName, sameFavorite } from '../../connections/common/nyalaCatalog.js';
 import { favoriteForRow, INyalaConnectionNode, locationForRow, NyalaConnectionNodeKind } from '../../connections/browser/nyalaConnectionsTree.js';
 import { INyalaConnectionService, supportsDriver } from '../../connections/common/nyalaConnectionService.js';
+import { NYALA_OPEN_SCHEMA } from '../../connections/common/nyalaSchemaService.js';
 import { INyalaQueryContextService } from '../../query/common/nyalaQueryContext.js';
 import { NyalaQueryEditorInput } from '../../query/common/nyalaQueryEditorInput.js';
 import { nyalaQueryResource } from '../../query/common/nyalaQueryResource.js';
@@ -105,6 +106,24 @@ export function connectionMenuActions(accessor: ServicesAccessor, row: INyalaCon
 			queries.push(toAction({ id: 'nyala.menu.count', label: localize('nyala.menu.count', "Generate COUNT"), enabled: supported, run: () => instantiation.invokeFunction(openQuery, profileId, row.objectName, row.schema, target.driver, true) }));
 		}
 		const object = favoriteForRow(row);
+		const folder = row.kind === NyalaConnectionNodeKind.Group && (row.group === 'tables' || row.group === 'views');
+		const handle = state.handle;
+		if (handle && (isProfile || row.kind === NyalaConnectionNodeKind.Schema || folder || (object && object.kind !== 'index'))) {
+			const view = row.group === 'views';
+			const label = folder
+				? view ? localize('nyala.schema.createViewMenu', "Create View...") : localize('nyala.schema.createTableMenu', "Create Table...")
+				: object?.kind === 'view' && target.driver === 'sqlite'
+					? localize('nyala.schema.dropViewMenu', "Review Drop View...")
+					: localize('nyala.schema.openMenu', "Open Schema Designer...");
+			queries.push(toAction({
+				id: NYALA_OPEN_SCHEMA, label,
+				enabled: supported && connections.runtimeState.supportsSchemaChanges === true && (target.driver !== 'mysql' || !row.schema || row.schema === target.database),
+				run: () => commands.executeCommand(NYALA_OPEN_SCHEMA, {
+					handle, schema: row.schema, table: object?.name, kind: object?.kind,
+					operation: folder && view ? 'createView' : undefined
+				})
+			}));
+		}
 		if (object && connections.manageProfile) {
 			const saved = state.profile.favorites?.some(item => sameFavorite(item, object));
 			const notifications = accessor.get(INotificationService);

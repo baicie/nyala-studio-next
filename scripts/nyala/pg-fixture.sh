@@ -130,6 +130,10 @@ SQL
 )
 	[[ "$verified" == 1 ]] || { echo "Invalid fixture permissions or content for $db." >&2; exit 1; }
 done
+# DDL regression owns this empty schema only. The catalog tables above stay protected.
+run_sql nyala_test_admin nyala_a <<SQL
+CREATE SCHEMA nyala_ddl AUTHORIZATION nyala_reader_a;
+SQL
 echo "$stamp" > "$dir/.nyala-pg-fixture"
 trap - EXIT
 printf 'Nyala PostgreSQL 17 fixture listening on 127.0.0.1:%s in %s\n' "$port" "$dir"

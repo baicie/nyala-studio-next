@@ -32,6 +32,7 @@ pub mod protocol;
 pub mod query;
 mod readonly;
 mod remote;
+mod schema;
 pub mod server;
 pub mod sqlite;
 mod transaction;

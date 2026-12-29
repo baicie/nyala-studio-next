@@ -1,7 +1,7 @@
 [package]
 name = "nyala-runtime"
 # Reported as `runtimeBuild` in the runtime.hello result.
-version = "1.0.0-rc.3"
+version = "1.0.0-rc.4"
 description = "Nyala Studio SQL Runtime sidecar speaking Nyala RPC v1 over stdio"
 edition.workspace = true
 rust-version.workspace = true
@@ -17,6 +17,8 @@ same-file = "1.0.6"
 
 [dependencies]
 unicode-normalization = "0.1"
+# Use the same Unicode categories as RPC identifiers and literal validation.
+unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
 # PostgreSQL parameter encoding uses the driver buffer directly.
 bytes = "1"
 # `column_decltype`: the declared type of a result column (N-105/N-106).

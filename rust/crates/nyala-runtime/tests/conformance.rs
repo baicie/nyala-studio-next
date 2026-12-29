@@ -463,6 +463,7 @@ fn every_sample_request_gets_exactly_one_conforming_reply() {
 			| "write.begin"
 			| "write.apply"
 			| "write.savepoint"
+			| "schema.change"
 			| "connection.test"
 				if expected["error"]["data"]["kind"] == "PROTOCOL_MISMATCH" =>
 			{

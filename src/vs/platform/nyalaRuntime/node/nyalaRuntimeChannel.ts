@@ -16,10 +16,10 @@ import { Event } from '../../../base/common/event.js';
 import { CancellationToken } from '../../../base/common/cancellation.js';
 import { IServerChannel } from '../../../base/parts/ipc/common/ipc.js';
 import { ILogger } from '../../log/common/log.js';
-import { INyalaTransactionCommitParams, INyalaWriteApplyParams, INyalaWriteBeginParams, INyalaWriteSavepointParams, NYALA_ERROR_KINDS } from '../common/nyalaRuntimeContract.generated.js';
+import { INyalaSchemaChangeParams, INyalaSchemaChangeResult, INyalaTransactionCommitParams, INyalaWriteApplyParams, INyalaWriteBeginParams, INyalaWriteSavepointParams, NYALA_ERROR_KINDS } from '../common/nyalaRuntimeContract.generated.js';
 import { INyalaQueryStateChangedEvent, INyalaRuntimeCallResult, INyalaRuntimeState, NYALA_QUERY_FEATURES, NyalaRuntimeCommand, NyalaRuntimeEvent } from '../common/nyalaRuntimeIpc.js';
 import { INyalaRuntimeErrorObject, isNyalaRequestId, NyalaRuntimeError } from '../common/nyalaRuntimeProtocol.js';
-import { asRuntimeError, cancelParams, connectionParams, describeParams, executeParams, executionRef, exportParams, fetchPageParams, INyalaSessionRef, listObjectsParams, NyalaRequestError, resultRef, sessionRef, transactionParams, writeApplyParams, writeBeginParams, writeSavepointParams } from '../common/nyalaRuntimeRequest.js';
+import { asRuntimeError, cancelParams, connectionParams, describeParams, executeParams, executionRef, exportParams, fetchPageParams, INyalaSessionRef, isNyalaSchemaSql, listObjectsParams, NyalaRequestError, resultRef, schemaChangeParams, sessionRef, transactionParams, writeApplyParams, writeBeginParams, writeSavepointParams } from '../common/nyalaRuntimeRequest.js';
 import { NyalaRuntimeSupervisor, NyalaRuntimeSupervisorState } from './nyalaRuntimeSupervisor.js';
 import { ConfirmNyalaWrite, INyalaWriteLease, NyalaWriteGuard } from './nyalaWriteGuard.js';
 
@@ -48,6 +48,7 @@ export function runtimeStateOf(supervisor: NyalaRuntimeSupervisor | undefined): 
 		case 'ready': {
 			const supportsQueries = NYALA_QUERY_FEATURES.every(feature => state.features.includes(feature));
 			const supportsTransactions = supportsQueries && state.features.includes('transaction');
+			const supportsWrites = supportsTransactions && state.features.includes('write');
 			const supportsPostgreSQL = supportsQueries && state.features.includes('postgresql');
 			const supportsMySQL = supportsQueries && state.features.includes('mysql');
 			const supportsMySQLTools = supportsMySQL && state.features.includes('mysql.tools');
@@ -58,7 +59,8 @@ export function runtimeStateOf(supervisor: NyalaRuntimeSupervisor | undefined): 
 				...(supportsPostgreSQL ? { supportsPostgreSQL } : {}),
 				...(supportsMySQL ? { supportsMySQL } : {}),
 				...(supportsTransactions ? { supportsTransactions } : {}),
-				...(supportsTransactions && state.features.includes('write') ? { supportsWrites: true } : {}),
+				...(supportsWrites ? { supportsWrites } : {}),
+				...(supportsWrites && state.features.includes('schemaChange') ? { supportsSchemaChanges: true } : {}),
 				...(supportsMySQLTools ? { supportsMySQLTools } : {}),
 				...(state.features.includes('query.bind') ? { supportsBindings: true } : {}),
 				...(supportsTools && state.features.includes('query.explain') ? { supportsExplain: true } : {}),
@@ -157,6 +159,7 @@ export class NyalaRuntimeChannel implements IServerChannel<string> {
 				|| (Object.hasOwn(validated, 'ownerId') && !runtime.supportsTransactions)
 				|| (needsBindings && !runtime.supportsBindings)
 				|| (write && !runtime.supportsWrites)
+				|| (command === NyalaRuntimeCommand.SchemaChange && !runtime.supportsSchemaChanges)
 				|| (mode === 'explain' && !runtime.supportsExplain)
 				|| (command === NyalaRuntimeCommand.ResultExport && !runtime.supportsResultExport)) {
 				throw new NyalaRuntimeError({
@@ -171,18 +174,27 @@ export class NyalaRuntimeChannel implements IServerChannel<string> {
 					guard = new NyalaWriteGuard();
 					this.writeGuards.set(state, guard);
 				}
+				const valid = () => !cancellationToken?.isCancellationRequested && this.supervisors.get(windowId) === supervisor && supervisor.state === state;
 				if (command === NyalaRuntimeCommand.CloseConnection) {
 					guard.closed(validated as INyalaSessionRef);
+				} else if (command === NyalaRuntimeCommand.SchemaChange) {
+					lease = await guard.acquireSchema(validated as INyalaSchemaChangeParams, async request => {
+						const preview = await supervisor.request(method, request);
+						if (checkResultShape(NyalaRuntimeCommand.SchemaChange, preview, request)) {
+							throw new NyalaRequestError('invalid runtime schema preview');
+						}
+						return preview as INyalaSchemaChangeResult;
+					}, this.confirmWrite, windowId, valid);
 				} else if (write || command === NyalaRuntimeCommand.TransactionCommit || command === NyalaRuntimeCommand.TransactionRollback) {
-					const valid = () => !cancellationToken?.isCancellationRequested && this.supervisors.get(windowId) === supervisor && supervisor.state === state;
 					lease = await guard.acquire(command, validated as INyalaWriteBeginParams | INyalaTransactionCommitParams, this.confirmWrite, windowId, valid);
-					lease?.check();
 				}
+				lease?.check();
 			}
 		} catch (error) {
 			lease?.release();
-			// Rejected here: the request provably never left the Main process.
-			const result: INyalaRuntimeCallResult = { ok: false, runtimeGeneration: generation, error: toWireError(error), sent: false, answered: false };
+			// No mutation left Main. Only a read-only schema preview may already have run.
+			const wire = command === NyalaRuntimeCommand.SchemaChange ? sanitizedWriteError(error) : toWireError(error);
+			const result: INyalaRuntimeCallResult = { ok: false, runtimeGeneration: generation, error: wire, sent: false, answered: false };
 			return result as T;
 		}
 		if (!supervisor) {
@@ -199,7 +211,7 @@ export class NyalaRuntimeChannel implements IServerChannel<string> {
 			const result = await supervisor.request(method, validated);
 			// A malformed answer is a failed *call*, not a statement about the SQL: the runtime may
 			// have run it. The caller turns this into `unknown`, never into "it did not run".
-			const shapeError = checkResultShape(command as NyalaRuntimeCommand, result, validated);
+			const shapeError = checkResultShape(command as NyalaRuntimeCommand, result, validated, lease?.implicitCommit);
 			if (shapeError) {
 				this.logService.trace(`Nyala runtime: ${command} answered with an unexpected shape for window ${windowId}`);
 				// The runtime answered, but the answer is unusable: the request definitely left the
@@ -216,7 +228,7 @@ export class NyalaRuntimeChannel implements IServerChannel<string> {
 			if (command === NyalaRuntimeCommand.OpenConnection) {
 				guard?.opened(result as INyalaSessionRef, validated);
 			}
-			lease?.accepted((result as { transactionId: string }).transactionId);
+			lease?.accepted?.((result as { transactionId: string }).transactionId);
 			const success: INyalaRuntimeCallResult = { ok: true, runtimeGeneration: generation, result };
 			return success as T;
 		} catch (error) {
@@ -267,6 +279,7 @@ export const NYALA_RUNTIME_METHODS: ReadonlyMap<string, string> = new Map([
 	[NyalaRuntimeCommand.CloseConnection, 'connection.close'],
 	[NyalaRuntimeCommand.ListObjects, 'metadata.listObjects'],
 	[NyalaRuntimeCommand.DescribeObject, 'metadata.describe'],
+	[NyalaRuntimeCommand.SchemaChange, 'schema.change'],
 	[NyalaRuntimeCommand.WriteBegin, 'write.begin'],
 	[NyalaRuntimeCommand.WriteApply, 'write.apply'],
 	[NyalaRuntimeCommand.WriteSavepoint, 'write.savepoint'],
@@ -307,6 +320,8 @@ function validate(command: NyalaRuntimeCommand, params: unknown, generation: num
 				return describeParams(params);
 			case NyalaRuntimeCommand.TransactionBegin:
 				return transactionParams(currentRequest(params, generation), 'begin');
+			case NyalaRuntimeCommand.SchemaChange:
+				return schemaChangeParams(currentRequest(params, generation));
 			case NyalaRuntimeCommand.WriteBegin:
 				return writeBeginParams(currentRequest(params, generation));
 			case NyalaRuntimeCommand.WriteApply:
@@ -441,7 +456,7 @@ function validObjectDetails(value: unknown): boolean {
  * workbench reads are validated; anything extra is left to the runtime, which owns the contract.
  * Returns a safe description of the problem, or `undefined` when the answer is usable.
  */
-export function checkResultShape(command: NyalaRuntimeCommand, result: unknown, params: object): string | undefined {
+export function checkResultShape(command: NyalaRuntimeCommand, result: unknown, params: object, implicitCommit?: boolean): string | undefined {
 	if (typeof result !== 'object' || result === null || Array.isArray(result)) {
 		return 'the reply is not an object';
 	}
@@ -480,6 +495,15 @@ export function checkResultShape(command: NyalaRuntimeCommand, result: unknown, 
 				(column.primaryKey === undefined || typeof column.primaryKey === 'boolean') &&
 				(column.defaultValue === undefined || (detailed && catalogText(column.defaultValue, 262144))) &&
 				(column.comment === undefined || (detailed && catalogText(column.comment, 8192)))) ? undefined : 'invalid column metadata';
+		}
+		case NyalaRuntimeCommand.SchemaChange: {
+			const request = params as INyalaSchemaChangeParams;
+			const destructive = ['renameTable', 'renameColumn', 'changeColumn', 'dropColumn', 'dropTable',
+				'dropView', 'dropIndex', 'dropForeignKey', 'replaceView'].includes(request.operation);
+			return Object.keys(answer).length === 4 && isNyalaSchemaSql(answer.sql) && answer.destructive === destructive
+				&& typeof answer.implicitCommit === 'boolean' && (implicitCommit === undefined || implicitCommit === answer.implicitCommit)
+				&& (request.mode === 'preview' ? answer.state === 'preview' : answer.state === 'applied' && answer.sql === request.expectedSql)
+				? undefined : 'invalid schema change response';
 		}
 		case NyalaRuntimeCommand.WriteApply: {
 			const request = params as INyalaWriteApplyParams;

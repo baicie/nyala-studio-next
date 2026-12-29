@@ -30,6 +30,7 @@ export const NYALA_RPC_REQUEST_METHODS = [
 	'write.begin',
 	'write.apply',
 	'write.savepoint',
+	'schema.change',
 ] as const;
 
 export const NYALA_RPC_NOTIFICATION_METHODS = [
@@ -452,6 +453,48 @@ export interface INyalaWriteSavepointResult {
 	readonly active: boolean;
 }
 
+export interface INyalaSchemaChangeParams {
+	readonly sessionId: NyalaId;
+	readonly sessionGeneration: number;
+	readonly ownerId: NyalaId;
+	readonly mode: 'preview' | 'apply';
+	readonly operation: 'createTable' | 'renameTable' | 'dropTable' | 'addColumn' | 'changeColumn' | 'dropColumn' | 'renameColumn' | 'createIndex' | 'createUnique' | 'dropIndex' | 'addForeignKey' | 'dropForeignKey' | 'createView' | 'replaceView' | 'dropView';
+	readonly schema: string;
+	readonly table: string;
+	readonly name?: string;
+	readonly newName?: string;
+	readonly columns?: readonly INyalaSchemaChangeParamsColumnsItem[];
+	readonly keys?: readonly string[];
+	readonly referenceTable?: string;
+	readonly referenceColumns?: readonly string[];
+	readonly foreignKeys?: readonly INyalaSchemaChangeParamsForeignKeysItem[];
+	readonly environment?: 'development' | 'test';
+	readonly confirmed?: true;
+	readonly expectedSql?: string;
+}
+
+export interface INyalaSchemaChangeParamsColumnsItem {
+	readonly name: string;
+	readonly type: 'integer' | 'bigint' | 'text' | 'varchar' | 'real' | 'decimal' | 'boolean' | 'date' | 'timestamp';
+	readonly nullable: boolean;
+	readonly primaryKey: boolean;
+	readonly defaultValue?: string;
+}
+
+export interface INyalaSchemaChangeParamsForeignKeysItem {
+	readonly name: string;
+	readonly columns: readonly string[];
+	readonly referenceTable: string;
+	readonly referenceColumns: readonly string[];
+}
+
+export interface INyalaSchemaChangeResult {
+	readonly sql: string;
+	readonly destructive: boolean;
+	readonly implicitCommit: boolean;
+	readonly state: 'preview' | 'applied';
+}
+
 export interface INyalaQueryStateChangedParams {
 	readonly executionId: NyalaId;
 	readonly sequence: number;
@@ -489,6 +532,7 @@ export interface INyalaRuntimeRequestParams {
 	readonly 'write.begin': INyalaWriteBeginParams;
 	readonly 'write.apply': INyalaWriteApplyParams;
 	readonly 'write.savepoint': INyalaWriteSavepointParams;
+	readonly 'schema.change': INyalaSchemaChangeParams;
 }
 
 /** Every request method of the v1 catalog, keyed by its name. */
@@ -513,6 +557,7 @@ export interface INyalaRuntimeRequestResults {
 	readonly 'write.begin': INyalaWriteBeginResult;
 	readonly 'write.apply': INyalaWriteApplyResult;
 	readonly 'write.savepoint': INyalaWriteSavepointResult;
+	readonly 'schema.change': INyalaSchemaChangeResult;
 }
 
 export type NyalaRequestMethod = keyof INyalaRuntimeRequestParams;

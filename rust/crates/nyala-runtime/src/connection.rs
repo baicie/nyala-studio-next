@@ -271,8 +271,14 @@ impl Sessions {
 		Ok(Some((id.to_owned(), notifications)))
 	}
 
-	pub(crate) fn complete_transaction_close(&mut self, session: &str, request: &str) {
+	pub(crate) fn complete_response(
+		&mut self,
+		session: &str,
+		request: &str,
+		error: Option<ErrorKind>,
+	) {
 		if let Some(index) = self.session_index(session) {
+			self.open[index].transaction.schema_response(request, error);
 			if self.open[index].transaction.closing(request) {
 				self.retire_session(index);
 			}
@@ -379,8 +385,15 @@ impl Sessions {
 				"wait for the current execution before changing the transaction",
 			));
 		}
-		let statements = session.transaction.reserve(action, params, request, id)?;
-		if let Err(error) = session.worker.transaction(request, action, statements) {
+		let dispatch = if let Action::Schema { .. } = action {
+			let plan = crate::schema::compile(session.key.driver, params)?;
+			session.transaction.reserve_schema(request, plan.apply)?;
+			session.worker.schema(request, plan)
+		} else {
+			let statements = session.transaction.reserve(action, params, request, id)?;
+			session.worker.transaction(request, action, statements)
+		};
+		if let Err(error) = dispatch {
 			let status = session
 				.transaction
 				.worker_gone()

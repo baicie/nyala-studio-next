@@ -8,7 +8,7 @@
 // schemas before it becomes a runtime request, and results the renderer receives are checked
 // against the same generated contract. Nothing here reads a database or a file.
 
-import { INyalaConnectionTestParams, INyalaConnectionTestParamsMysql, INyalaConnectionTestParamsPostgresql, INyalaConnectionTestParamsSqlite, INyalaQueryExecuteParams, INyalaResultExportParams, INyalaTransactionBeginParams, INyalaTransactionCommitParams, INyalaWriteApplyParams, INyalaWriteBeginParams, INyalaWriteSavepointParams } from './nyalaRuntimeContract.generated.js';
+import { INyalaConnectionTestParams, INyalaConnectionTestParamsMysql, INyalaConnectionTestParamsPostgresql, INyalaConnectionTestParamsSqlite, INyalaQueryExecuteParams, INyalaResultExportParams, INyalaSchemaChangeParams, INyalaSchemaChangeParamsColumnsItem, INyalaSchemaChangeParamsForeignKeysItem, INyalaTransactionBeginParams, INyalaTransactionCommitParams, INyalaWriteApplyParams, INyalaWriteBeginParams, INyalaWriteSavepointParams } from './nyalaRuntimeContract.generated.js';
 import { INyalaRuntimeErrorObject, isNyalaRequestId } from './nyalaRuntimeProtocol.js';
 
 /** A request the runtime would refuse, raised before it is sent. */
@@ -325,6 +325,127 @@ export function writeApplyParams(params: unknown): INyalaWriteApplyParams {
 		return { sql, ...(bindings ? { bindings } : {}), ...(typeof expectOne === 'boolean' ? { expectOne } : {}) };
 	});
 	return { ...transaction, statements: batch };
+}
+
+/** Operation-specific fields. Only createTable.foreignKeys is optional. */
+const schemaFields = {
+	createTable: ['columns', 'foreignKeys'],
+	renameTable: ['newName'],
+	dropTable: [],
+	addColumn: ['columns'],
+	changeColumn: ['name', 'columns'],
+	renameColumn: ['name', 'newName'],
+	dropColumn: ['name'],
+	createIndex: ['name', 'keys'],
+	createUnique: ['name', 'keys'],
+	dropIndex: ['name'],
+	addForeignKey: ['name', 'keys', 'referenceTable', 'referenceColumns'],
+	dropForeignKey: ['name'],
+	createView: ['referenceTable', 'keys'],
+	replaceView: ['referenceTable', 'keys'],
+	dropView: [],
+} satisfies Record<INyalaSchemaChangeParams['operation'], (keyof INyalaSchemaChangeParams)[]>;
+
+function schemaIdentifier(value: unknown): string {
+	if (typeof value !== 'string' || value.length > 63 || !/^[\p{L}_][\p{L}\p{N}_]*$/u.test(value) || new TextEncoder().encode(value).length > 63) {
+		fail('invalid schema identifier');
+	}
+	return value;
+}
+
+function schemaList<T>(input: unknown, limit: number, parse: (item: unknown) => T, key: (item: T) => string): T[] {
+	if (!Array.isArray(input) || !input.length || input.length > limit) {
+		fail('invalid schema list size');
+	}
+	const items = Array.from(input, parse);
+	if (new Set(items.map(item => key(item).toLowerCase())).size !== items.length) {
+		fail('duplicate schema item');
+	}
+	return items;
+}
+
+function schemaKeys(value: unknown): string[] {
+	return schemaList(value, 32, schemaIdentifier, item => item);
+}
+
+function schemaColumn(input: unknown): INyalaSchemaChangeParamsColumnsItem {
+	if (!isRecord(input) || Object.keys(input).some(k => !['name', 'type', 'nullable', 'primaryKey', 'defaultValue'].includes(k))) {
+		fail('invalid schema column');
+	}
+	const { type, nullable, primaryKey, defaultValue } = input;
+	if ((type !== 'integer' && type !== 'bigint' && type !== 'text' && type !== 'varchar' && type !== 'real' &&
+		type !== 'decimal' && type !== 'boolean' && type !== 'date' && type !== 'timestamp') ||
+		typeof nullable !== 'boolean' || typeof primaryKey !== 'boolean' || (nullable && primaryKey)) {
+		fail('invalid schema column type or flags');
+	}
+	if (Object.hasOwn(input, 'defaultValue') && (typeof defaultValue !== 'string' || defaultValue.length > 512 ||
+		[...defaultValue].length > 256 || /[\\\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(defaultValue))) {
+		fail('invalid column default literal');
+	}
+	return { name: schemaIdentifier(input.name), type, nullable, primaryKey, ...(typeof defaultValue === 'string' ? { defaultValue } : {}) };
+}
+
+function schemaForeignKey(input: unknown): INyalaSchemaChangeParamsForeignKeysItem {
+	if (!isRecord(input) || Object.keys(input).some(k => !['name', 'columns', 'referenceTable', 'referenceColumns'].includes(k))) {
+		fail('invalid foreign key');
+	}
+	const columns = schemaKeys(input.columns);
+	const referenceColumns = schemaKeys(input.referenceColumns);
+	if (columns.length !== referenceColumns.length) {
+		fail('foreign key columns do not match');
+	}
+	return { name: schemaIdentifier(input.name), columns, referenceTable: schemaIdentifier(input.referenceTable), referenceColumns };
+}
+
+/** Only for comparing the preview and acknowledgement. Never submit this text as executable SQL. */
+export function isNyalaSchemaSql(text: unknown): text is string {
+	return typeof text === 'string' && text.length <= 16384 && !!text.trim() && !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(text) && new TextEncoder().encode(text).length <= 16384;
+}
+
+/** Copy all nested data before awaiting the separate native confirmation. */
+export function schemaChangeParams(params: unknown): INyalaSchemaChangeParams {
+	if (!isRecord(params) || typeof params.operation !== 'string' || !Object.hasOwn(schemaFields, params.operation)) {
+		fail('invalid schema change operation');
+	}
+	const operation = params.operation as INyalaSchemaChangeParams['operation'];
+	const { mode, environment, confirmed, expectedSql } = params;
+	let authorization: Pick<INyalaSchemaChangeParams, 'environment' | 'confirmed' | 'expectedSql'> = {};
+	if (mode === 'apply') {
+		if ((environment !== 'test' && environment !== 'development') || confirmed !== true || !isNyalaSchemaSql(expectedSql)) {
+			fail('invalid schema change authorization');
+		}
+		authorization = { environment, confirmed, expectedSql };
+	} else if (mode !== 'preview') {
+		fail('invalid schema change mode');
+	}
+	const fields: readonly string[] = schemaFields[operation];
+	const allowed = ['sessionId', 'sessionGeneration', 'ownerId', 'mode', 'operation', 'schema', 'table', ...fields];
+	if (mode === 'apply') {
+		allowed.push('environment', 'confirmed', 'expectedSql');
+	}
+	if (Object.keys(params).some(k => !allowed.includes(k)) || fields.some(k => k !== 'foreignKeys' && !Object.hasOwn(params, k))) {
+		fail('unexpected schema change fields');
+	}
+	const columns = fields.includes('columns') ? schemaList(params.columns, operation === 'createTable' ? 32 : 1, schemaColumn, item => item.name) : undefined;
+	if (columns && operation !== 'createTable' && (columns[0].primaryKey || (operation === 'changeColumn' && params.name !== columns[0].name))) {
+		fail('invalid alteration of a column');
+	}
+	const keys = fields.includes('keys') ? schemaKeys(params.keys) : undefined;
+	const referenceColumns = fields.includes('referenceColumns') ? schemaKeys(params.referenceColumns) : undefined;
+	if (referenceColumns && referenceColumns.length !== keys?.length) {
+		fail('foreign key columns do not match');
+	}
+	return {
+		...transactionOwner(params), mode, operation, schema: schemaIdentifier(params.schema), table: schemaIdentifier(params.table),
+		...(fields.includes('name') ? { name: schemaIdentifier(params.name) } : {}),
+		...(fields.includes('newName') ? { newName: schemaIdentifier(params.newName) } : {}),
+		...(fields.includes('referenceTable') ? { referenceTable: schemaIdentifier(params.referenceTable) } : {}),
+		...(columns ? { columns } : {}),
+		...(keys ? { keys } : {}),
+		...(referenceColumns ? { referenceColumns } : {}),
+		...(Object.hasOwn(params, 'foreignKeys') ? { foreignKeys: schemaList(params.foreignKeys, 8, schemaForeignKey, item => item.name) } : {}),
+		...authorization,
+	};
 }
 
 /** The declared v1 modes of `query.execute`; `statement` and `selection` run one statement each. */

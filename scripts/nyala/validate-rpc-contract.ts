@@ -274,6 +274,9 @@ const postgres = { driver: 'postgresql', readOnly: true, host: 'db.example', por
 const mysql = { ...postgres, driver: 'mysql', port: 3306 };
 const sampleRequest = (params, method = 'connection.test') => ({ jsonrpc: '2.0', id: 'rq_sample', method, params });
 const owner = { sessionId: 's_1', sessionGeneration: 1, ownerId: 'tab_1' };
+const column = { name: 'id', type: 'integer', nullable: false, primaryKey: true };
+const create = { ...owner, mode: 'preview', operation: 'createTable', schema: 'main', table: 't', columns: [column] };
+const change = { ...create, mode: 'apply', confirmed: true, environment: 'test', expectedSql: 'CREATE TABLE "main"."t" ("id" INTEGER NOT NULL, PRIMARY KEY ("id"))' };
 const transaction = { ...owner, transactionId: 'tx_1' };
 const statement = { sql: 'DELETE FROM t WHERE id = ?', bindings: [{ type: 'integer', value: '8' }], expectOne: true };
 const exportParams = { sessionId: 's_1', sessionGeneration: 1, executionId: 'ex_1', resultId: 'rs_1', format: 'csv', cursor: null };
@@ -286,6 +289,8 @@ for (const request of [
 	sampleRequest({ ...transaction, action: 'rollback' }, 'write.savepoint'),
 	sampleRequest({ ...transaction, confirmed: true }, 'transaction.commit'),
 	sampleRequest(owner, 'transaction.begin'),
+	sampleRequest(create, 'schema.change'),
+	sampleRequest(change, 'schema.change'),
 	sampleRequest(transaction, 'transaction.commit'),
 	sampleRequest(transaction, 'transaction.rollback'),
 	sampleRequest({ ...executeRequest.params, ...transaction }, 'query.execute'),
@@ -319,7 +324,24 @@ check(!collectErrors({ columns, details }, catalog).length, 'object details must
 for (const change of [{ rowCount: 1 }, { rowCount: '-1' }, { ddl: 'unattributed' }, { constraints: [{ name: 'x', kind: 'unknown', definition: 'x' }] }, { indexes: null }]) {
 	check(collectErrors({ columns, details: { ...details, ...change } }, catalog).length > 0, 'malformed object details are rejected');
 }
+const schemaChange = schema.$defs['method.schema.change.result'];
+const preview = { state: 'preview', sql: change.expectedSql, destructive: false, implicitCommit: false };
+check(!collectErrors(preview, schemaChange).length, 'schema preview must conform');
+check(!collectErrors({ ...preview, state: 'applied' }, schemaChange).length, 'schema acknowledgement must conform');
+for (const invalid of [{ state: 'pending' }, { sql: '' }, { sql: 'x'.repeat(16385) }, { destructive: 1 }, { implicitCommit: null }, { extra: true }]) {
+	check(collectErrors({ ...preview, ...invalid }, schemaChange).length > 0, 'unexpected schema change response');
+}
 const brokenSamples = [
+	['raw DDL', sampleRequest({ ...create, sql: 'DROP TABLE t' }, 'schema.change')],
+	['arbitrary DDL operation', sampleRequest({ ...create, operation: 'truncate' }, 'schema.change')],
+	['DDL missing authorization', sampleRequest({ ...create, mode: 'apply' }, 'schema.change')],
+	['DDL partial authorization', sampleRequest({ ...create, mode: 'apply', confirmed: true }, 'schema.change')],
+	['DDL authorization on preview', sampleRequest({ ...change, mode: 'preview' }, 'schema.change')],
+	['DDL partial authorization on preview', sampleRequest({ ...create, confirmed: true }, 'schema.change')],
+	['unsafe DDL environment', sampleRequest({ ...change, environment: 'production' }, 'schema.change')],
+	['invalid DDL type', sampleRequest({ ...create, columns: [{ ...column, type: 'custom' }] }, 'schema.change')],
+	['oversized DDL column list', sampleRequest({ ...create, columns: Array(33).fill(column) }, 'schema.change')],
+	['oversized DDL foreign key list', sampleRequest({ ...create, foreignKeys: Array(9).fill({ name: 'fk', columns: ['id'], referenceTable: 'r', referenceColumns: ['id'] }) }, 'schema.change')],
 	['empty catalog filter', sampleRequest({ sessionId: 's_1', sessionGeneration: 1, limit: 1, filter: '' }, 'metadata.listObjects')],
 	['oversized catalog filter', sampleRequest({ sessionId: 's_1', sessionGeneration: 1, limit: 1, filter: 'x'.repeat(129) }, 'metadata.listObjects')],
 	['invalid object details flag', sampleRequest({ sessionId: 's_1', sessionGeneration: 1, object: { name: 't' }, details: 'true' }, 'metadata.describe')],
@@ -463,7 +485,7 @@ for (const { index, value } of messages) {
 
 // ---- 6. Contract doc and schema drift guard ----
 const readme = readFileSync(CONTRACT_README_PATH, 'utf8');
-const documentedMethods = new Set([...readme.matchAll(/`((?:runtime|connection|metadata|query|result|transaction|write)\.[a-zA-Z]+)`/g)].map(match => match[1]));
+const documentedMethods = new Set([...readme.matchAll(/`((?:runtime|connection|metadata|query|result|transaction|write|schema)\.[a-zA-Z]+)`/g)].map(match => match[1]));
 const implementedMethods = schemaMethods;
 for (const method of implementedMethods) {
 	check(documentedMethods.has(method), `${CONTRACT_README_PATH} must document ${method}`);
@@ -481,7 +503,7 @@ if (failures.length > 0) {
 	process.exit(1);
 }
 
-console.log('nyala rpc contract v1.7: OK');
+console.log('nyala rpc contract v1.8: OK');
 console.log(`  frames: ${sampleTexts.length} (byte-wise + glued decoding, half/zero/oversize rejection)`);
 console.log(`  envelope schema: ${Object.keys(schema.$defs).length} definitions, ${requestCount} requests / ${notificationCount} notifications / ${errorCount} error responses`);
 console.log(`  methods: ${implementedMethods.size} implemented, ${documentedMethods.size} documented`);

@@ -14,6 +14,7 @@
 // window's own runtime process (ADR 0004 section 3, ADR 0006).
 
 import { SequencerByKey } from '../../../../../base/common/async.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
@@ -95,7 +96,7 @@ export const INyalaRuntimeBridge = createDecorator<INyalaRuntimeBridge>('nyalaRu
 export interface INyalaRuntimeBridge {
 	readonly _serviceBrand: undefined;
 	getState(): Promise<INyalaRuntimeState>;
-	call<T>(command: NyalaRuntimeCommand, params: object): Promise<INyalaRuntimeCallResult<T>>;
+	call<T>(command: NyalaRuntimeCommand, params: object, token?: CancellationToken): Promise<INyalaRuntimeCallResult<T>>;
 	readonly onDidChangeState: Event<INyalaRuntimeState>;
 	/** `query.stateChanged` relayed from the window's runtime, tagged with its generation. */
 	readonly onDidChangeQueryState: Event<INyalaQueryStateChangedEvent>;

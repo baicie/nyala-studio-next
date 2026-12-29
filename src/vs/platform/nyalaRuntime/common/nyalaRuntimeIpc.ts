@@ -34,6 +34,7 @@ export const enum NyalaRuntimeCommand {
 	WriteBegin = 'write.begin',
 	WriteApply = 'write.apply',
 	WriteSavepoint = 'write.savepoint',
+	SchemaChange = 'schema.change',
 	/** Asks a running execution to stop; the reply is a request outcome, not the final state. */
 	QueryCancel = 'query.cancel',
 	/** Reads the authoritative state of one execution, used to calibrate a sequence gap. */
@@ -67,6 +68,7 @@ export const NYALA_RUNTIME_FEATURES: readonly string[] = [
 	'mysql.tools',
 	'transaction',
 	'write',
+	'schemaChange',
 	...NYALA_QUERY_FEATURES,
 	'metadata.details',
 	'query.bind',
@@ -114,6 +116,7 @@ export interface INyalaRuntimeState {
 	readonly supportsResultExport?: boolean;
 	readonly supportsTransactions?: boolean;
 	readonly supportsWrites?: boolean;
+	readonly supportsSchemaChanges?: boolean;
 	readonly generation: number;
 	readonly status: 'idle' | 'starting' | 'ready' | 'restarting' | 'failed' | 'stopped';
 	/** Present when `status` is `failed`; already sanitized by the supervisor. */

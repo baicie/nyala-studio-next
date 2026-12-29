@@ -187,6 +187,32 @@ export async function checkCatalog(database: string, addConnection: (page: Page,
 		await connectionRow(page, TABLE);
 		return 'literal %_ match, key and index rows, bookmark added and removed, catalog refreshed';
 	});
+	await step('P9 design a table, inspect generated DDL and decline authorization', async page => {
+		await pickTreeAction(page, 'Tables', 'Create Table...');
+		const designer = page.locator('.part.editor .nyala-schema:visible');
+		await designer.locator('input[name=table]').fill('review_only', { timeout: 10_000 });
+		await designer.locator('input[name=columnName]').fill('id');
+		await designer.locator('input[name=primaryKey]').check();
+		await designer.locator('.nyala-schema-preview').click();
+		const sql = await designer.locator('.nyala-schema-sql').innerText({ timeout: 10_000 });
+		check(sql.includes('CREATE TABLE "main"."review_only"') && sql.includes('PRIMARY KEY ("id")'), 'Unexpected DDL preview: ' + sql);
+		const apply = designer.locator('.nyala-schema-apply');
+		check(await apply.isDisabled(), 'Schema change did not require acknowledgement');
+		await designer.locator('input[name=acknowledge]').check();
+		await apply.click();
+		await pick(page, 'Stay read-only');
+		await designer.locator('.nyala-schema-preview').waitFor({ timeout: 8_000 });
+		await page.keyboard.press(modifier + '+w');
+		await page.locator('.monaco-dialog-box').getByRole('button', { name: 'Discard Drafts' }).click({ timeout: 8_000 });
+		await designer.waitFor({ state: 'hidden', timeout: 8_000 });
+		const db = new DatabaseSync(database, { readOnly: true });
+		try {
+			check(!db.prepare('SELECT 1 FROM sqlite_master WHERE name = \'review_only\'').get(), 'Review or discard modified the schema');
+		} finally {
+			db.close();
+		}
+		return 'table and key preview, explicit acknowledgement, read-only choice and discard left the schema unchanged';
+	});
 	await step('P7.2 object structure, original DDL and primary-key paging', async page => {
 		await openObject(page, TABLE);
 		await inspectObject(page, TABLE, false);

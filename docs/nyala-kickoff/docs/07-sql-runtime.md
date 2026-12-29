@@ -1,5 +1,9 @@
 # 07 · Rust SQL Runtime 核心设计
 
+## P9 单项结构变更
+
+[ADR 0027](../../adr/0027-schema-designer.md) 补充独立的 `schema.change`。Rust 生成单条 DDL，预览不执行。确认后重新生成并核对，拒绝与现有事务混用。SQLite 与 PostgreSQL 由运行时独立结束事务，MySQL 按隐式提交处理。提交回执不确定时禁止自动重试。
+
 ## P8 独立写事务
 
 [ADR 0026](../../adr/0026-transactional-writes.md) 规定 RPC 1.7 的写权限、会话所有权、语法边界、冲突和清理。以下只读规则仍适用于原有普通执行、表页加载、脚本和分析。创建连接只能传 readOnly 为 true。只有 write.begin 可开启一笔写事务，write.apply 与 write.savepoint 必须传同一所有者和事务标识，提交还需独立确认。

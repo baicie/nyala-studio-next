@@ -340,6 +340,10 @@ pub(crate) enum MetadataCall {
 /// What the request loop asks a session worker to do.
 enum Command {
 	Execute(Job),
+	Schema {
+		request: String,
+		plan: Box<crate::schema::Plan>,
+	},
 	Transaction {
 		request: String,
 		action: Action,
@@ -389,6 +393,9 @@ impl SessionDatabase {
 				Action::Rollback => db.rollback_transaction().map(|()| 0),
 				Action::Savepoint(point) => db.write(write::Operation::Savepoint(point)),
 				Action::Apply(_) => db.write(write::Operation::Apply(statements)),
+				Action::Schema { .. } => {
+					Err(invalid("schema change requires an independent operation"))
+				}
 			},
 			Self::Network(Remote::MySql(db)) => match action {
 				Action::Begin | Action::WriteBegin => db
@@ -398,6 +405,9 @@ impl SessionDatabase {
 				Action::Rollback => db.rollback_transaction().map(|()| 0),
 				Action::Savepoint(point) => db.write(write::Operation::Savepoint(point)),
 				Action::Apply(_) => db.write(write::Operation::Apply(statements)),
+				Action::Schema { .. } => {
+					Err(invalid("schema change requires an independent operation"))
+				}
 			},
 		}
 	}
@@ -503,6 +513,17 @@ impl Worker {
 	/// Hands one execution to the worker. `Err` means the worker is gone.
 	pub(crate) fn execute(&self, job: Job) -> Result<(), RpcError> {
 		self.send(Command::Execute(job))
+	}
+
+	pub(crate) fn schema(&self, request: &str, plan: crate::schema::Plan) -> Result<(), RpcError> {
+		if let Interrupt::Sqlite(handle) = &self.interrupt {
+			handle.prepare_write();
+		}
+
+		self.send(Command::Schema {
+			request: request.to_owned(),
+			plan: Box::new(plan),
+		})
 	}
 
 	pub(crate) fn transaction(
@@ -716,6 +737,29 @@ fn serve_session(
 		cursors.retain(Cursor::alive);
 		match command {
 			Command::Reap => {}
+			Command::Schema { request, plan } => {
+				let result = if !cursors.is_empty() {
+					Err(invalid(
+						"release live result cursors before changing the schema",
+					))
+				} else {
+					match database {
+						SessionDatabase::Sqlite(db) => db.schema(&plan),
+						SessionDatabase::Network(Remote::Postgres(db)) => db.schema(&plan),
+						SessionDatabase::Network(Remote::MySql(db)) => db.schema(&plan),
+					}
+				};
+				events::report(
+					events,
+					Event::Response {
+						session: session.to_owned(),
+						request,
+						result: result
+							.map(|()| plan.reply())
+							.map_err(|e| e.for_session(session)),
+					},
+				);
+			}
 			Command::Transaction {
 				request,
 				action,

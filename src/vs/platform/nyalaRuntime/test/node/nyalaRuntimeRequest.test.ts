@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { cancelParams, connectionParams, connectionTarget, describeParams, executeParams, executionRef, exportParams, fetchPageParams, listObjectsParams, MAX_SQL_BYTES, NyalaRequestError, resultRef, sessionRef, transactionParams, writeApplyParams, writeBeginParams, writeSavepointParams } from '../../common/nyalaRuntimeRequest.js';
+import { cancelParams, connectionParams, connectionTarget, describeParams, executeParams, executionRef, exportParams, fetchPageParams, listObjectsParams, MAX_SQL_BYTES, NyalaRequestError, resultRef, schemaChangeParams, sessionRef, transactionParams, writeApplyParams, writeBeginParams, writeSavepointParams } from '../../common/nyalaRuntimeRequest.js';
 
 suite('Nyala runtime bridge parameters', () => {
 
@@ -134,6 +134,47 @@ suite('Nyala runtime bridge parameters', () => {
 		assert.throws(() => transactionParams(begin, 'finish'), NyalaRequestError);
 		for (const change of [{ ownerId: undefined }, { sessionGeneration: 0 }, { transactionId: 'bad' }, { sql: 'COMMIT' }, { readOnly: false }]) {
 			assert.throws(() => transactionParams({ ...finish, ...change }, 'finish'), NyalaRequestError);
+		}
+	});
+
+	test('schema changes use closed per-operation inputs and detached structured values', () => {
+		const owner = { sessionId: 's_1', sessionGeneration: 1, ownerId: 'tab_1' };
+		const base = { ...owner, mode: 'preview', schema: 'main', table: 'authors' };
+		const id = { name: 'id', type: 'integer', nullable: false, primaryKey: true };
+		const text = { name: 'note', type: 'text', nullable: true, primaryKey: false, defaultValue: '' };
+		const foreign = { name: 'fk_id', columns: ['id'], referenceTable: 'other', referenceColumns: ['id'] };
+		const request = { ...base, operation: 'createTable', columns: [id, text], foreignKeys: [foreign] };
+		const valid = schemaChangeParams(request);
+		assert.deepStrictEqual(valid, request);
+		assert.notStrictEqual(valid.columns?.[0], id);
+		assert.notStrictEqual(valid.foreignKeys?.[0].columns, foreign.columns);
+		for (const patch of [
+			{ sql: 'arbitrary' }, { name: 'ignored' }, { transactionId: 'tx_1' }, { mode: 'apply' },
+			{ mode: 'apply', environment: 'test', confirmed: true, expectedSql: '界'.repeat(5500) },
+			{ environment: 'test' }, { confirmed: true }, { expectedSql: 'arbitrary' },
+			{ table: 'bad.name' }, { table: '界'.repeat(22) }, { schema: '' }, { operation: 'constructor' },
+			{ columns: [] }, { columns: Array(33).fill(id) }, { columns: [id, id] },
+			{ columns: [{ ...id, nullable: true }] }, { columns: [{ ...text, type: 'text;select' }] },
+			{ columns: [{ ...text, defaultValue: 'x'.repeat(257) }] }, { columns: [{ ...text, extra: 'x' }] },
+			{ columns: [{ ...text, defaultValue: 'a\nb' }] }, { foreignKeys: Array(9).fill(foreign) },
+			{ foreignKeys: [{ ...foreign, referenceColumns: ['id', 'name'] }] }, { foreignKeys: [{ ...foreign, extra: true }] }
+		]) {
+			assert.throws(() => schemaChangeParams({ ...request, ...patch }), NyalaRequestError);
+		}
+		for (const spec of [
+			{ operation: 'renameTable', newName: 'writers' }, { operation: 'dropTable' },
+			{ operation: 'renameColumn', name: 'note', newName: 'book' }, { operation: 'dropColumn', name: 'note' },
+			{ operation: 'addColumn', columns: [text] }, { operation: 'changeColumn', name: 'note', columns: [text] },
+			{ operation: 'createIndex', name: 'ix', keys: ['note'] }, { operation: 'createUnique', name: 'uq', keys: ['note'] },
+			{ operation: 'dropIndex', name: 'ix' }, { operation: 'dropForeignKey', name: 'fk' },
+			{ operation: 'addForeignKey', name: 'fk', keys: ['id'], referenceTable: 'other', referenceColumns: ['id'] },
+			{ operation: 'createView', referenceTable: 'other', keys: ['id'] },
+			{ operation: 'replaceView', referenceTable: 'other', keys: ['id'] }, { operation: 'dropView' }
+		]) {
+			const actual = { ...base, ...spec, mode: 'apply', confirmed: true, environment: 'test', expectedSql: 'DDL' };
+			assert.deepStrictEqual(schemaChangeParams(actual), actual);
+			assert.throws(() => schemaChangeParams({ ...actual, environment: 'production' }), NyalaRequestError);
+			assert.throws(() => schemaChangeParams({ ...actual, confirmed: false }), NyalaRequestError);
 		}
 	});
 

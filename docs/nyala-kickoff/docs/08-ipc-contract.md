@@ -1,6 +1,8 @@
 # 08 · IPC/RPC 协议与版本演进
 
-> **v1.1 重要提示**：本页原有字段/示例含早期设计意图，与仓库当前 RPC 1.7 可执行合同有差异时，**以仓库 `nyala/rpc/v1` 及 `nyala/rpc/README.md` 为准**；具体差异见文末“v1.1 协议勘误”。
+RPC 1.8 在 `transaction` 和 `write` 之外协商 `schemaChange`。仅 `schema.change` 接受结构描述。preview 返回 SQL、风险和提交方式，apply 额外携带环境、确认及待比对 SQL。调用约束见 [ADR 0027](../../adr/0027-schema-designer.md)。
+
+> **v1.1 重要提示**：本页原有字段/示例含早期设计意图，与仓库当前 RPC 1.8 可执行合同有差异时，**以仓库 `nyala/rpc/v1` 及 `nyala/rpc/README.md` 为准**；具体差异见文末“v1.1 协议勘误”。
 
 ## 决策
 

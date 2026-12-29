@@ -430,4 +430,5 @@ fn malformed_control_requests_never_reserve_or_release_the_connection() {
 		"rolledBack"
 	);
 }
+mod schema;
 mod writes;

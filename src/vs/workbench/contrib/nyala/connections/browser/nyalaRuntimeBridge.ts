@@ -6,6 +6,7 @@
 // The renderer end of the Nyala runtime bridge (ADR 0006). It talks to the main process through
 // the registered channel and knows nothing about processes, stdio or file paths on the main side.
 
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Event } from '../../../../../base/common/event.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { IChannel } from '../../../../../base/parts/ipc/common/ipc.js';
@@ -32,8 +33,8 @@ export class NyalaRuntimeBridge extends Disposable implements INyalaRuntimeBridg
 		return answer.ok ? answer.result : { generation: answer.runtimeGeneration, status: 'failed', reason: answer.error.message };
 	}
 
-	call<T>(command: NyalaRuntimeCommand, params: object): Promise<INyalaRuntimeCallResult<T>> {
-		return this.channel.call<INyalaRuntimeCallResult<T>>(command, params);
+	call<T>(command: NyalaRuntimeCommand, params: object, token?: CancellationToken): Promise<INyalaRuntimeCallResult<T>> {
+		return this.channel.call<INyalaRuntimeCallResult<T>>(command, params, token);
 	}
 
 	get onDidChangeState(): Event<INyalaRuntimeState> {

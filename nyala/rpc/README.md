@@ -1,6 +1,6 @@
-# Nyala RPC 合同 v1.7（stdio · Length-prefixed JSON）
+# Nyala RPC 合同 v1.8（stdio · Length-prefixed JSON）
 
-> 状态：**Draft for review** · 协议版本 `1.7` · 更新日期 2026-12-28
+> 状态：**Draft for review** · 协议版本 `1.8` · 更新日期 2026-12-29
 > 上位设计：[08-ipc-contract.md](../../docs/nyala-kickoff/docs/08-ipc-contract.md)、[07-sql-runtime.md](../../docs/nyala-kickoff/docs/07-sql-runtime.md)
 > 本目录是 P1 的**可执行**合同：`v1/` 下的 envelope schema、错误码表和一致性样例必须与 Rust Runtime 同步演进，不得由实现单方面漂移。
 
@@ -29,13 +29,13 @@
 请求：
 
 ```json
-{"jsonrpc":"2.0","id":"rq_001","method":"runtime.hello","params":{"protocolMajor":1,"protocolMinor":0,"clientBuild":"1.0.0-rc.3","supportedFeatures":["sqlite"]}}
+{"jsonrpc":"2.0","id":"rq_001","method":"runtime.hello","params":{"protocolMajor":1,"protocolMinor":0,"clientBuild":"1.0.0-rc.4","supportedFeatures":["sqlite"]}}
 ```
 
 成功响应：
 
 ```json
-{"jsonrpc":"2.0","id":"rq_001","result":{"protocolMajor":1,"protocolMinor":7,"runtimeBuild":"1.0.0-rc.3","features":["sqlite"],"limits":{"frameMaxBytes":8388608,"maxInitialRows":200,"maxPageRows":1000,"maxResultTtlSecs":300,"maxConcurrentExecutions":4}}}
+{"jsonrpc":"2.0","id":"rq_001","result":{"protocolMajor":1,"protocolMinor":8,"runtimeBuild":"1.0.0-rc.4","features":["sqlite"],"limits":{"frameMaxBytes":8388608,"maxInitialRows":200,"maxPageRows":1000,"maxResultTtlSecs":300,"maxConcurrentExecutions":4}}}
 ```
 
 失败响应：
@@ -58,7 +58,7 @@
 
 约定：
 
-- `method` 形如 `<domain>.<verb>`，域名固定为 `runtime`、`connection`、`metadata`、`query`、`result`、`transaction`、`write`。
+- `method` 形如 `<domain>.<verb>`，域名固定为 `runtime`、`connection`、`metadata`、`query`、`result`、`transaction`、`write`、`schema`。
 - `params` 必须是 object（无参数时传 `{}`），不接受按位置传参。
 - 每个请求必须收到且只收到一个响应；未知 `method` 回 `METHOD_NOT_FOUND`。
 - 执行类方法额外返回 `executionId`，状态通过 `query.stateChanged` 通知推进，用 `sequence`（每 execution 单调递增）防乱序。
@@ -69,7 +69,7 @@
 
 - `protocolMajor` 不同：回 `PROTOCOL_MISMATCH`，Runtime 以退出码 2 结束，客户端不得重试同一进程。
 - `protocolMinor` 不同：按 `features` 能力位协商，客户端**不得**调用 `features` 中缺失的方法；未知通知必须静默忽略。
-- `features` 是稳定字符串集合，v1 已知取值：`sqlite`、`postgresql`、`mysql`、`mysql.tools`、`transaction`、`write`、“query.bind”、“query.explain”、`result.export`、`metadata.listObjects`、“metadata.details”（目录筛选与详情）、`query.execute`、`query.cancel`、`result.fetchPage`、`result.release`。
+- `features` 是稳定字符串集合，v1 已知取值：`sqlite`、`postgresql`、`mysql`、`mysql.tools`、`transaction`、`write`、`schemaChange`、“query.bind”、“query.explain”、`result.export`、`metadata.listObjects`、“metadata.details”（目录筛选与详情）、`query.execute`、`query.cancel`、`result.fetchPage`、`result.release`。
 - 新增可选字段属于 minor；改字段语义、删字段、改枚举默认值属于 major（见 §8）。
 
 ### 3.1 PostgreSQL 可选能力
@@ -112,7 +112,17 @@ v1.6 增加 query.bind，须在握手时协商。仅在单条 statement 或 sele
 - `write.savepoint` 仅提供一个内部保存点，创建和回滚到保存点后 active 为 true，释放后为 false。不接受用户定义的保存点名称。
 - 写事务的 `transaction.commit` 需要 `confirmed=true`，主进程再次核对所有者并单独确认提交。撤销确认时事务仍在。回滚不需要确认。答复错误、断线、超时或重启均禁止自动重放写操作。确认框、日志及错误信息不包含密码、SQL 或绑定值。
 
-## 4. 方法目录（v1.7）
+### 3.6 结构变更
+
+1.8 新增 `schemaChange`，还需协商 `transaction` 和 `write`。现有方法未新增必填字段，错误沿用现有注册表。普通查询、脚本、写事务及助手都不能调用自由形式的 DDL。
+
+- `schema.change` 仅接受当前会话和所有者绑定的单项结构描述。所有操作都要求 schema 和 table，视图使用 table 表示视图名。仅允许选定的标识符、类型和默认值字面量。标识符至多 63 个 UTF-8 字节，列或键至多 32 项，建表时最多 8 个外键。
+- createTable 接收 columns 和可选 foreignKeys。addColumn 使用一列。changeColumn 使用 name 和同名列。renameTable 使用 newName，renameColumn 使用 name 与 newName。dropColumn、dropIndex、dropForeignKey 使用 name。dropTable 和 dropView 不带附加字段。
+- createIndex 和 createUnique 使用 name 与 keys。addForeignKey 另需 referenceTable 和 referenceColumns。createView 和 replaceView 从 referenceTable 投影 keys 中的列。运行时按驱动限制操作，拒绝额外字段。
+- preview 不接受授权字段。apply 只接受 development 或 test，要求 confirmed 为 true 及 expectedSql。主进程先向同一运行时重新预览，核对真实目标、SQL 和风险。原生对话框默认返回复核，勾选并明确应用才授权本次操作。Rust 重新生成 SQL 并逐字匹配，永不执行传入的字符串。SQL 上限 16 KiB。
+- destructive 标记删除、改名、修改列或替换视图。implicitCommit 标记 MySQL 的隐式提交。apply 不能与手动事务混用。丢失结果时需人工核实，禁止自动重试。
+
+## 4. 方法目录（v1.8）
 
 | Method | 请求参数 | 结果 | 幂等/语义 |
 |---|---|---|---|
@@ -125,6 +135,7 @@ v1.6 增加 query.bind，须在握手时协商。仅在单条 statement 或 sele
 | `metadata.listObjects` | sessionId、sessionGeneration、schema?、kinds?、cursor?、limit、filter? | objects[]、hasMore、nextCursor | 字面名称子串，游标绑定过滤条件和会话 |
 | `metadata.describe` | sessionId、sessionGeneration、object、details? | columns[]、details? | 仅显式请求时返回[授权范围内的对象详情](../../docs/adr/0020-catalog-contract.md) |
 | `transaction.begin` | sessionId、sessionGeneration、ownerId | transactionId、state=active | 单会话独占 |
+| `schema.change` | sessionId、sessionGeneration、ownerId、mode、operation、schema、table 及操作字段 | sql、destructive、implicitCommit、state | preview 仅预览，apply 单次授权后执行 |
 | `write.begin` | sessionId、sessionGeneration、ownerId、environment、confirmed | transactionId、state=active | 单次写入授权 |
 | `write.apply` | sessionId、sessionGeneration、ownerId、transactionId、statements[] | transactionId、affectedRows、statementCount | 批内原子，等待手动提交 |
 | `write.savepoint` | sessionId、sessionGeneration、ownerId、transactionId、action | transactionId、active | create、rollback、release |
