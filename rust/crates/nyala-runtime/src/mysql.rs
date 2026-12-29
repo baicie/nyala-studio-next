@@ -42,6 +42,7 @@ use tokio::time::{sleep, timeout};
 
 mod lexical;
 mod metadata;
+mod schema;
 #[cfg(test)]
 pub(crate) mod tests;
 mod values;

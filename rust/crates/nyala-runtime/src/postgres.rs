@@ -30,6 +30,7 @@ use crate::worker::{
 use crate::write;
 
 mod metadata;
+mod schema;
 
 #[cfg(test)]
 pub(crate) mod tests;

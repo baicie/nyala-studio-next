@@ -8,12 +8,14 @@
 // supervisor is reachable, and a structured runtime error survives the channel as a value.
 
 import assert from 'assert';
+import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Event } from '../../../../base/common/event.js';
 import { promises as fsPromises } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from '../../../../base/common/path.js';
 import { FileAccess } from '../../../../base/common/network.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { INyalaSchemaChangeResult } from '../../common/nyalaRuntimeContract.generated.js';
 import { INyalaRuntimeCallResult, INyalaRuntimeState, NYALA_RUNTIME_FEATURES, NyalaRuntimeCommand, NyalaRuntimeEvent } from '../../common/nyalaRuntimeIpc.js';
 import { connectionTarget, INyalaSessionRef, sessionRef } from '../../common/nyalaRuntimeRequest.js';
 import { createNyalaRuntimeEnvironment, findNyalaRuntimeExecutable, INyalaRuntimeLaunch } from '../../node/nyalaRuntimeProcess.js';
@@ -77,11 +79,68 @@ suite('Nyala runtime write authorization', () => {
 		}
 	});
 
+	test('schema approval is specific to the server preview, generation and open target', async () => {
+		const guard = new NyalaWriteGuard();
+		const request = { ...owner, mode: 'apply', schema: 'public', table: 'old', operation: 'dropTable', expectedSql: 'DROP TABLE "public"."old"' } as const;
+		const plan = { sql: request.expectedSql, destructive: true, implicitCommit: false, state: 'preview' } as const;
+		const preview = async () => plan;
+		let prompts = 0;
+		const approve = async () => { prompts++; return true; };
+		const valid = () => true;
+		await assert.rejects(guard.acquireSchema(request, preview, approve, 1, valid), denied);
+		guard.opened(owner, { ...network, host: 'prod.example' });
+		await assert.rejects(guard.acquireSchema(request, preview, approve, 1, valid), denied);
+		guard.opened(owner, network);
+		await assert.rejects(guard.acquireSchema({ ...request, schema: 'production' }, preview, approve, 1, valid), denied);
+		await assert.rejects(guard.acquireSchema({ ...request, expectedSql: 'untrusted' }, preview, approve, 1, valid), denied);
+		await assert.rejects(guard.acquireSchema(request, async () => ({ ...plan, implicitCommit: true }), approve, 1, valid), denied);
+		await assert.rejects(guard.acquireSchema(request, async () => { guard.closed(owner); return plan; }, approve, 1, valid), denied);
+		assert.strictEqual(prompts, 0);
+		guard.opened(owner, network);
+		const lease = await guard.acquireSchema(request, preview, approve, 1, valid);
+		try {
+			await assert.rejects(guard.acquireSchema(request, preview, approve, 1, valid), denied);
+			await assert.rejects(guard.acquire(NyalaRuntimeCommand.WriteBegin, owner, approve, 1, valid), denied);
+			guard.closed(owner);
+			assert.throws(() => lease.check(), denied);
+			assert.strictEqual(prompts, 1);
+		} finally {
+			lease.release();
+		}
+	});
+
+	test('schema acknowledgements must preserve SQL and risk flags', () => {
+		const params = { mode: 'apply', operation: 'dropTable', expectedSql: 'DROP TABLE "public"."old"' };
+		const reply = { sql: params.expectedSql, destructive: true, implicitCommit: false, state: 'applied' };
+		const check = (extra: object) => checkResultShape(NyalaRuntimeCommand.SchemaChange, { ...reply, ...extra }, params, false);
+		assert.strictEqual(check({}), undefined);
+		for (const patch of [{ extra: true }, { destructive: false }, { implicitCommit: true }, { sql: 'something else' }, { state: 'preview' }]) {
+			assert.ok(check(patch));
+		}
+	});
+
+	test('only one schema prompt may be pending in a window, even across sessions', async () => {
+		const guard = new NyalaWriteGuard();
+		const first = { ...owner, mode: 'apply', schema: 'public', operation: 'dropTable', table: 'old', expectedSql: 'DROP TABLE "public"."old"' } as const;
+		const second = { ...first, sessionId: 's_2' };
+		const plan = { sql: first.expectedSql, state: 'preview', destructive: true, implicitCommit: false } as const;
+		guard.opened(first, network);
+		guard.opened(second, network);
+		const pending = guard.acquireSchema(first, async () => plan, async () => {
+			await assert.rejects(guard.acquireSchema(second, async () => plan, async () => true, 1, () => true), denied);
+			return true;
+		}, 1, () => true);
+		const lease = await pending;
+		lease.release();
+		const next = await guard.acquireSchema(second, async () => plan, async () => true, 1, () => true);
+		next.release();
+	});
+
 	test('a pending native commit confirmation blocks concurrent changes', async () => {
 		const guard = new NyalaWriteGuard();
 		guard.opened(owner, network);
 		const begin = await guard.acquire(NyalaRuntimeCommand.WriteBegin, owner, async () => true, 1, () => true);
-		assert.ok(begin);
+		assert.ok(begin?.accepted);
 		begin.check();
 		begin.accepted('tx_1');
 		begin.release();
@@ -291,11 +350,12 @@ suite('Nyala runtime channel', function () {
 		}
 	});
 
-	test('transaction commands and queries reject a stale window before touching the session', async () => {
+	test('schema changes, transaction commands and queries reject a stale window before touching the session', async () => {
 		const channel = new NyalaRuntimeChannel(new FakeSupervisors(), store.add(new TestRuntimeLogger()));
 		const ref = { sessionId: 's_1', sessionGeneration: 1, ownerId: 'tab_1' };
 		const tx = { ...ref, transactionId: 'tx_1' };
 		for (const [command, params] of [
+			[NyalaRuntimeCommand.SchemaChange, { ...ref, mode: 'preview', operation: 'dropTable', table: 'old', schema: 'main' }],
 			[NyalaRuntimeCommand.WriteBegin, { ...ref, environment: 'test', confirmed: true }],
 			[NyalaRuntimeCommand.WriteSavepoint, { ...tx, action: 'create' }],
 			[NyalaRuntimeCommand.WriteApply, { ...tx, statements: [{ sql: 'DELETE FROM t WHERE id = 1' }] }],
@@ -344,14 +404,24 @@ suite('Nyala runtime channel', function () {
 
 	test('writes and parameters require their own negotiated capabilities', async () => {
 		const logger = store.add(new TestRuntimeLogger());
-		for (const excluded of ['write', 'transaction', 'query.bind']) {
+		for (const excluded of ['write', 'transaction', 'query.bind', 'schemaChange']) {
 			const supportedFeatures = NYALA_RUNTIME_FEATURES.filter(feature => feature !== excluded);
 			const supervisor = store.add(new NyalaRuntimeSupervisor({ label: 'write', clientBuild: 'test', supportedFeatures, resolveLaunch: async () => launch! }, logger));
 			try {
 				await supervisor.start();
 				const channel = new NyalaRuntimeChannel({ get: () => supervisor }, logger);
 				const ref = { sessionId: 's_1', ownerId: 'tab_1', runtimeGeneration: supervisor.generation, sessionGeneration: 1 };
-				assert.strictEqual(!!runtimeStateOf(supervisor).supportsWrites, excluded === 'query.bind');
+				assert.strictEqual(!!runtimeStateOf(supervisor).supportsWrites, excluded === 'query.bind' || excluded === 'schemaChange');
+				if (excluded !== 'query.bind') {
+					assert.ok(!runtimeStateOf(supervisor).supportsSchemaChanges);
+					const schema = await channel.call<INyalaRuntimeCallResult>('window:1', NyalaRuntimeCommand.SchemaChange, {
+						...ref, mode: 'preview', operation: 'dropTable', table: 't', schema: 'main'
+					});
+					assert.ok(!schema.ok && !schema.sent && schema.error.data.kind === 'PROTOCOL_MISMATCH');
+				}
+				if (excluded === 'schemaChange') {
+					continue;
+				}
 				const result = excluded === 'query.bind'
 					? await channel.call<INyalaRuntimeCallResult>('window:1', NyalaRuntimeCommand.WriteApply, {
 						...ref, transactionId: 'tx_1', statements: [{ sql: 'DELETE FROM t WHERE id = ?', bindings: [{ type: 'integer', value: '1' }] }]
@@ -361,6 +431,83 @@ suite('Nyala runtime channel', function () {
 			} finally {
 				await supervisor.stop();
 			}
+		}
+	});
+
+	test('a schema change needs exact SQL, a live target and one fresh native grant per operation', async () => {
+		const { DatabaseSync } = await import('node:sqlite');
+		const path = join(tmpDir, 'schema-test.sqlite');
+		const db = new DatabaseSync(path);
+		try {
+			db.exec('CREATE TABLE baseline (id INTEGER PRIMARY KEY)');
+		} finally {
+			db.close();
+		}
+		const logger = store.add(new TestRuntimeLogger());
+		const supervisor = store.add(new NyalaRuntimeSupervisor({ label: 'schema', clientBuild: 'test', supportedFeatures: NYALA_RUNTIME_FEATURES, resolveLaunch: async () => launch! }, logger));
+		const target = { driver: 'sqlite', path, readOnly: true };
+		const prompts: object[] = [];
+		const stop = new CancellationTokenSource();
+		let choice: 'deny' | 'abort' | 'allow' = 'deny';
+		const channel = new NyalaRuntimeChannel({ get: () => supervisor }, logger, async (window, actual, environment, action, schema) => {
+			prompts.push({ window, actual, environment, action, schema });
+			if (choice === 'abort') {
+				stop.cancel();
+			}
+			return choice !== 'deny';
+		});
+		const change = (params: object, token = CancellationToken.None) => channel.call<INyalaRuntimeCallResult<INyalaSchemaChangeResult>>('window:1', NyalaRuntimeCommand.SchemaChange, params, token);
+		const denied = (result: INyalaRuntimeCallResult) => assert.ok(!result.ok && result.sent === false && !result.answered && result.error.data.kind === 'PERMISSION_DENIED');
+		try {
+			await supervisor.start();
+			assert.strictEqual(runtimeStateOf(supervisor).supportsSchemaChanges, true);
+			const opened = await channel.call<INyalaRuntimeCallResult<INyalaSessionRef>>('window:1', NyalaRuntimeCommand.OpenConnection, target);
+			assert.ok(opened.ok);
+			const { sessionId, sessionGeneration } = opened.result;
+			const owner = { sessionId, sessionGeneration, ownerId: 'tab_1', runtimeGeneration: supervisor.generation };
+			const input = {
+				...owner, mode: 'preview', operation: 'createTable', schema: 'main', table: 'sample',
+				columns: [{ name: 'note', type: 'text', nullable: true, primaryKey: false, defaultValue: 'private-fixture' }]
+			};
+			const preview = await change(input);
+			assert.ok(preview.ok);
+			assert.match(preview.result.sql, /^CREATE TABLE /);
+			const apply = { ...input, mode: 'apply', confirmed: true, expectedSql: preview.result.sql, environment: 'test' };
+			denied(await change({ ...apply, expectedSql: 'forged' }));
+			denied(await change(apply, CancellationToken.Cancelled));
+			// A transaction started after preview invalidates the plan. A denied preflight
+			// must not look like a click on Cancel or leak the runtime's diagnostic text.
+			const tx = await channel.call<INyalaRuntimeCallResult<{ transactionId: string }>>('window:1', NyalaRuntimeCommand.TransactionBegin, owner);
+			assert.ok(tx.ok);
+			const blocked = await change(apply);
+			assert.ok(!blocked.ok && !blocked.sent && blocked.error.data.kind === 'INVALID_PARAMS' && !blocked.error.data.safeDetail);
+			const rollback = await channel.call<INyalaRuntimeCallResult>('window:1', NyalaRuntimeCommand.TransactionRollback, { ...owner, transactionId: tx.result.transactionId });
+			assert.ok(rollback.ok);
+			assert.deepStrictEqual(prompts, []);
+			denied(await change(apply));
+			assert.deepStrictEqual(prompts, [{ window: 1, actual: target, environment: 'test', action: 'schema', schema: preview.result }]);
+			choice = 'abort';
+			denied(await change(apply, stop.token));
+			choice = 'allow';
+			const result = await change(apply);
+			assert.ok(result.ok);
+			assert.deepStrictEqual(result.result, { ...preview.result, state: 'applied' });
+			const drop = { ...owner, mode: 'preview', operation: 'dropTable', schema: 'main', table: 'sample' };
+			const removal = await change(drop);
+			assert.ok(removal.ok && removal.result.destructive);
+			choice = 'deny';
+			denied(await change({ ...drop, mode: 'apply', environment: 'test', confirmed: true, expectedSql: removal.result.sql }));
+			assert.strictEqual(prompts.length, 4);
+			assert.ok(!JSON.stringify(logger.lines).includes('private-fixture'));
+			const check = new DatabaseSync(path, { readOnly: true });
+			try {
+				assert.ok(check.prepare('SELECT 1 FROM sqlite_schema WHERE type = ? AND name = ?').get('table', 'sample'));
+			} finally {
+				check.close();
+			}
+		} finally {
+			stop.dispose();
+			await supervisor.stop();
 		}
 	});
 

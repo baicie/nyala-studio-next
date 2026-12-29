@@ -16,6 +16,7 @@ use serde_json::{json, Map, Value};
 pub(crate) enum Action {
 	Begin,
 	WriteBegin,
+	Schema { apply: bool },
 	Apply(usize),
 	Savepoint(Savepoint),
 	Commit,
@@ -32,6 +33,9 @@ impl Action {
 			"transaction.commit" => Ok(Self::Commit),
 			"transaction.rollback" => Ok(Self::Rollback),
 			"write.begin" => Ok(Self::WriteBegin),
+			"schema.change" => Ok(Self::Schema {
+				apply: params.get("mode").and_then(Value::as_str) == Some("apply"),
+			}),
 			"write.apply" => Ok(Self::Apply(
 				params
 					.get("statements")
@@ -176,6 +180,27 @@ impl Transaction {
 		Ok(())
 	}
 
+	/// Schema operations use the same exclusive reservation as transaction
+	/// control, but never borrow or commit a manual transaction.
+	pub(crate) fn reserve_schema(&mut self, request: &str, apply: bool) -> Result<(), RpcError> {
+		self.available()?;
+		if self.owner.is_some() {
+			return Err(invalid("finish the transaction before changing the schema"));
+		}
+		self.pending = Some((request.to_owned(), Action::Schema { apply }));
+		Ok(())
+	}
+
+	pub(crate) fn schema_response(&mut self, request: &str, error: Option<ErrorKind>) {
+		if matches!(&self.pending, Some((id, Action::Schema { .. })) if id == request) {
+			self.pending = None;
+			// Remote schema drivers discard timed-out sockets and return
+			// NetworkUnreachable or UnknownCommitStatus. A plain timeout here
+			// belongs to the isolated SQLite writer, never the live reader.
+			self.lost = error.is_some_and(|e| e != ErrorKind::QueryTimeout && connection_lost(e));
+		}
+	}
+
 	pub(crate) fn reserve(
 		&mut self,
 		action: Action,
@@ -276,6 +301,7 @@ impl Transaction {
 		}
 		let state = match action {
 			Action::Begin | Action::WriteBegin => "active",
+			Action::Schema { .. } => return Err(RpcError::new(ErrorKind::Internal)),
 			Action::Apply(count) => {
 				return Ok(
 					json!({"transactionId":owner.id, "affectedRows":result?, "statementCount":count}),
@@ -309,7 +335,7 @@ impl Transaction {
 		self.closing = None;
 		self.owner = None;
 		self.pending.take().map(|(request, action)| {
-			let kind = if action.begins() {
+			let kind = if action.begins() || matches!(action, Action::Schema { apply: false }) {
 				ErrorKind::RuntimeLost
 			} else {
 				ErrorKind::UnknownCommitStatus
@@ -329,4 +355,31 @@ pub(crate) fn connection_lost(kind: ErrorKind) -> bool {
 			| ErrorKind::RuntimeLost
 			| ErrorKind::Internal
 	)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn schema_reservations_survive_unrelated_replies_and_prevent_replay() {
+		for (apply, expected) in [
+			(false, ErrorKind::RuntimeLost),
+			(true, ErrorKind::UnknownCommitStatus),
+		] {
+			let mut tx = Transaction::default();
+			tx.reserve_schema("rq_change", apply).unwrap();
+			tx.schema_response("rq_other", None);
+			assert!(tx.check_close().is_err());
+			assert!(tx.check_metadata().is_err());
+			assert!(tx.reserve_schema("rq_duplicate", true).is_err());
+			let (id, failure) = tx.worker_gone().unwrap();
+			assert_eq!(id, "rq_change");
+			assert_eq!(failure.kind, expected);
+			assert_eq!(
+				tx.reserve_schema("rq_retry", true).unwrap_err().kind,
+				ErrorKind::InvalidSession
+			);
+		}
+	}
 }

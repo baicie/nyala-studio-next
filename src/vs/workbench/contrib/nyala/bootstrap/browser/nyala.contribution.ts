@@ -33,6 +33,7 @@ import { NYALA_CONNECTIONS_VIEW_ID, NyalaConnectionsView } from './nyalaConnecti
 import { findDatabaseObject } from '../../connections/browser/nyalaFindObjects.js';
 import { promptConnectionPassword } from '../../connections/browser/nyalaProfileActions.js';
 import '../../connections/browser/nyalaObject.contribution.js';
+import '../../connections/browser/nyalaSchema.contribution.js';
 import './nyalaOutput.js';
 
 // Set the product default without writing user settings or overriding a chosen theme.

@@ -138,6 +138,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON $db.write_probe TO '$role'@'127.0.0.1';
 SQL
 done
 run "$bin/mysql" --defaults-file="$dir/admin.cnf" --no-login-paths --protocol=SOCKET --socket="$socket" <<SQL
+CREATE DATABASE nyala_ddl;
+GRANT SELECT, INSERT, CREATE, ALTER, DROP, INDEX, CREATE VIEW, SHOW VIEW, REFERENCES ON nyala_ddl.* TO 'nyala_reader_a'@'127.0.0.1';
 CREATE USER 'nyala_writer_a'@'127.0.0.1' IDENTIFIED BY '$(<"$dir/writer.password")';
 CREATE TABLE nyala_a.write_denied(id INTEGER PRIMARY KEY) ENGINE=MyISAM;
 GRANT SELECT, INSERT, UPDATE, DELETE ON nyala_a.write_denied TO 'nyala_reader_a'@'127.0.0.1';

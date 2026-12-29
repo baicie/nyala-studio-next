@@ -668,7 +668,7 @@ dependencies = [
 
 [[package]]
 name = "nyala-runtime"
-version = "1.0.0-rc.3"
+version = "1.0.0-rc.4"
 dependencies = [
  "bytes",
  "chrono",
@@ -686,6 +686,7 @@ dependencies = [
  "tokio",
  "tokio-postgres",
  "unicode-normalization",
+ "unicode-properties",
 ]
 
 [[package]]

@@ -162,7 +162,9 @@ function tsType(node, hint, nested) {
 
 function tsInterface(node, name, nested) {
 	// A connection's driver identifies the exact fields required on the wire.
-	if (node.oneOf) {
+	// An object with its own properties can also use oneOf to enforce cross-field
+	// constraints (e.g. schema.change authorization), just like dependentRequired.
+	if (node.oneOf && !node.properties) {
 		const variants = node.oneOf.map(branch => {
 			const driver = branch.properties?.driver?.const;
 			if (typeof driver !== 'string' || !branch.required?.includes('driver')) {

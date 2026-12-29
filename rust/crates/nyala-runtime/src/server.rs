@@ -527,7 +527,11 @@ impl Server {
 				result,
 			} => {
 				self.owed.remove(&request);
-				self.sessions.complete_transaction_close(&session, &request);
+				self.sessions.complete_response(
+					&session,
+					&request,
+					result.as_ref().err().map(|err| err.kind),
+				);
 				// The request id is echoed back as the worker received it, so a metadata call
 				// queued behind a running statement is answered when it finally runs.
 				Reply::send(match result {
@@ -935,7 +939,9 @@ impl Server {
 			.copied()
 			.filter(|feature| {
 				client_features.contains(feature)
-					&& (*feature != "write" || client_features.contains("transaction"))
+					&& (!matches!(*feature, "write" | "schemaChange")
+						|| client_features.contains("transaction"))
+					&& (*feature != "schemaChange" || client_features.contains("write"))
 			})
 			.collect();
 
@@ -990,6 +996,7 @@ fn required_feature(method: &str) -> Option<&'static str> {
 		}
 		"metadata.listObjects" | "metadata.describe" => Some("metadata.listObjects"),
 		"write.begin" | "write.apply" | "write.savepoint" => Some("write"),
+		"schema.change" => Some("schemaChange"),
 		"transaction.begin" | "transaction.commit" | "transaction.rollback" => Some("transaction"),
 		"query.execute" | "query.getState" => Some("query.execute"),
 		"query.cancel" => Some("query.cancel"),
@@ -1333,10 +1340,11 @@ mod tests {
 
 	/// The feature a method needs, as `required_feature` maps it. The contract's §3 list is what a
 	/// client reads, so this is the list the test unlocks method by method.
-	const FEATURES: [&str; 10] = [
+	const FEATURES: [&str; 11] = [
 		"sqlite",
 		"transaction",
 		"write",
+		"schemaChange",
 		"metadata.listObjects",
 		"query.execute",
 		"query.explain",
@@ -1593,6 +1601,8 @@ mod tests {
 					.unwrap_or("result");
 				if needs(method) == Some(withheld)
 					|| (withheld == "transaction" && needs(method) == Some("write"))
+					|| (matches!(withheld, "transaction" | "write")
+						&& needs(method) == Some("schemaChange"))
 				{
 					assert_eq!(outcome, "PROTOCOL_MISMATCH", "{method} without {withheld}");
 				} else {

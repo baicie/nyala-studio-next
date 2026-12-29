@@ -1010,7 +1010,7 @@ fn a_failed_write_reports_its_rollback_state_over_the_pipe() {
 		"rq_1",
 		"runtime.hello",
 		json!({
-			"protocolMajor":1,"protocolMinor":7,"clientBuild":"test",
+			"protocolMajor":1,"protocolMinor":8,"clientBuild":"test",
 			"supportedFeatures":["sqlite","transaction","write","query.execute"]
 		}),
 	));

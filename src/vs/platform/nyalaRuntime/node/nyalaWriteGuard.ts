@@ -4,14 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { hasKey } from '../../../base/common/types.js';
-import { INyalaTransactionCommitParams, INyalaWriteBeginParams, NYALA_ERROR_KINDS } from '../common/nyalaRuntimeContract.generated.js';
+import { INyalaSchemaChangeParams, INyalaSchemaChangeResult, INyalaTransactionCommitParams, INyalaWriteBeginParams, NYALA_ERROR_KINDS } from '../common/nyalaRuntimeContract.generated.js';
 import { NyalaRuntimeCommand } from '../common/nyalaRuntimeIpc.js';
 import { NyalaRuntimeError } from '../common/nyalaRuntimeProtocol.js';
 import { connectionTarget, INyalaConnectionTarget, INyalaSessionRef, isNyalaWriteNameAllowed } from '../common/nyalaRuntimeRequest.js';
 
 type Environment = INyalaWriteBeginParams['environment'];
 
-export type ConfirmNyalaWrite = (windowId: number, target: INyalaConnectionTarget, environment: Environment, action: 'begin' | 'commit') => Promise<boolean>;
+export type ConfirmNyalaWrite = (windowId: number, target: INyalaConnectionTarget, environment: Environment, action: 'begin' | 'commit' | 'schema', schema?: INyalaSchemaChangeResult) => Promise<boolean>;
 
 interface ISession {
 	readonly target: INyalaConnectionTarget;
@@ -52,6 +52,66 @@ export class NyalaWriteGuard {
 		this.sessions.delete(key(params));
 	}
 
+	/**
+	 * Keep the original target reserved across the trusted preview, native prompt and
+	 * dispatch. DDL neither borrows a DML grant nor leaves one behind. Closing a
+	 * connection, cancelling a pending dialog or reloading the window invalidates it.
+	 */
+	async acquireSchema(params: INyalaSchemaChangeParams, preview: (request: INyalaSchemaChangeParams) => Promise<INyalaSchemaChangeResult>,
+		confirm: ConfirmNyalaWrite, windowId: number, valid: () => boolean): Promise<INyalaWriteLease> {
+		const id = key(params);
+		const session = this.sessions.get(id);
+		if (!session || session.writer || this.busy.has(session) || !valid() || !permitted(session.target) || !isNyalaWriteNameAllowed(params.schema)) {
+			deny();
+		}
+		const target = session.target;
+		if ((target.driver === 'sqlite' && params.schema !== 'main') || (target.driver === 'mysql' && params.schema !== target.database)) {
+			deny();
+		}
+		const check = () => {
+			if (!valid() || this.sessions.get(id) !== session) {
+				deny();
+			}
+		};
+		const implicitCommit = target.driver === 'mysql';
+		this.busy.add(session);
+		try {
+			if (params.mode === 'apply') {
+				const { confirmed, expectedSql, environment, ...operation } = params;
+				if (!confirmed || !expectedSql || !environment) {
+					deny();
+				}
+				await this.ask(async () => {
+					const result = await preview({ ...operation, mode: 'preview' });
+					check();
+					if (result.state !== 'preview' || result.sql !== expectedSql || result.implicitCommit !== implicitCommit) {
+						deny();
+					}
+					return confirm(windowId, target, environment, 'schema', result).catch(() => false);
+				});
+			}
+			return { check, implicitCommit, release: () => this.busy.delete(session) };
+		} catch (error) {
+			this.busy.delete(session);
+			throw error;
+		}
+	}
+
+	private async ask(prompt: () => Promise<boolean>): Promise<void> {
+		if (this.prompting) {
+			deny();
+		}
+		this.prompting = true;
+		try {
+			// Preserve a trusted preview failure. Only the native dialog maps rejection to denial.
+			if (!await prompt()) {
+				deny();
+			}
+		} finally {
+			this.prompting = false;
+		}
+	}
+
 	/** Hold the session across the dialog AND dispatch. A concurrent apply cannot race commit. */
 	async acquire(command: string, params: INyalaWriteBeginParams | INyalaTransactionCommitParams, confirm: ConfirmNyalaWrite, windowId: number, valid: () => boolean): Promise<INyalaWriteLease | undefined> {
 		const id = key(params);
@@ -81,18 +141,7 @@ export class NyalaWriteGuard {
 		this.busy.add(session);
 		try {
 			if (begin || commit) {
-				if (this.prompting) {
-					deny();
-				}
-				this.prompting = true;
-				try {
-					const approved = await confirm(windowId, session.target, environment, begin ? 'begin' : 'commit').catch(() => false);
-					if (!approved) {
-						deny();
-					}
-				} finally {
-					this.prompting = false;
-				}
+				await this.ask(() => confirm(windowId, session.target, environment, begin ? 'begin' : 'commit').catch(() => false));
 			}
 			return {
 				check: () => {
@@ -117,7 +166,9 @@ export class NyalaWriteGuard {
 }
 
 export interface INyalaWriteLease {
+	readonly implicitCommit?: boolean;
 	check(): void;
-	accepted(transactionId: string): void;
+	/** Only transaction commands retain or release an owner after acknowledgement. */
+	accepted?(transactionId: string): void;
 	release(): void;
 }

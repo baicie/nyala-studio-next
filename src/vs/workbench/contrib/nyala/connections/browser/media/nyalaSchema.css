@@ -1,0 +1,204 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.nyala-schema {
+	color: var(--vscode-editor-foreground);
+	background: var(--vscode-editor-background);
+	overflow: hidden;
+}
+
+.nyala-schema-frame {
+	display: grid;
+	grid-template-rows: auto minmax(8em, 1fr) auto;
+	height: 100%;
+	overflow: auto;
+}
+
+.nyala-schema-header,
+.nyala-schema-actions,
+.nyala-schema-footer,
+.nyala-schema-section {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--vscode-spacing-size100);
+}
+
+.nyala-schema-header,
+.nyala-schema-footer {
+	padding: var(--vscode-spacing-size120) var(--vscode-spacing-size160);
+}
+
+.nyala-schema-header {
+	border-bottom: var(--vscode-strokeThickness) solid var(--vscode-panel-border);
+}
+
+.nyala-schema-header h2,
+.nyala-schema-body h3 {
+	margin: 0;
+	font-size: var(--vscode-fontSize-heading3);
+	font-weight: var(--vscode-fontWeight-semiBold);
+	overflow-wrap: anywhere;
+}
+
+.nyala-schema-header h2 {
+	flex: 1;
+}
+
+.nyala-schema-body {
+	display: flex;
+	flex-direction: column;
+	gap: var(--vscode-spacing-size120);
+	overflow: auto;
+	overflow-wrap: anywhere;
+	padding: var(--vscode-spacing-size160);
+}
+
+.nyala-schema-body > * {
+	flex-shrink: 0;
+}
+
+.nyala-schema-fields,
+.nyala-schema-column,
+.nyala-schema-foreign-key,
+.nyala-schema-default {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--vscode-spacing-size120);
+	align-items: end;
+}
+
+.nyala-schema-section {
+	justify-content: space-between;
+	padding-block: var(--vscode-spacing-size80);
+	border-bottom: var(--vscode-strokeThickness) solid var(--vscode-panel-border);
+}
+
+.nyala-schema-column,
+.nyala-schema-foreign-key {
+	padding-block: var(--vscode-spacing-size60) var(--vscode-spacing-size120);
+	border-bottom: var(--vscode-strokeThickness) solid var(--vscode-widget-border, var(--vscode-panel-border));
+}
+
+.nyala-schema-field,
+.nyala-schema-options {
+	display: flex;
+	flex-direction: column;
+	gap: var(--vscode-spacing-size60);
+}
+
+.nyala-schema-field {
+	min-width: 0;
+	flex: 1 1 12em;
+}
+
+.nyala-schema-column > .nyala-schema-field {
+	flex: 1 1 10em;
+}
+
+.nyala-schema-default {
+	flex: 1 1 16em;
+}
+
+.nyala-schema-default .nyala-schema-field {
+	flex: 1 1 7em;
+}
+
+.nyala-schema-column .nyala-schema-check {
+	min-height: 1.5em;
+}
+
+.nyala-schema-default > .nyala-schema-check {
+	min-height: 2em;
+}
+
+.nyala-schema-body > .nyala-schema-field {
+	flex: none;
+	max-width: 32em;
+}
+
+.nyala-schema-field input,
+.nyala-schema-field select {
+	box-sizing: border-box;
+	width: 100%;
+	height: 2em;
+	padding: 0 var(--vscode-spacing-size80);
+	font: inherit;
+	color: var(--vscode-input-foreground);
+	background-color: var(--vscode-input-background);
+	border: var(--vscode-strokeThickness) solid var(--vscode-input-border, var(--vscode-contrastBorder, transparent));
+	border-radius: var(--vscode-cornerRadius-small);
+}
+
+.nyala-schema-field select {
+	background-color: var(--vscode-dropdown-background);
+	color: var(--vscode-dropdown-foreground);
+	border-color: var(--vscode-dropdown-border, var(--vscode-contrastBorder, transparent));
+}
+
+.nyala-schema-field input:read-only {
+	color: var(--vscode-descriptionForeground);
+}
+
+.nyala-schema-check {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size60);
+	cursor: pointer;
+}
+
+.nyala-schema-check input {
+	margin: 0;
+	accent-color: var(--vscode-button-background);
+}
+
+.nyala-schema input:focus,
+.nyala-schema select:focus,
+.nyala-schema-sql:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: 1px;
+}
+
+.nyala-schema-footer {
+	border-top: var(--vscode-strokeThickness) solid var(--vscode-panel-border);
+}
+
+.nyala-schema .monaco-button {
+	width: auto;
+}
+
+.nyala-schema-driver,
+.nyala-schema-field > span,
+.nyala-schema-hint,
+.nyala-schema-status {
+	margin: 0;
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-label1);
+	line-height: 1.5;
+	overflow-wrap: anywhere;
+}
+
+.nyala-schema-status {
+	flex: 1 1 18em;
+}
+
+.nyala-schema-hint.warning,
+.nyala-schema-status.warning {
+	color: var(--vscode-editorWarning-foreground);
+}
+
+.nyala-schema-sql {
+	margin: 0;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	background-color: var(--vscode-textCodeBlock-background);
+	border-inline-start: 2px solid var(--vscode-focusBorder);
+	padding: var(--vscode-spacing-size160);
+	font-family: var(--monaco-monospace-font);
+	font-size: var(--vscode-fontSize-body1);
+	line-height: 1.6;
+	user-select: text;
+	-webkit-user-select: text;
+}

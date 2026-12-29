@@ -40,7 +40,7 @@ pub(super) struct Writer {
 	pub(super) interrupt: Arc<AtomicBool>,
 }
 
-fn error(error: rusqlite::Error) -> RpcError {
+pub(super) fn error(error: rusqlite::Error) -> RpcError {
 	crate::worker::query_error(error, false)
 }
 
@@ -68,15 +68,19 @@ impl Writer {
 		Ok(())
 	}
 
-	fn begin(&self) -> Result<Connection, RpcError> {
+	pub(super) fn check_target(&self) -> Result<(), RpcError> {
 		if write::production(&self.requested) || self.path.to_str().is_none_or(write::production) {
 			return Err(write::denied());
 		}
-		self.verify_identity()?;
+		self.verify_identity()
+	}
+
+	pub(super) fn open_writer(&self) -> Result<Connection, RpcError> {
+		self.check_target()?;
 		let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
 			| OpenFlags::SQLITE_OPEN_NO_MUTEX
 			| OpenFlags::SQLITE_OPEN_NOFOLLOW;
-		let mut db = Connection::open_with_flags(&self.path, flags).map_err(open_error)?;
+		let db = Connection::open_with_flags(&self.path, flags).map_err(open_error)?;
 		if db.is_readonly(MAIN_DB).map_err(open_error)? {
 			return Err(write::denied());
 		}
@@ -92,6 +96,11 @@ impl Writer {
 		db.execute_batch("PRAGMA foreign_keys=ON; BEGIN IMMEDIATE")
 			.map_err(error)?;
 		self.verify_identity()?;
+		Ok(db)
+	}
+
+	fn begin(&self) -> Result<Connection, RpcError> {
+		let mut db = self.open_writer()?;
 		db.authorizer(Some(|ctx: AuthContext<'_>| {
 			use AuthAction::*;
 			if ctx.accessor.is_some() {

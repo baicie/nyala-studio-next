@@ -329,7 +329,10 @@ fn live_mysql_metadata_values_and_permissions() {
 	let schemas = list(json!({"kinds":["schema"],"limit":10}));
 	assert_eq!(
 		schemas["objects"],
-		json!([{"kind":"schema","name":"nyala_a"}])
+		json!([
+			{ "kind": "schema", "name": "nyala_a" },
+			{ "kind": "schema", "name": "nyala_ddl" }
+		])
 	);
 	let mut request = json!({"schema":"nyala_a","kinds":["table"],"limit":1});
 	let names = [

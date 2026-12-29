@@ -70,13 +70,40 @@ export class NyalaRuntimeMainHandler extends Disposable implements INyalaRuntime
 
 	/** The channel the renderer talks to (`nyalaRuntimeChannel.ts`). */
 	createChannel(): NyalaRuntimeChannel {
-		return NyalaRuntimeChannel.withLogger(this, this.logger, async (windowId, target, environment, action) => {
+		return NyalaRuntimeChannel.withLogger(this, this.logger, async (windowId, target, environment, action, schema) => {
 			const window = this.windowsMainService.getWindowById(windowId)?.win;
 			if (!window || window.isDestroyed()) {
 				return false;
 			}
 			const database = target.driver === 'sqlite' ? target.path : localize('nyalaWriteNetworkTarget', "Server {0}:{1}\nDatabase {2}\nUser {3}", target.host, target.port, target.database, target.user);
 			const label = environment === 'test' ? localize('nyalaWriteTest', "Test") : localize('nyalaWriteDevelopment', "Development");
+			if (action === 'schema') {
+				if (!schema || schema.state !== 'preview') {
+					return false;
+				}
+				const risk = schema.destructive
+					? localize('nyalaSchemaDestructive', "This change can remove data or break dependent objects. Verify your backup before continuing.")
+					: localize('nyalaSchemaDurable', "This change takes effect immediately. You cannot undo it with Rollback.");
+				const notice = schema.implicitCommit
+					? localize('nyalaSchemaImplicit', "MySQL commits DDL implicitly. If the connection drops, inspect the database before trying again.")
+					: localize('nyalaSchemaAtomic', "If the commit result is unknown, inspect the database before trying again.");
+				// The dialog service selects the first action as the default on all supported
+				// systems. Keep that action harmless even if the checkbox is already ticked.
+				const { response, checkboxChecked } = await this.dialogMainService.showMessageBox({
+					type: 'warning',
+					message: localize('nyalaSchemaConfirm', "Apply this schema change now?"),
+					detail: localize('nyalaSchemaDetails', "{0} · {1}\n{2}\n\n{3}\n{4}\n\n{5}", label, target.driver, database, risk, notice, schema.sql),
+					checkboxLabel: localize('nyalaSchemaCheck', "I verified the non-production target and reviewed the SQL."),
+					checkboxChecked: false,
+					buttons: [
+						localize('nyalaSchemaReview', "Review Again"),
+						localize('nyalaSchemaApply', "Apply Schema Change"),
+						localize('nyalaWriteCancel', "Cancel")
+					],
+					cancelId: 2,
+				}, window);
+				return response === 1 && checkboxChecked && !window.isDestroyed();
+			}
 			const commit = action === 'commit';
 			// The platform may reorder buttons or change the default action. Pressing Enter
 			// alone must never grant write access or commit a transaction.
