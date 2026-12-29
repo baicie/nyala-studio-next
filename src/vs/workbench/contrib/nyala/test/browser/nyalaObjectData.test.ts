@@ -22,7 +22,7 @@ import { INyalaQueryExecutionService, INyalaResultLease, INyalaResultPage } from
 suite('Nyala table data pages', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('a cancelled clear and a failed replacement preserve the filtered page, order and write isolation', async () => {
+	function createPage() {
 		const root = append(mainWindow.document.body, $('.nyala-object'));
 		root.style.cssText = 'width: 800px; height: 360px; position: absolute; top: 0;';
 		store.add(toDisposable(() => root.remove()));
@@ -68,6 +68,155 @@ suite('Nyala table data pages', () => {
 			element('results-cell').textContent, element('object-filter-clear').hidden,
 			...[button('Previous'), element('object-edit'), element('object-import')].map(item => item.getAttribute('aria-disabled')),
 		];
+		return {
+			button, element, state, queries, page, change,
+			setRead(reader: () => Promise<INyalaResultPage>) { read = reader; },
+			released: () => [released, disposed]
+		};
+	}
+
+	test('manual counts and direct navigation keep reads bounded and reject stale replacements', async () => {
+		const { button, element, queries, page, setRead, released } = createPage();
+		setRead(async () => page(1, true));
+		await timeout(0);
+		const total = element('object-total');
+		const status = element('object-page');
+		const size = element('object-size') as HTMLSelectElement;
+		const row = element('object-row') as HTMLInputElement;
+		assert.strictEqual(total.textContent, 'Rows not counted');
+		assert.strictEqual(queries.length, 1);
+		assert.strictEqual(element('object-last').getAttribute('aria-disabled'), 'true');
+		setRead(async () => page(208));
+		element('object-count').click();
+		await timeout(0);
+		assert.strictEqual(total.textContent, 'Total rows: 208');
+		assert.strictEqual(element('results-cell').textContent, '1');
+		assert.strictEqual(queries.length, 2);
+
+		setRead(async () => page(1, true));
+		size.value = '25';
+		size.dispatchEvent(new mainWindow.Event('change'));
+		await timeout(0);
+		assert.ok(queries.at(-1)?.sql.endsWith('LIMIT 26 OFFSET 0'));
+		for (const value of ['0', '-1', '2e1', '1.5', '209', '9007199254740993']) {
+			row.value = value;
+			element('object-go').click();
+			assert.strictEqual(status.textContent, 'Invalid row number.');
+		}
+		assert.strictEqual(queries.length, 3);
+		row.value = '135';
+		setRead(async () => page(135, true));
+		row.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+		await timeout(0);
+		assert.strictEqual(queries.length, 4);
+		assert.ok(queries.at(-1)?.sql.endsWith('LIMIT 26 OFFSET 134'));
+		assert.strictEqual(total.textContent, 'Total rows: 208');
+		setRead(async () => page(201, true));
+		element('object-last').click();
+		await timeout(0);
+		assert.ok(queries.at(-1)?.sql.endsWith('LIMIT 26 OFFSET 200'));
+		assert.strictEqual(element('results-cell').textContent, '201');
+		setRead(async () => page(202, true));
+		button('Next').click();
+		await timeout(0);
+		assert.ok(queries.at(-1)?.sql.endsWith('LIMIT 26 OFFSET 201'));
+		setRead(async () => page(201, true));
+		button('Previous').click();
+		await timeout(0);
+		assert.ok(queries.at(-1)?.sql.endsWith('LIMIT 26 OFFSET 200'));
+
+		setRead(async () => { throw new Error('Unavailable'); });
+		size.value = '50';
+		size.dispatchEvent(new mainWindow.Event('change'));
+		await timeout(0);
+		assert.strictEqual(size.value, '25');
+		assert.strictEqual(element('results-cell').textContent, '201');
+		assert.strictEqual(status.textContent, 'Unavailable');
+		setRead(async () => ({ ...page(0), rows: [] }));
+		element('object-last').click();
+		await timeout(0);
+		assert.strictEqual(total.textContent, 'Rows not counted');
+		assert.strictEqual(element('results-cell').textContent, '201');
+		assert.strictEqual(element('object-last').getAttribute('aria-disabled'), 'true');
+		setRead(async () => page(1, false));
+		element('object-first').click();
+		await timeout(0);
+		assert.strictEqual(element('results-cell').textContent, '1');
+		assert.deepStrictEqual(released(), [queries.length, queries.length]);
+	});
+
+	test('a count after another writer deletes the last batch locks stale rows until reload', async () => {
+		const { button, element, page, setRead } = createPage();
+		await timeout(0);
+		const row = element('object-row') as HTMLInputElement;
+		row.value = '101';
+		setRead(async () => page(101));
+		element('object-go').click();
+		await timeout(0);
+		setRead(async () => page(100));
+		element('object-count').click();
+		await timeout(0);
+		assert.strictEqual(element('object-total').textContent, 'Total rows: 100');
+		assert.match(element('object-page').textContent!, /Reload/);
+		assert.strictEqual(element('object-edit').getAttribute('aria-disabled'), 'true');
+		assert.strictEqual(element('object-import').getAttribute('aria-disabled'), 'true');
+		assert.strictEqual(button('Next').getAttribute('aria-disabled'), 'true');
+		setRead(async () => ({ ...page(0), rows: [] }));
+		button('Reload Page').click();
+		await timeout(0);
+		assert.strictEqual(element('object-page').textContent, 'No rows');
+		assert.ok(!element('results-cell'));
+		assert.strictEqual(element('object-total').textContent, 'Rows not counted');
+		setRead(async () => page(1));
+		element('object-first').click();
+		await timeout(0);
+		assert.strictEqual(element('results-cell').textContent, '1');
+		assert.strictEqual(element('object-edit').getAttribute('aria-disabled'), 'false');
+	});
+
+	test('a recount after an append enables the next read and blocks changes to stale rows', async () => {
+		const { button, element, page, setRead, queries } = createPage();
+		await timeout(0);
+		setRead(async () => page(2));
+		element('object-count').click();
+		await timeout(0);
+		assert.strictEqual(element('object-total').textContent, 'Total rows: 2');
+		assert.strictEqual(button('Next').getAttribute('aria-disabled'), 'false');
+		assert.strictEqual(element('object-edit').getAttribute('aria-disabled'), 'true');
+		button('Next').click();
+		await timeout(0);
+		assert.ok(queries.at(-1)?.sql.endsWith('OFFSET 1'));
+		assert.strictEqual(element('results-cell').textContent, '2');
+		assert.strictEqual(element('object-edit').getAttribute('aria-disabled'), 'false');
+	});
+
+	test('a cancelled recount, a failed count and a late reply cannot publish totals or change rows', async () => {
+		const { button, element, queries, page, setRead, released } = createPage();
+		await timeout(0);
+		const delayed = new DeferredPromise<INyalaResultPage>();
+		setRead(() => delayed.p);
+		element('object-count').click();
+		await timeout(0);
+		assert.strictEqual(element('object-edit').getAttribute('aria-disabled'), 'true');
+		button('Stop').click();
+		await timeout(0);
+		setRead(async () => page(1));
+		element('object-count').click();
+		await timeout(0);
+		await delayed.complete(page(8));
+		await timeout(0);
+		assert.strictEqual(element('object-total').textContent, 'Total rows: 1');
+		setRead(async () => { throw new Error('Offline'); });
+		element('object-count').click();
+		await timeout(0);
+		assert.strictEqual(element('object-total').textContent, 'Rows not counted');
+		assert.strictEqual(element('object-page').textContent, 'Offline');
+		assert.strictEqual(element('results-cell').textContent, '1');
+		assert.deepStrictEqual(released(), [queries.length, queries.length]);
+	});
+
+	test('a cancelled clear and a failed replacement preserve the filtered page, order and write isolation', async () => {
+		const { button, element, change, state, queries, page, setRead, released } = createPage();
 		await timeout(0);
 		const original = ['1', true, 'true', 'false', 'false'];
 		assert.deepStrictEqual(state(), original);
@@ -79,10 +228,10 @@ suite('Nyala table data pages', () => {
 		}
 		element('filter-add-sort').click();
 		change('direction', 'desc');
-		read = async () => page(4, true);
+		setRead(async () => page(4, true));
 		element('filter-apply').click();
 		await timeout(0);
-		read = async () => page(3);
+		setRead(async () => page(3));
 		button('Next').click();
 		await timeout(0);
 		const filtered = ['3', false, 'false', 'true', 'true'];
@@ -92,7 +241,7 @@ suite('Nyala table data pages', () => {
 		assert.deepStrictEqual(second.values, ['3', '4']);
 
 		const delayed = new DeferredPromise<INyalaResultPage>();
-		read = () => delayed.p;
+		setRead(() => delayed.p);
 		element('object-filter-clear').click();
 		await timeout(0);
 		button('Stop').click();
@@ -103,23 +252,23 @@ suite('Nyala table data pages', () => {
 
 		element('object-filter').click();
 		change('value', '8');
-		read = async () => { throw new Error('Offline'); };
+		setRead(async () => { throw new Error('Offline'); });
 		element('filter-apply').click();
 		await timeout(0);
 		assert.deepStrictEqual(state(), filtered);
 		assert.strictEqual(element('object-page').textContent, 'Offline');
 		assert.deepStrictEqual(queries.at(-1)?.values, ['3', '8']);
-		read = async () => page(3);
+		setRead(async () => page(3));
 		button('Reload Page').click();
 		await timeout(0);
 		assert.deepStrictEqual(queries.at(-1), second);
 		assert.deepStrictEqual(state(), filtered);
 
-		read = async () => page(1);
+		setRead(async () => page(1));
 		element('object-filter-clear').click();
 		await timeout(0);
 		assert.deepStrictEqual(state(), original);
 		assert.deepStrictEqual(queries.at(-1), queries[0]);
-		assert.deepStrictEqual([released, disposed], [7, 7]);
+		assert.deepStrictEqual(released(), [7, 7]);
 	});
 });

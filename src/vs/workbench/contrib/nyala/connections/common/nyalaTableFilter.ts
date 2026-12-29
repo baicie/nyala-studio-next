@@ -58,7 +58,7 @@ function validName(name: string): boolean {
 }
 
 /** Builds one bounded read-only statement. Only the page reader appends LIMIT and OFFSET. */
-export function filteredStatement(table: INyalaObjectLocation, driver: NyalaSqlDialect, scope: INyalaFilterScope): { sql: string; bindings?: readonly INyalaQueryExecuteParamsBindingsItem[] } {
+export function filteredStatement(table: INyalaObjectLocation, driver: NyalaSqlDialect, scope: INyalaFilterScope, projection: 'rows' | 'count' = 'rows'): { sql: string; bindings?: readonly INyalaQueryExecuteParamsBindingsItem[] } {
 	const { filter, metadata: { columns } } = scope;
 	if (!validName(table.name) || (table.schema === undefined ? driver !== 'sqlite' : !validName(table.schema)) ||
 		!columns.length || columns.some((column, i) => column.ordinal !== i || !validName(column.name)) || new Set(columns.map(c => c.name)).size !== columns.length) {
@@ -112,7 +112,8 @@ export function filteredStatement(table: INyalaObjectLocation, driver: NyalaSqlD
 		}
 	}
 	const where = predicates.length ? ' WHERE ' + predicates.join(filter.match === 'all' ? ' AND ' : ' OR ') : '';
-	const sorting = order.length ? ' ORDER BY ' + order.join(', ') : '';
-	const sql = 'SELECT * FROM ' + qualifiedName(table.name, table.schema, driver) + ' AS t' + where + sorting;
+	const sorting = projection === 'rows' && order.length ? ' ORDER BY ' + order.join(', ') : '';
+	const select = projection === 'count' ? 'SELECT COUNT(*) FROM ' : 'SELECT * FROM ';
+	const sql = select + qualifiedName(table.name, table.schema, driver) + ' AS t' + where + sorting;
 	return bindings.length ? { sql, bindings } : { sql };
 }

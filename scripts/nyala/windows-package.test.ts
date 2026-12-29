@@ -17,7 +17,7 @@ import { describePackage, inspectTree, verifyReceipt, verifyInstalled, writeRece
 import { WindowsReplacement } from './windows-replace.ts';
 
 const commit = 'a'.repeat(40);
-const version = '1.0.0-rc.6';
+const version = '1.0.0-rc.7';
 
 for (const [platform, portable] of [['win32-x64', 'data'], ['darwin-arm64', 'nyala-studio-portable-data']]) {
 	test(`protect portable profiles before gulp cleans the shared ${platform} output`, t => {

@@ -18,19 +18,23 @@ import type { INyalaQueryResultsState } from '../../query/common/nyalaQueryResul
 import { INyalaObjectLocation, NYALA_PREVIEW_PREFIX, qualifiedName, quoteIdentifier, sameSession } from './nyalaCatalog.js';
 import { filteredStatement, INyalaFilterScope } from './nyalaTableFilter.js';
 
-const pageSize = 100;
+const defaultPageSize = 100;
 
-/** OFFSET is an internal bounded integer. All identifiers come from the original catalog, quoted separately. */
-export function previewQuery(table: Pick<INyalaObjectLocation, 'name' | 'schema'>, keys: readonly string[], driver: INyalaConnectionTarget['driver'], offset: number): string {
+function previewName(table: Pick<INyalaObjectLocation, 'name' | 'schema'>, driver: INyalaConnectionTarget['driver']): string {
 	if (driver !== 'sqlite' && !table.schema) {
 		throw new Error(localize('nyala.preview.invalid', "The requested page or schema is invalid."));
 	}
-	const order = keys.length ? ' ORDER BY ' + keys.map(key => quoteIdentifier(key, driver)).join(', ') : '';
-	return `SELECT * FROM ${qualifiedName(table.name, table.schema, driver)}${order}${pageClause(offset)}`;
+	return qualifiedName(table.name, table.schema, driver);
 }
 
-function pageClause(offset: number): string {
-	if (!Number.isSafeInteger(offset) || offset < 0) {
+/** OFFSET is an internal bounded integer. All identifiers come from the original catalog, quoted separately. */
+export function previewQuery(table: Pick<INyalaObjectLocation, 'name' | 'schema'>, keys: readonly string[], driver: INyalaConnectionTarget['driver'], offset: number, pageSize = defaultPageSize): string {
+	const order = keys.length ? ' ORDER BY ' + keys.map(key => quoteIdentifier(key, driver)).join(', ') : '';
+	return `SELECT * FROM ${previewName(table, driver)}${order}${pageClause(offset, pageSize)}`;
+}
+
+function pageClause(offset: number, pageSize: number): string {
+	if (![25, 50, 100].includes(pageSize) || !Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(offset + pageSize)) {
 		throw new Error(localize('nyala.preview.invalid', "The requested page or schema is invalid."));
 	}
 	return ` LIMIT ${pageSize + 1} OFFSET ${offset}`;
@@ -45,7 +49,7 @@ interface IObjectResult {
 }
 
 /**
- * Share the same isolated, history-free read for previews and complete table exports. The normal query service enforces read-only,
+ * Share the same isolated, history-free read for previews, counts and complete table exports. The normal query service enforces read-only,
  * transaction ownership and generation checks. Releasing the context also cancels an
  * outstanding execution, including a late acknowledgement with a previously unknown ID.
  */
@@ -116,13 +120,35 @@ export async function withObjectResult<T>(
 	}
 }
 
-export async function loadObjectPage(contexts: INyalaQueryContextService, executions: INyalaQueryExecutionService, table: INyalaObjectLocation, keys: readonly string[], offset: number, token: CancellationToken, scope?: INyalaFilterScope): Promise<INyalaQueryResultsState> {
+/** Count on demand without passing a database integer through a JavaScript number or relying on row estimates. */
+export async function countObjectRows(contexts: INyalaQueryContextService, executions: INyalaQueryExecutionService, table: INyalaObjectLocation, token: CancellationToken, scope?: INyalaFilterScope): Promise<bigint> {
+	return withObjectResult(contexts, executions, table, token, driver => {
+		return scope ? filteredStatement(table, driver, scope, 'count') : { sql: 'SELECT COUNT(*) FROM ' + previewName(table, driver) };
+	}, async ({ lease, token: readToken }) => {
+		const result = await raceCancellationError(executions.fetchPage(lease, null, 2), readToken);
+		if (readToken.isCancellationRequested) {
+			throw new CancellationError();
+		}
+		const cell = result.rows[0]?.[0];
+		// MySQL unsigned integers above the signed 64-bit range arrive as exact decimals.
+		if (result.hasMore === false && result.nextCursor === null && result.columns.length === 1 && result.rows.length === 1 && result.rows[0].length === 1
+			&& (cell?.type === 'int64' || cell?.type === 'decimal') && typeof cell.text === 'string' && /^(?:0|[1-9]\d{0,19})$/.test(cell.text)) {
+			const total = BigInt(cell.text);
+			if (total <= (cell.type === 'int64' ? 9223372036854775807n : 18446744073709551615n)) {
+				return total;
+			}
+		}
+		throw new Error(localize('nyala.preview.invalidCount', "The database did not return a valid row count."));
+	});
+}
+
+export async function loadObjectPage(contexts: INyalaQueryContextService, executions: INyalaQueryExecutionService, table: INyalaObjectLocation, keys: readonly string[], offset: number, token: CancellationToken, scope?: INyalaFilterScope, pageSize = defaultPageSize): Promise<INyalaQueryResultsState> {
 	return withObjectResult<INyalaQueryResultsState>(contexts, executions, table, token, driver => {
 		if (!scope) {
-			return { sql: previewQuery(table, keys, driver, offset) };
+			return { sql: previewQuery(table, keys, driver, offset, pageSize) };
 		}
 		const statement = filteredStatement(table, driver, scope);
-		return { ...statement, sql: statement.sql + pageClause(offset) };
+		return { ...statement, sql: statement.sql + pageClause(offset, pageSize) };
 	}, async ({ queryId, binding, lease, elapsedMs, token: readToken }) => {
 		const result = await raceCancellationError(executions.fetchPage(lease, null, pageSize + 1), readToken);
 		if (readToken.isCancellationRequested) {
