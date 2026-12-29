@@ -1,7 +1,7 @@
 # Nyala Studio 2.0 · 从这里开始
 
 > 文档版本：v1.0 · 2026-10-19 · **设计与 P0 Bootstrap 记录**
-> 初始化基线：`microsoft/vscode` tag `1.142.0`，SHA `d956e8a6ac5d904486557eea07e1d6bd62a4d36f`，`.nvmrc` = `24.18.0`；当前内部候选版为 [1.0.0-rc.4](RELEASE-1.0.0-rc.4.md)，基于 Code OSS 1.151.1。
+> 初始化基线：`microsoft/vscode` tag `1.142.0`，SHA `d956e8a6ac5d904486557eea07e1d6bd62a4d36f`，`.nvmrc` = `24.18.0`；当前内部候选版为 [1.0.0-rc.5](RELEASE-1.0.0-rc.5.md)，基于 Code OSS 1.151.1。
 > [本机试用进度与恢复步骤](PROGRESS.md) · [开发路线图](docs/19-roadmap.md) · [当前 TODO](docs/20-backlog.md#todo)
 > 工程治理规范（提交与 PR、上游同步、证据与门禁、领域安全）：[docs/nyala-governance/INDEX.md](../nyala-governance/INDEX.md)。
 

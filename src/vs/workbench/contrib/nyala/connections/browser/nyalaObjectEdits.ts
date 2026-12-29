@@ -11,6 +11,7 @@ import { ConfirmResult, IDialogService } from '../../../../../platform/dialogs/c
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { ILifecycleService } from '../../../../services/lifecycle/common/lifecycle.js';
 import { INyalaWriteService } from '../../query/common/nyalaWrites.js';
+import type { INyalaCatalog } from '../common/nyalaConnectionService.js';
 import { INyalaRowChange, NyalaGridDraft } from '../common/nyalaGridDraft.js';
 
 /** Owned by the editor input. Group changes may dispose the pane while a draft or a commit is active. */
@@ -20,6 +21,7 @@ export class NyalaObjectEdits extends Disposable {
 	private readonly dirtyChanged = this._register(new Emitter<void>());
 	readonly onDidChangeDirty = this.dirtyChanged.event;
 	private model: NyalaGridDraft | undefined;
+	private catalog: INyalaCatalog | undefined;
 	private reviewing: { revision: number; changes: readonly INyalaRowChange[] } | undefined;
 	private request: CancellationTokenSource | undefined;
 	private uncertain = false;
@@ -41,6 +43,7 @@ export class NyalaObjectEdits extends Disposable {
 		}));
 	}
 
+	get sourceCatalog(): INyalaCatalog | undefined { return this.catalog; }
 	get draft(): NyalaGridDraft | undefined { return this.model; }
 	get offsets(): readonly number[] { return this.history; }
 	get dirty(): boolean { return !!this.model?.count; }
@@ -49,11 +52,16 @@ export class NyalaObjectEdits extends Disposable {
 	get unknown(): boolean { return this.uncertain; }
 	get problem(): string | undefined { return this.error; }
 
-	start(draft: NyalaGridDraft, offsets: readonly number[]): void {
-		if (!this.model) {
+	start(draft: NyalaGridDraft, offsets: readonly number[], catalog?: INyalaCatalog): void {
+		if (!this.model && !this._store.isDisposed) {
+			this.catalog = catalog;
 			this.model = draft;
 			this.cursor = { row: 0, column: 0 };
 			this.history = offsets.slice();
+			// An import arrives populated, before a grid input can emit its first edit.
+			if (this.dirty) {
+				this.dirtyChanged.fire();
+			}
 			this.changed.fire();
 		}
 	}
@@ -93,7 +101,7 @@ export class NyalaObjectEdits extends Disposable {
 		this.error = undefined;
 		this.changed.fire();
 		try {
-			const result = await this.writes.applyGrid(handle, review.changes.map(change => change.statement), request.token);
+			const result = await this.writes.applyGrid(handle, review.changes.map(change => change.statement), request.token, this.catalog);
 			this.uncertain = result === 'unknown';
 			if (result === 'committed') {
 				this.clear();
@@ -147,6 +155,7 @@ export class NyalaObjectEdits extends Disposable {
 	private clear(): void {
 		const dirty = this.dirty;
 		this.model = undefined;
+		this.catalog = undefined;
 		this.reviewing = undefined;
 		this.uncertain = false;
 		this.error = undefined;

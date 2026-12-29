@@ -29,13 +29,13 @@
 请求：
 
 ```json
-{"jsonrpc":"2.0","id":"rq_001","method":"runtime.hello","params":{"protocolMajor":1,"protocolMinor":0,"clientBuild":"1.0.0-rc.4","supportedFeatures":["sqlite"]}}
+{"jsonrpc":"2.0","id":"rq_001","method":"runtime.hello","params":{"protocolMajor":1,"protocolMinor":0,"clientBuild":"1.0.0-rc.5","supportedFeatures":["sqlite"]}}
 ```
 
 成功响应：
 
 ```json
-{"jsonrpc":"2.0","id":"rq_001","result":{"protocolMajor":1,"protocolMinor":8,"runtimeBuild":"1.0.0-rc.4","features":["sqlite"],"limits":{"frameMaxBytes":8388608,"maxInitialRows":200,"maxPageRows":1000,"maxResultTtlSecs":300,"maxConcurrentExecutions":4}}}
+{"jsonrpc":"2.0","id":"rq_001","result":{"protocolMajor":1,"protocolMinor":8,"runtimeBuild":"1.0.0-rc.5","features":["sqlite"],"limits":{"frameMaxBytes":8388608,"maxInitialRows":200,"maxPageRows":1000,"maxResultTtlSecs":300,"maxConcurrentExecutions":4}}}
 ```
 
 失败响应：

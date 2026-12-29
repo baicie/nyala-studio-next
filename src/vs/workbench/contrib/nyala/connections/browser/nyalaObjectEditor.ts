@@ -16,6 +16,7 @@ import { IClipboardService } from '../../../../../platform/clipboard/common/clip
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { ConfirmResult } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IEditorOptions } from '../../../../../platform/editor/common/editor.js';
+import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { INyalaMetadataDescribeResult } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeContract.generated.js';
 import { asRuntimeError } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeRequest.js';
@@ -110,6 +111,7 @@ export class NyalaObjectEditor extends EditorPane {
 		@IQuickInputService private readonly quickInput: IQuickInputService,
 		@IContextMenuService private readonly contextMenus: IContextMenuService,
 		@INotificationService private readonly notifications: INotificationService,
+		@IInstantiationService private readonly instantiation: IInstantiationService,
 	) {
 		super(NyalaObjectEditor.ID, group, telemetryService, themeService, storageService);
 	}
@@ -205,9 +207,10 @@ export class NyalaObjectEditor extends EditorPane {
 			this.section = Section.Data;
 			this.tabs.setActiveItem(this.section);
 			this.title.textContent = localize('nyala.edit.title', "{0} · Table Draft", input.getTitle());
+			const current = !!this.catalog && (!input.edits.sourceCatalog || this.catalog === input.edits.sourceCatalog);
 			this.sectionControls.add(input.edits.preview
-				? new NyalaObjectReview(this.body, input.edits, input.edits.draft, input.edits.preview, !!this.catalog)
-				: new NyalaObjectEditGrid(this.body, input.edits, input.edits.draft, !!this.catalog));
+				? new NyalaObjectReview(this.body, input.edits, input.edits.draft, input.edits.preview, current)
+				: new NyalaObjectEditGrid(this.body, input.edits, input.edits.draft, current));
 			return;
 		}
 		this.title.textContent = localize('nyala.object.readOnly', "{0} · Read-only", input.getTitle());
@@ -271,7 +274,7 @@ export class NyalaObjectEditor extends EditorPane {
 		if (this.section === Section.Data) {
 			const runtime = this.connections.runtimeState;
 			const edits = runtime.supportsWrites && runtime.supportsBindings && runtime.supportsTransactions ? input.edits : undefined;
-			this.sectionControls.add(new NyalaObjectData(this.body, input.location, metadata, this.contexts, this.executions, this.clipboard, {
+			this.sectionControls.add(new NyalaObjectData(this.body, input.location, metadata, this.catalog, this.instantiation, this.contexts, this.executions, this.clipboard, {
 				contextMenus: this.contextMenus, quickInput: this.quickInput, notifications: this.notifications,
 			}, edits, offsets));
 			return;

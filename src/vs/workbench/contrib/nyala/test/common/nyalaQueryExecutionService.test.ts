@@ -352,6 +352,25 @@ suite('Nyala query execution service', () => {
 		});
 	}
 
+	test('an import cannot start a transaction after a catalog refresh during authorization', async () => {
+		await boundTab('q_1');
+		connections.setRuntime({ generation: 1, status: 'ready', supportsTransactions: true, supportsWrites: true });
+		const handle = contextService.get('q_1')!.binding!;
+		const catalog = { tables: ['t'], views: [], indexes: [] };
+		connections.catalog = () => catalog;
+		let prompted = false;
+		const writes = new class extends NyalaWriteService {
+			override async chooseEnvironment() {
+				prompted = true;
+				connections.catalog = () => ({ ...catalog });
+				return 'test' as const;
+			}
+		}(connections, contextService, service, new class extends mock<IQuickInputService>() { }());
+		await assert.rejects(writes.applyGrid(handle, [{ sql: 'INSERT INTO t (id) VALUES (1)', expectOne: true }], CancellationToken.None, catalog));
+		assert.ok(prompted);
+		assert.strictEqual(bridge.requests.length, 0);
+	});
+
 	test('a cancelled preview cannot open or reconnect a session', async () => {
 		const writes = new class extends NyalaWriteService {
 			override async chooseEnvironment() { return 'test' as const; }

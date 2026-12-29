@@ -30,11 +30,13 @@ suite('Nyala SQL statements', () => {
 		assert.deepStrictEqual(parseBinding('001'), { type: 'text', value: '001' });
 		assert.deepStrictEqual(parseBinding('false'), { type: 'boolean', value: 'false' });
 		assert.deepStrictEqual(parseBinding('2.5e-2'), { type: 'real', value: '2.5e-2' });
+		assert.strictEqual(parseBinding('0e-999')?.type, 'real');
+		assert.strictEqual(parseBinding('5e-324')?.type, 'real');
 		assert.strictEqual(parseBinding('0.' + '0'.repeat(4094))?.type, 'real');
 		assert.strictEqual(parseBinding('0.' + '0'.repeat(4095)), undefined);
 		assert.strictEqual(parseBinding('text:' + 'a'.repeat(4096))?.value.length, 4096);
 		assert.strictEqual(parseBinding('text:' + 'a'.repeat(4097)), undefined);
-		for (const invalid of ['-9223372036854775809', '1e9999', '\0', '\uDEAD', '字'.repeat(1500)]) {
+		for (const invalid of ['-9223372036854775809', '1e9999', '1e-999', '-0.1E-900', '\0', '\uDEAD', '字'.repeat(1500)]) {
 			assert.strictEqual(parseBinding(invalid), undefined);
 		}
 	});

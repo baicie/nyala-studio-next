@@ -30,8 +30,11 @@ export interface INyalaResultExportService {
 	save(format: NyalaExportFormat): Promise<void>;
 }
 
+// Streaming cursors only know the total on the final page. Retained results report it on every chunk.
+type FileChunk = Omit<INyalaResultExportResult, 'rowCount'> & { readonly rowCount: number | undefined };
+
 /** A sibling file keeps partial writes out of the chosen destination. Only one fragment is in flight. */
-export async function writeResultFile(files: IFileService, target: URI, read: (cursor: string | null) => Promise<INyalaResultExportResult>, token: CancellationToken): Promise<number> {
+export async function writeResultFile(files: IFileService, target: URI, read: (cursor: string | null) => Promise<FileChunk>, token: CancellationToken): Promise<number> {
 	const provider = files.getProvider(target.scheme);
 	if (target.scheme !== Schemas.file || target.authority || target.query || target.fragment || !provider || !hasOpenReadWriteCloseCapability(provider)) {
 		throw new Error('local file required');
@@ -58,7 +61,7 @@ export async function writeResultFile(files: IFileService, target: URI, read: (c
 				const bytes = VSBuffer.fromString(chunk.text);
 				total ??= chunk.rowCount;
 				if (chunk.rowCount !== total || !bytes.byteLength || position + bytes.byteLength > 64 * 1024 * 1024
-					|| chunk.hasMore !== !!chunk.nextCursor || (chunk.nextCursor && (seen.has(chunk.nextCursor) || seen.size >= 4096))) {
+					|| (chunk.hasMore ? !chunk.nextCursor : chunk.nextCursor !== null) || (chunk.nextCursor && (seen.has(chunk.nextCursor) || seen.size + 1 >= 4096))) {
 					throw new Error('invalid result stream');
 				}
 				let offset = 0;
@@ -80,6 +83,9 @@ export async function writeResultFile(files: IFileService, target: URI, read: (c
 			await provider.close(fd);
 		}
 		check();
+		if (total === undefined || !Number.isSafeInteger(total) || total < 0) {
+			throw new Error('missing or invalid final row count');
+		}
 		await files.move(temp, target, false, undefined, token);
 		moved = true;
 		return total;

@@ -49,6 +49,22 @@ suite('Nyala table draft editor', () => {
 		return { input, edits, draft, root, dialogs, close, shutdown };
 	}
 
+	test('an imported insert draft marks its tab dirty immediately and cannot be silently replaced', async () => {
+		const { input, edits, draft, close, shutdown } = editor();
+		await edits.confirmDiscard();
+		const events: boolean[] = [];
+		store.add(input.onDidChangeDirty(() => events.push(input.isDirty())));
+		draft.set(draft.add(), 0, '2');
+		edits.start(draft, [0]);
+		assert.deepStrictEqual(events, [true]);
+		assert.strictEqual(await close(), ConfirmResult.CANCEL);
+		assert.strictEqual(await shutdown(), true);
+		await edits.apply();
+		assert.strictEqual(edits.preview?.length ?? 0, 0);
+		edits.review();
+		assert.ok(edits.preview?.[0].statement.sql.startsWith('INSERT'));
+	});
+
 	test('keyboard and pointer edits stay local, survive pane disposal and render preview values as text', () => {
 		const { input, edits, draft, root } = editor();
 		const grid = store.add(new NyalaObjectEditGrid(root, edits, draft, true));

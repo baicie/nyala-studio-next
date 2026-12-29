@@ -75,6 +75,24 @@ suite('Nyala result files', () => {
 		}
 	});
 
+	test('counts the final page towards the 4096 page limit', async () => {
+		for (const pages of [4096, 4097]) {
+			const { files, events } = sink();
+			let page = 0;
+			const result = writeResultFile(files, target, async () => {
+				const hasMore = ++page < pages;
+				return { text: 'x', rowCount: pages, hasMore, nextCursor: hasMore ? String(page) : null };
+			}, CancellationToken.None);
+			if (pages === 4096) {
+				assert.strictEqual(await result, pages);
+			} else {
+				await assert.rejects(result);
+			}
+			assert.strictEqual(page, 4096);
+			assert.deepStrictEqual(events, ['open', 'close', pages === 4096 ? 'publish' : 'discard']);
+		}
+	});
+
 	test('rejects remote destinations before reading any rows', async () => {
 		const { files, events } = sink();
 		await assert.rejects(writeResultFile(files, target.with({ scheme: 'https' }), async () => assert.fail(), CancellationToken.None));

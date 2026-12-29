@@ -8,7 +8,7 @@ import { localize } from '../../../../../nls.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
 import { INyalaWriteApplyParamsStatementsItem } from '../../../../../platform/nyalaRuntime/common/nyalaRuntimeContract.generated.js';
 import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
-import { INyalaConnectionHandle, INyalaConnectionService } from '../../connections/common/nyalaConnectionService.js';
+import { INyalaCatalog, INyalaConnectionHandle, INyalaConnectionService } from '../../connections/common/nyalaConnectionService.js';
 import { INyalaQueryContextService, NyalaQueryContext } from './nyalaQueryContext.js';
 import { INyalaQueryExecutionService } from './nyalaQueryExecutionService.js';
 import { NyalaWriteEnvironment } from './nyalaTransactions.js';
@@ -21,7 +21,7 @@ type GridOutcome = 'committed' | 'cancelled' | 'unknown';
 export interface INyalaWriteService {
 	readonly _serviceBrand: undefined;
 	chooseEnvironment(token?: CancellationToken): Promise<NyalaWriteEnvironment | undefined>;
-	applyGrid(binding: INyalaConnectionHandle, statements: readonly INyalaWriteStatement[], token: CancellationToken): Promise<GridOutcome>;
+	applyGrid(binding: INyalaConnectionHandle, statements: readonly INyalaWriteStatement[], token: CancellationToken, catalog?: INyalaCatalog): Promise<GridOutcome>;
 }
 
 /** The environment is chosen afresh, never inferred from the last grant or saved in a profile. */
@@ -44,7 +44,13 @@ export class NyalaWriteService implements INyalaWriteService {
 		return choice?.environment;
 	}
 
-	async applyGrid(binding: INyalaConnectionHandle, statements: readonly INyalaWriteStatement[], token: CancellationToken): Promise<GridOutcome> {
+	private checkCatalog(binding: INyalaConnectionHandle | undefined, catalog: INyalaCatalog | undefined): void {
+		if (catalog && (!binding || catalog !== this.connections.catalog(binding.profileId))) {
+			throw new Error(localize('nyala.import.stale', "The catalog changed. Discard the draft and import the file again."));
+		}
+	}
+
+	async applyGrid(binding: INyalaConnectionHandle, statements: readonly INyalaWriteStatement[], token: CancellationToken, catalog?: INyalaCatalog): Promise<GridOutcome> {
 		if (!statements.length || statements.length > 100 || statements.some(statement => !statement.expectOne)) {
 			throw new Error(localize('nyala.write.gridInvalid', "Preview up to 100 changes with one expected row per statement."));
 		}
@@ -52,10 +58,12 @@ export class NyalaWriteService implements INyalaWriteService {
 		if (token.isCancellationRequested) {
 			return 'cancelled';
 		}
+		this.checkCatalog(binding, catalog);
 		const environment = await this.chooseEnvironment(token);
 		if (!environment || token.isCancellationRequested) {
 			return 'cancelled';
 		}
+		this.checkCatalog(binding, catalog);
 		const profile = this.connections.connections.find(row => row.profile.profileId === binding.profileId)?.profile;
 		if (!profile) {
 			throw new Error(localize('nyala.write.gridStale', "The connection changed. Reload the table before editing."));
@@ -69,7 +77,7 @@ export class NyalaWriteService implements INyalaWriteService {
 			let result: GridOutcome | undefined;
 			let problem: unknown;
 			try {
-				result = await this.submit(context, tab, environment, batch, token);
+				result = await this.submit(context, tab, environment, batch, token, catalog);
 			} catch (error) {
 				problem = error;
 			}
@@ -88,7 +96,7 @@ export class NyalaWriteService implements INyalaWriteService {
 		}
 	}
 
-	private async submit(context: NyalaQueryContext, tab: string, environment: NyalaWriteEnvironment, batch: readonly INyalaWriteStatement[], token: CancellationToken): Promise<GridOutcome> {
+	private async submit(context: NyalaQueryContext, tab: string, environment: NyalaWriteEnvironment, batch: readonly INyalaWriteStatement[], token: CancellationToken, catalog?: INyalaCatalog): Promise<GridOutcome> {
 		const tx = this.contexts.transactions;
 		const beginError = await tx.run(context, 'begin', tab, this.execution.executions, environment);
 		if (beginError) {
@@ -97,6 +105,7 @@ export class NyalaWriteService implements INyalaWriteService {
 		if (token.isCancellationRequested) {
 			return 'cancelled';
 		}
+		this.checkCatalog(context.binding, catalog);
 		const applyError = await tx.change(context, { statements: batch });
 		if (applyError) {
 			throw new Error(applyError);
@@ -107,6 +116,7 @@ export class NyalaWriteService implements INyalaWriteService {
 		if (context.transaction?.write?.affectedRows !== batch.length || context.transactionState !== 'active') {
 			throw new Error(localize('nyala.write.gridRows', "The affected row count differs from the preview. Reload the table."));
 		}
+		this.checkCatalog(context.binding, catalog);
 		// Once commit is sent, cancellation cannot establish whether the changes were persisted.
 		const commitError = await tx.run(context, 'commit', tab, this.execution.executions);
 		if (context.transactionIssue || !context.binding) {
