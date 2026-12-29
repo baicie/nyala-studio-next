@@ -24,6 +24,7 @@ import { INyalaQueryExecutionService, INyalaResultPage, INyalaResultLease } from
 import { NyalaExportFormat, writeResultFile } from '../../query/common/nyalaResultExport.js';
 import { INyalaObjectLocation, qualifiedName } from '../common/nyalaCatalog.js';
 import { withObjectResult } from '../common/nyalaObjectPreview.js';
+import { filteredStatement, INyalaFilterScope } from '../common/nyalaTableFilter.js';
 
 /** Match the formula protection in the Rust CSV encoder, including headers. */
 function quoted(text: string): string {
@@ -95,7 +96,7 @@ export class NyalaTableExport extends Disposable {
 		super.dispose();
 	}
 
-	async save(table: INyalaObjectLocation, token: CancellationToken): Promise<void> {
+	async save(table: INyalaObjectLocation, token: CancellationToken, scope?: INyalaFilterScope): Promise<void> {
 		if (this._store.isDisposed || this.request || token.isCancellationRequested || table.kind !== 'table') {
 			return;
 		}
@@ -109,10 +110,29 @@ export class NyalaTableExport extends Disposable {
 		});
 		try {
 			const label = table.schema ? table.schema + '.' + table.name : table.name;
+			if (scope) {
+				const current = scope.filter.conditions.length
+					? localize('nyala.tableExport.matches', "All Matching Rows")
+					: localize('nyala.tableExport.sorted', "All Rows in Current Order");
+				const selection = await this.quick.pick([
+					{ label: current, description: localize('nyala.tableExport.pages', "Include every page in the current order"), wholeTable: false },
+					{ label: localize('nyala.tableExport.entire', "Entire Table"), description: localize('nyala.tableExport.ignore', "Ignore filters and sort order"), wholeTable: true },
+				], { placeHolder: localize('nyala.tableExport.scope', "Choose which rows of {0} to export", label) }, source.token);
+				if (!selection || source.token.isCancellationRequested) {
+					return;
+				}
+				if (selection.wholeTable) {
+					scope = undefined;
+				}
+			}
+			const matching = !!scope?.filter.conditions.length;
+			const placeHolder = matching
+				? localize('nyala.tableExport.pickMatches', "Export all matching rows of {0} to a new local file", label)
+				: localize('nyala.tableExport.pick', "Export all rows of {0} to a new local file", label);
 			const choice = await this.quick.pick([
 				{ label: 'CSV', format: 'csv' as const, description: localize('nyala.tableExport.csv', "Headers and text with formula protection") },
 				{ label: 'JSON', format: 'json' as const, description: localize('nyala.tableExport.json', "Column metadata and typed values") },
-			], { placeHolder: localize('nyala.tableExport.pick', "Export all rows of {0} to a new local file", label) }, source.token);
+			], { placeHolder }, source.token);
 			if (!choice || source.token.isCancellationRequested) {
 				return;
 			}
@@ -123,7 +143,9 @@ export class NyalaTableExport extends Disposable {
 				return;
 			}
 			const target = await this.dialogs.showSaveDialog({
-				title: localize('nyala.tableExport.title', "Export All Rows of {0} as {1}", label, name),
+				title: matching
+					? localize('nyala.tableExport.titleMatches', "Export All Matching Rows of {0} as {1}", label, name)
+					: localize('nyala.tableExport.title', "Export All Rows of {0} as {1}", label, name),
 				defaultUri: joinPath(folder, 'nyala-table.' + format),
 				filters: [{ name, extensions: [format] }],
 				availableFileSystems: [Schemas.file],
@@ -140,9 +162,11 @@ export class NyalaTableExport extends Disposable {
 			}
 			writing = this.progress.withProgress({
 				location: ProgressLocation.Notification,
-				title: localize('nyala.tableExport.progress', "Exporting all rows as {0}…", name),
+				title: matching
+					? localize('nyala.tableExport.progressMatches', "Exporting all matching rows as {0}…", name)
+					: localize('nyala.tableExport.progress', "Exporting all rows as {0}…", name),
 				cancellable: true,
-			}, () => this.write(table, format, target, source.token), () => source.cancel());
+			}, () => this.write(table, format, target, source.token, scope), () => source.cancel());
 			const count = await writing;
 			this.notifications.info(localize('nyala.export.done', "Exported {0} rows to {1}.", count, basename(target)));
 		} catch (error) {
@@ -156,12 +180,12 @@ export class NyalaTableExport extends Disposable {
 		}
 	}
 
-	private write(table: INyalaObjectLocation, format: NyalaExportFormat, target: URI, token: CancellationToken): Promise<number> {
+	private write(table: INyalaObjectLocation, format: NyalaExportFormat, target: URI, token: CancellationToken, scope?: INyalaFilterScope): Promise<number> {
 		return withObjectResult(this.contexts, this.executions, table, token, driver => {
 			if (driver !== 'sqlite' && (!table.schema || !this.contexts.runtimeState.supportsResultExport)) {
 				throw new Error('missing schema or export capability');
 			}
-			return 'SELECT * FROM ' + qualifiedName(table.name, table.schema, driver);
+			return scope ? filteredStatement(table, driver, scope) : { sql: 'SELECT * FROM ' + qualifiedName(table.name, table.schema, driver) };
 		}, async ({ lease, binding, token: readToken }) => {
 			const read = binding.driver === 'sqlite' || !binding.driver
 				? sqliteReader(this.executions, lease, format, readToken)

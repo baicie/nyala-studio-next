@@ -1,0 +1,79 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.nyala-object .nyala-filter:not([hidden]) {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-height: 0;
+	min-width: 0;
+	gap: var(--vscode-spacing-size80);
+}
+
+.nyala-filter-body {
+	overflow: auto;
+	min-height: 8em;
+	padding: var(--vscode-spacing-size40);
+}
+
+.nyala-filter h3 {
+	margin: 0;
+	font-size: var(--vscode-fontSize-heading3);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.nyala-filter-body > h3 {
+	margin-top: var(--vscode-spacing-size200);
+}
+
+.nyala-filter-body > .nyala-object-hint,
+.nyala-filter-rows,
+.nyala-filter-rows > .nyala-object-toolbar {
+	margin-block: var(--vscode-spacing-size80);
+}
+
+.nyala-filter select {
+	box-sizing: border-box;
+	max-width: 100%;
+	min-width: 0;
+	height: 2em;
+	padding: 0 var(--vscode-spacing-size60);
+	font: inherit;
+	color: var(--vscode-dropdown-foreground);
+	background-color: var(--vscode-dropdown-background);
+	border: var(--vscode-strokeThickness) solid var(--vscode-dropdown-border, var(--vscode-contrastBorder, transparent));
+	border-radius: var(--vscode-cornerRadius-small);
+}
+
+.nyala-filter select:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: 1px;
+}
+
+.nyala-filter-rows select[name=column] {
+	flex: 1 1 14em;
+}
+
+.nyala-filter-rows select:not([name=column]) {
+	flex: 0 1 13em;
+}
+
+.nyala-filter-value {
+	flex: 1 1 14em;
+	min-width: 0;
+}
+
+.nyala-filter-sort > span {
+	font-variant-numeric: tabular-nums;
+	color: var(--vscode-descriptionForeground);
+}
+
+.nyala-filter-actions {
+	justify-content: flex-end;
+}
+
+.nyala-filter-status.error {
+	color: var(--vscode-errorForeground);
+}

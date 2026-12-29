@@ -29,7 +29,7 @@ export interface INyalaRowChange {
 const maxChanges = 100;
 const encoder = new TextEncoder();
 
-function fieldType(native: string, dialect: NyalaSqlDialect): Field['type'] | undefined {
+export function tableFieldType(native: string, dialect: NyalaSqlDialect): Field['type'] | undefined {
 	const type = native.trim().toLowerCase();
 	if (/^(?:text|tinytext|mediumtext|longtext|(?:varchar|character varying)(?:\(\d+\))?)$/.test(type)) {
 		return 'text';
@@ -106,7 +106,7 @@ export class NyalaGridDraft {
 			throw new Error(localize('nyala.edit.schema', "This page cannot be matched safely to the table structure."));
 		}
 		const fields = columns.map((column, i): Field => {
-			const type = fieldType(column.nativeType, dialect);
+			const type = tableFieldType(column.nativeType, dialect);
 			if (!type || column.ordinal !== i || page.columns[i].ordinal !== i || page.columns[i].name !== column.name) {
 				throw new Error(localize('nyala.edit.unsupported', "Column {0} has an unsupported type or no longer matches the table structure.", column.name));
 			}

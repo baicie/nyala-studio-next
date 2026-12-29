@@ -12,11 +12,12 @@ import { IFileDialogService } from '../../../../../platform/dialogs/common/dialo
 import { FileSystemProviderCapabilities, IFileService } from '../../../../../platform/files/common/files.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IProgressService } from '../../../../../platform/progress/common/progress.js';
-import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
+import { IQuickInputService, IQuickPickItem } from '../../../../../platform/quickinput/common/quickInput.js';
 import { ILifecycleService } from '../../../../services/lifecycle/common/lifecycle.js';
 import { NyalaTableExport } from '../../connections/browser/nyalaTableExport.js';
+import type { INyalaFilterScope } from '../../connections/common/nyalaTableFilter.js';
 import { INyalaQueryContextService, NyalaQueryContext } from '../../query/common/nyalaQueryContext.js';
-import { INyalaQueryExecutionService, INyalaResultPage } from '../../query/common/nyalaQueryExecutionService.js';
+import { INyalaQueryExecutionService, INyalaResultPage, INyalaRunOptions } from '../../query/common/nyalaQueryExecutionService.js';
 import { NyalaExportFormat } from '../../query/common/nyalaResultExport.js';
 import { NyalaSqlDialect } from '../../query/common/nyalaSqlStatements.js';
 
@@ -25,6 +26,10 @@ suite('Nyala complete table export', () => {
 	const handle = { profileId: 'local', sessionId: 's_a', sessionGeneration: 1, runtimeGeneration: 2 };
 	const location = { handle, name: 'order', kind: 'table' as const };
 	const columns = [{ ordinal: 0, name: 'id', nativeType: 'INTEGER' }, { ordinal: 1, name: 'note', nativeType: 'TEXT' }];
+	const scope: INyalaFilterScope = {
+		metadata: { columns: [{ ...columns[0], primaryKey: true, nullable: false }, { ...columns[1], nullable: true }] },
+		filter: { match: 'all', conditions: [{ column: 1, operator: 'eq', value: 'O\'Neil' }], order: [{ column: 0, direction: 'desc' }] },
+	};
 	const first: INyalaResultPage = {
 		columns, rows: [[{ type: 'int64', text: '9223372036854775807' }, { type: 'string', value: 'a,"b"\nc' }]],
 		nextCursor: 'next', hasMore: true,
@@ -37,8 +42,11 @@ suite('Nyala complete table export', () => {
 	function setup(format: NyalaExportFormat, driver: NyalaSqlDialect = 'sqlite') {
 		const cancel = store.add(new CancellationTokenSource());
 		const log: string[] = [];
+		const picks: string[][] = [];
+		const runs: INyalaRunOptions[] = [];
 		const state = {
 			sessionId: handle.sessionId, readOnly: true, exists: false, decline: false, failed: false, data: '',
+			scopeIndex: 0, cancelAt: 0,
 			read: (cursor: string | null): INyalaResultPage => cursor ? last : first,
 		};
 		const context = store.add(new NyalaQueryContext('preview'));
@@ -52,7 +60,8 @@ suite('Nyala complete table export', () => {
 			release: () => log.push('release context')
 		} as unknown as INyalaQueryContextService;
 		const executions = {
-			execute: async (_id: string, sql: string) => {
+			execute: async (_id: string, sql: string, _mode: string, options: INyalaRunOptions = {}) => {
+				runs.push(options);
 				log.push(sql);
 				return {
 					ok: true, record: state.failed
@@ -68,7 +77,15 @@ suite('Nyala complete table export', () => {
 				return { text: 'all', rowCount: 800, hasMore: false, nextCursor: null };
 			},
 		} as unknown as INyalaQueryExecutionService;
-		const quick = { pick: async () => state.decline ? undefined : { format } } as unknown as IQuickInputService;
+		const quick = {
+			pick: async (items: IQuickPickItem[]) => {
+				picks.push(items.map(item => item.label));
+				if (state.cancelAt === picks.length) {
+					cancel.cancel();
+				}
+				return state.decline ? undefined : items.find(item => item.label === format.toUpperCase()) ?? items[state.scopeIndex];
+			},
+		} as unknown as IQuickInputService;
 		const dialogs = {
 			defaultFilePath: async () => URI.file('/test'),
 			showSaveDialog: async () => URI.file('/test/data.' + format),
@@ -93,8 +110,58 @@ suite('Nyala complete table export', () => {
 		} as unknown as INotificationService;
 		const lifecycle = { onWillShutdown: Event.None } as unknown as ILifecycleService;
 		const exporter = store.add(new NyalaTableExport(contexts, executions, quick, dialogs, files, progress, notifications, lifecycle));
-		return { state, log, context, cancel, exporter };
+		return { state, log, context, cancel, exporter, runs, picks };
 	}
+
+	test('exports all matches in the applied order with bound values and no page limit on each driver', async () => {
+		for (const driver of ['sqlite', 'postgresql', 'mysql'] as const) {
+			const { exporter, picks, runs, log } = setup('json', driver);
+			await exporter.save(driver === 'sqlite' ? location : { ...location, schema: 'sales' }, CancellationToken.None, scope);
+			assert.deepStrictEqual(picks, [['All Matching Rows', 'Entire Table'], ['CSV', 'JSON']]);
+			assert.strictEqual(runs.length, 1);
+			assert.deepStrictEqual(runs[0].bindings, [{ type: 'text', value: 'O\'Neil' }]);
+			assert.ok(log[0].includes(' WHERE ') && log[0].includes(' ORDER BY ') && log[0].includes(' DESC'));
+			assert.ok(!/LIMIT|OFFSET|Neil/.test(log[0]));
+			assert.ok(log[0].includes(driver === 'postgresql' ? '$1' : '?'));
+			assert.deepStrictEqual(log.slice(1), ['close', 'publish', 'release lease', 'release context', 'ok']);
+		}
+	});
+
+	test('only an explicit whole-table choice drops the filter and sort, and unfiltered export skips the scope picker', async () => {
+		for (const active of [scope, undefined]) {
+			const { exporter, picks, runs, log, state } = setup('csv');
+			state.scopeIndex = 1;
+			await exporter.save(location, CancellationToken.None, active);
+			assert.strictEqual(picks.length, active ? 2 : 1);
+			assert.strictEqual(log[0], 'SELECT * FROM "order"');
+			assert.strictEqual(runs[0].bindings, undefined);
+			assert.ok(log.includes('publish'));
+		}
+	});
+
+	test('a sort by itself can export all rows in the current order', async () => {
+		const { exporter, picks, log } = setup('csv');
+		await exporter.save(location, CancellationToken.None, { ...scope, filter: { ...scope.filter, conditions: [] } });
+		assert.deepStrictEqual(picks[0], ['All Rows in Current Order', 'Entire Table']);
+		assert.ok(log[0].includes(' ORDER BY ') && !/WHERE|LIMIT|OFFSET/.test(log[0]));
+		assert.ok(log.includes('publish'));
+	});
+
+	test('dismissing or cancelling either picker cannot fall back to an unrestricted export', async () => {
+		for (const change of [{ decline: true }, { cancelAt: 1 }, { cancelAt: 2 }]) {
+			const { exporter, state, picks, cancel, log } = setup('csv');
+			Object.assign(state, change);
+			await exporter.save(location, cancel.token, scope);
+			assert.strictEqual(picks.length, change.cancelAt ?? 1);
+			assert.deepStrictEqual(log, []);
+		}
+	});
+
+	test('rejects invalid matching columns instead of falling back to the whole table', async () => {
+		const { exporter, log } = setup('json');
+		await exporter.save(location, CancellationToken.None, { ...scope, metadata: { columns: scope.metadata.columns.slice(0, 1) } });
+		assert.deepStrictEqual(log, ['release context', 'failed']);
+	});
 
 	test('SQLite consumes every page and preserves int64, NULL and empty text in CSV and typed JSON', async () => {
 		for (const format of ['csv', 'json'] as const) {

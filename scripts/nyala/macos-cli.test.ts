@@ -34,7 +34,7 @@ test('reuse requires a bounded receipt with a matching commit and complete ident
 	t.after(() => rmSync(root, { recursive: true, force: true }));
 	const path = join(root, 'build.json');
 	const sha = 'f'.repeat(40);
-	const bundle = { commit: sha, version: '1.0.0-rc.5', codeHash: 'a'.repeat(40), runtimeSha256: 'b'.repeat(64) };
+	const bundle = { commit: sha, version: '1.0.0-rc.6', codeHash: 'a'.repeat(40), runtimeSha256: 'b'.repeat(64) };
 	assert.throws(() => readReceipt(path, sha));
 	for (const invalid of ['x'.repeat(4097), '{}', JSON.stringify({ schemaVersion: 2, bundle }),
 		JSON.stringify({ schemaVersion: 1, bundle: { ...bundle, runtimeSha256: '' } })]) {
